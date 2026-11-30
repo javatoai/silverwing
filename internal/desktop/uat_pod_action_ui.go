@@ -112,7 +112,7 @@ func (s *app) renderUATPodActionBody(c *ui.Context, p palette, d *uatPodActionDi
 
 func (s *app) renderUATTagPicker(c *ui.Context, p palette, d *uatPodActionDialog) {
 	locked := d.previewRequest != nil
-	search := func() { s.searchUATTags(d, strings.TrimSpace(d.tag), 1) }
+	search := func() { s.searchUATTags(d, strings.TrimSpace(d.tag), 1, false) }
 	label(c, "发布 Tag", 12, p.text).FontWeight(600)
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.TextInput(c.Key("uat-tag"), &d.tag).Height(34).Grow(1).MinWidth(0).Label("发布 Tag").ReadOnly(locked).
@@ -125,7 +125,7 @@ func (s *app) renderUATTagPicker(c *ui.Context, p palette, d *uatPodActionDialog
 		}
 	})
 	switch {
-	case d.tagsRequest != nil:
+	case d.tagsRequest != nil && !d.tagsLoaded:
 		label(c, "正在读取 Genbu Tag…", 12, p.muted)
 	case d.tagsError != "":
 		label(c, "读取 Tag 失败。"+d.tagsError, 12, p.danger).Wrap()
@@ -156,7 +156,7 @@ func (s *app) renderUATTagPicker(c *ui.Context, p palette, d *uatPodActionDialog
 		})
 		if d.tags.Total > d.tags.PageSize && d.tags.PageSize > 0 {
 			genbuReadPagination(c, p, d.tags.Page, d.tags.PageSize, d.tags.Total, true, locked, func(page int) {
-				s.searchUATTags(d, d.tagsKeyword, page)
+				s.searchUATTags(d, d.tagsKeyword, page, false)
 			})
 		}
 	}

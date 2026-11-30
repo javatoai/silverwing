@@ -2,8 +2,10 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,11 +26,11 @@ func (f taskServicesFake) Pods(ctx context.Context, _ domain.AppConfig, env, ser
 	}
 	return production.ServicePods{Service: service, Environment: env, Pods: []production.RuntimePod{}}, nil
 }
-func (f taskServicesFake) ServiceConfig(ctx context.Context, _ domain.AppConfig, env, service, ns string) (string, error) {
+func (f taskServicesFake) ViewServiceConfig(ctx context.Context, _ domain.AppConfig, env, service, ns string) (string, error) {
 	if f.config != nil {
 		return f.config(ctx, env, service, ns)
 	}
-	return "password: <redacted>\n", nil
+	return "password: test-placeholder\n", nil
 }
 
 func taskServicesFixture(t *testing.T) (*App, Action) {
@@ -82,14 +84,20 @@ func TestTaskServicesReadonlyEmptyFailureAndConfiguration(t *testing.T) {
 	}
 	action.Kind = "task.services.config"
 	action.Payload["namespace"] = "team"
+	const original = "enabled: true\r\npassword: test-original"
 	result, err = a.taskServicesActionWithReader(context.Background(), action, taskServicesFake{config: func(_ context.Context, env, service, ns string) (string, error) {
 		if env != "uat" || service != "alias" || ns != "team" {
 			t.Fatal(env, service, ns)
 		}
-		return "safe: <redacted>\n", nil
+		return original, nil
 	}})
-	if err != nil || result.Data.(TaskServiceConfigResult).Namespace != "team" {
-		t.Fatal(result, err)
+	view, ok := result.Data.(TaskServiceConfigResult)
+	if err != nil || !ok || view.Namespace != "team" || view.Text != original {
+		t.Fatal("configuration view did not retain the exact source and namespace", err)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil || strings.Contains(string(encoded), "test-original") {
+		t.Fatal("configuration view text must stay out of serialized action results", err)
 	}
 	if after := taskFilesBytes(t, a.Paths.Home); !reflect.DeepEqual(before, after) {
 		t.Fatal("read modified config/task/materials/drafts")

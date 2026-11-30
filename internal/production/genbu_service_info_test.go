@@ -12,9 +12,12 @@ import (
 	"silverwing-go/internal/snowball/genbuapi"
 )
 
-func TestNativeGenbuServiceConfigReturnsNamespaceChoicesAndRedactedText(t *testing.T) {
+func TestNativeGenbuServiceConfigViewAndRedactedRead(t *testing.T) {
+	const first = "spring.datasource.password=database-secret\r\nlabel=fixture-token\r\nsecret: |\r\n"
+	const second = "  private-fragment\nvisible.setting=ready"
 	client := newNativeGenbu(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Query().Get("env") != "PRD" {
+		env := r.URL.Query().Get("env")
+		if r.Method != http.MethodGet || (env != "PRD" && env != "UAT") {
 			t.Errorf("unexpected configuration query: %s %s", r.Method, r.URL)
 		}
 		switch r.URL.Path {
@@ -25,9 +28,9 @@ func TestNativeGenbuServiceConfigReturnsNamespaceChoicesAndRedactedText(t *testi
 				t.Errorf("unexpected namespace: %s", r.URL)
 			}
 			writeGenbuResponse(w, map[string]any{"response": []map[string]any{
-				{"update_time": "2026-11-19 15:00:00", "encoded_data": []map[string]any{
-					{"content": "spring.datasource.password=database-secret\nlabel=fixture-token\nsecret: |"},
-					{"content": "  private-fragment\nvisible.setting=ready"},
+				{"env": env, "update_time": "2026-11-19 15:00:00", "encoded_data": []map[string]any{
+					{"content": first},
+					{"content": second},
 				}},
 			}})
 		default:
@@ -37,15 +40,23 @@ func TestNativeGenbuServiceConfigReturnsNamespaceChoicesAndRedactedText(t *testi
 	})
 	ctx := context.Background()
 	cfg := domain.DefaultAppConfig()
-	_, err := client.ServiceConfig(ctx, cfg, "prod", "PC", "")
+	_, err := client.ViewServiceConfig(ctx, cfg, "prod", "PC", "")
 	var choices *ServiceConfigNamespaceError
 	if !errors.As(err, &choices) || !reflect.DeepEqual(choices.Candidates, []string{"alpha", "zeta"}) {
-		t.Fatalf("ServiceConfig() did not return validated namespace choices: %v", err)
+		t.Fatalf("ViewServiceConfig() did not return validated namespace choices: %v", err)
 	}
-	content, err := client.ServiceConfig(ctx, cfg, "prod", "PC", "alpha")
-	if err != nil || !strings.Contains(content, "visible.setting=ready") ||
-		strings.Contains(content, "database-secret") || strings.Contains(content, "fixture-token") ||
-		strings.Contains(content, "private-fragment") {
-		t.Error("ServiceConfig() failed to return redacted text", err)
+	for _, env := range []string{"uat", "prod"} {
+		t.Run(env, func(t *testing.T) {
+			content, err := client.ViewServiceConfig(ctx, cfg, env, "PC", "alpha")
+			if err != nil || content != first+second {
+				t.Fatal("ViewServiceConfig() did not preserve the original text", err)
+			}
+			result, err := client.ReadServiceConfig(ctx, cfg, env, "PC", "alpha", "")
+			if err != nil || !strings.Contains(result.Text, "visible.setting=ready") ||
+				strings.Contains(result.Text, "database-secret") || strings.Contains(result.Text, "fixture-token") ||
+				strings.Contains(result.Text, "private-fragment") {
+				t.Fatal("ReadServiceConfig() failed to return redacted text", err)
+			}
+		})
 	}
 }

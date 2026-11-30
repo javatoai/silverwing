@@ -733,10 +733,12 @@ func TestTaskServicesConfigDialogNamespacePopupAndEscapePrecedence(t *testing.T)
 	if detail.config.namespace != "config-b" || !detail.config.loading || v.dialog != detail || !detail.open {
 		t.Fatal("namespace choice did not start a read in the open config dialog")
 	}
-	s.finishTaskServiceConfig(v, detail, "config-b", taskServicesConfigDialogResult(row, "config-b", "secret=<redacted>\n"), nil)
+	const source = "password=test-original\r\nserver.port=8080"
+	s.finishTaskServiceConfig(v, detail, "config-b", taskServicesConfigDialogResult(row, "config-b", source), nil)
 	tester.Frame()
-	if !detail.config.loaded || detail.config.preview.view == nil {
-		t.Fatal("selected namespace did not display its redacted configuration")
+	view := detail.config.preview.view
+	if !detail.config.loaded || view == nil || !view.ReadOnly || view.Buffer.OriginalText() != source {
+		t.Fatal("selected namespace did not display its exact configuration in a read-only preview")
 	}
 	if err := tester.Click("选择 namespace"); err != nil {
 		t.Fatal(err)
@@ -801,7 +803,7 @@ func TestTaskServicesConfigDialogRetriesOrdinaryErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitTaskServicesConfigDialogRead(t, calls, row, "")
-	s.finishTaskServiceConfig(v, detail, "", taskServicesConfigDialogResult(row, "", "secret=<redacted>\n"), nil)
+	s.finishTaskServiceConfig(v, detail, "", taskServicesConfigDialogResult(row, "", "secret=test-original\n"), nil)
 	tester.Frame()
 	if !detail.config.loaded || detail.config.preview.view == nil || tester.HasText("选择 namespace") || tester.HasText("重试") {
 		t.Fatal("successful retry did not display config directly")
@@ -870,14 +872,13 @@ func TestTaskServicesConfigFindEscapeKeepsDialogOpen(t *testing.T) {
 	if detail == nil || detail.kind != taskServiceConfigDetail {
 		t.Fatal("config action did not open a config dialog")
 	}
-	detail.config.loaded = true
-	detail.config.error = ""
-	detail.config.text = "# 本地测试配置\nserver.port=8080\ncredential=***REDACTED***\n"
+	const source = "# 本地测试配置\r\nserver.port=8080\r\ncredential=test-original"
+	s.finishTaskServiceConfig(v, detail, "", taskServicesConfigDialogResult(row, "", source), nil)
 	tester.Frame()
 	tester.Frame()
 	preview := detail.config.preview.view
-	if preview == nil || !preview.ReadOnly {
-		t.Fatal("config preview did not open as a read-only editor")
+	if preview == nil || !preview.ReadOnly || preview.Buffer.OriginalText() != source {
+		t.Fatal("config preview did not open as an exact, read-only editor")
 	}
 	language := preview.Buffer.Language()
 	if language == nil || language.Name != "Properties" || language.Tokenizer == nil {
@@ -896,8 +897,8 @@ func TestTaskServicesConfigFindEscapeKeepsDialogOpen(t *testing.T) {
 	if err := tester.Click("复制"); err != nil {
 		t.Fatal(err)
 	}
-	if got := tester.Clipboard(); got != detail.config.text {
-		t.Fatalf("copied config = %q, want seeded redacted content %q", got, detail.config.text)
+	if got := tester.Clipboard(); got != source {
+		t.Fatal("copied configuration does not match the original text")
 	}
 	if err := tester.Click("查找"); err != nil {
 		t.Fatal(err)

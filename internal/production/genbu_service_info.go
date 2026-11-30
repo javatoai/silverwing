@@ -98,12 +98,16 @@ type GenbuServiceConfig struct {
 	Text        string `json:"text"`
 }
 
-func (g NativeGenbu) ServiceConfig(ctx context.Context, cfg domain.AppConfig, env, service, namespace string) (string, error) {
-	result, err := g.ReadServiceConfig(ctx, cfg, env, service, namespace, "")
+func (g NativeGenbu) ViewServiceConfig(ctx context.Context, cfg domain.AppConfig, env, service, namespace string) (string, error) {
+	result, err := g.readServiceConfig(ctx, cfg, env, service, namespace, "", true)
 	return result.Text, err
 }
 
 func (g NativeGenbu) ReadServiceConfig(ctx context.Context, cfg domain.AppConfig, env, service, namespace, file string) (GenbuServiceConfig, error) {
+	return g.readServiceConfig(ctx, cfg, env, service, namespace, file, false)
+}
+
+func (g NativeGenbu) readServiceConfig(ctx context.Context, cfg domain.AppConfig, env, service, namespace, file string, forView bool) (GenbuServiceConfig, error) {
 	env, err := serviceEnvironment(env)
 	if err != nil {
 		return GenbuServiceConfig{}, err
@@ -122,7 +126,11 @@ func (g NativeGenbu) ReadServiceConfig(ctx context.Context, cfg domain.AppConfig
 	if err != nil {
 		return GenbuServiceConfig{}, err
 	}
-	wire, err := client.QueryServiceConfig(ctx, genbuapi.ServiceConfigRequest{Service: service, Environment: env, Namespace: namespace, File: file})
+	query := client.QueryServiceConfig
+	if forView {
+		query = client.QueryServiceConfigForView
+	}
+	wire, err := query(ctx, genbuapi.ServiceConfigRequest{Service: service, Environment: env, Namespace: namespace, File: file})
 	if scopeErr := checkGenbuReadScope(ctx); scopeErr != nil {
 		return GenbuServiceConfig{}, scopeErr
 	}
@@ -146,9 +154,19 @@ func (g NativeGenbu) ReadServiceConfig(ctx context.Context, cfg domain.AppConfig
 	if file == "" {
 		empty = "暂无 " + strings.ToUpper(wire.Environment) + " 配置"
 	}
-	content, err := genbuDisplayText(cfg, wire.Content, empty)
-	if err != nil {
-		return GenbuServiceConfig{}, err
+	content := wire.Content
+	if forView {
+		if len(content) > genbuOutputLimit {
+			return GenbuServiceConfig{}, errors.New("Genbu 查询结果超过 4 MiB")
+		}
+		if content == "" {
+			content = empty
+		}
+	} else {
+		content, err = genbuDisplayText(cfg, content, empty)
+		if err != nil {
+			return GenbuServiceConfig{}, err
+		}
 	}
 	return GenbuServiceConfig{
 		Service: wire.Service, Environment: env, Namespace: wire.Namespace, File: wire.File,

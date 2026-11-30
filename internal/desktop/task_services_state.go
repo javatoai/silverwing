@@ -514,7 +514,7 @@ func (s *app) finishTaskServiceConfig(v *taskServicesView, dialog *taskServiceDi
 		return
 	}
 	if err == nil {
-		data, decodeErr := decodeTaskFilesResult[application.TaskServiceConfigResult](result)
+		data, decodeErr := genbuReadData[application.TaskServiceConfigResult](result, nil)
 		err = decodeErr
 		if err == nil && (data.ServiceID != row.serviceID || data.Environment != row.environment || data.GenbuServiceName != row.genbuName || data.Namespace != requested) {
 			err = fmt.Errorf("配置返回的服务、环境或 namespace 不匹配")

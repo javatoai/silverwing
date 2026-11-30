@@ -51,6 +51,7 @@ func serviceRuntimeTestAction(app *App, cfg domain.AppConfig, genbuName string) 
 func TestServiceRuntimeReadsSavedMappingWithoutTask(t *testing.T) {
 	ctx := context.Background()
 	app, action := serviceRuntimeFixture(t)
+	const source = "enabled: true\r\npassword: test-original"
 	var wantEnv string
 	app.connections.transport = platformFixtureTransport(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
@@ -70,7 +71,7 @@ func TestServiceRuntimeReadsSavedMappingWithoutTask(t *testing.T) {
 			if req.URL.Query().Get("namespace") != "team" {
 				return nil, errors.New("configuration request used the wrong namespace")
 			}
-			return platformFixtureResponse(`{"code":20000,"response":[{"update_time":"2026-11-19 09:00:00","encoded_data":[{"content":"enabled: true\npassword: fixture-secret\n"}]}]}`)
+			return platformFixtureResponse(fmt.Sprintf(`{"code":20000,"response":[{"update_time":"2026-11-19 09:00:00","encoded_data":[{"content":%q}]}]}`, source))
 		default:
 			return nil, fmt.Errorf("unexpected fixture path %s", req.URL.Path)
 		}
@@ -87,8 +88,8 @@ func TestServiceRuntimeReadsSavedMappingWithoutTask(t *testing.T) {
 		result, err = app.Dispatch(ctx, action)
 		config, ok := result.Data.(TaskServiceConfigResult)
 		if err != nil || !ok || config.ServiceID != action.ServiceID || config.Environment != env || config.Namespace != "team" ||
-			!strings.Contains(config.Text, "enabled: true") || strings.Contains(config.Text, "fixture-secret") {
-			t.Fatalf("catalog redacted config read failed: %+v, %v", result, err)
+			config.Text != source {
+			t.Fatalf("catalog config read did not preserve original %s source and scope: %v", env, err)
 		}
 	}
 	setTestGenbuEnabled(t, app, false)

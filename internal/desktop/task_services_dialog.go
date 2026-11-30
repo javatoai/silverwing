@@ -178,7 +178,7 @@ func (s *app) renderTaskServiceConfig(c *ui.Context, p palette, v *taskServicesV
 					config.preview.view.Run(code.Find)
 				}
 				if ui.Button(c.Key("copy-config"), "复制").Clicked() {
-					s.copyTextToClipboard(c.Services(), config.text, "已复制脱敏配置")
+					s.copyTextToClipboard(c.Services(), config.text, "已复制配置")
 				}
 			}
 		})

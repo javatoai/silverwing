@@ -37,6 +37,9 @@ without requiring a removed tab to render another frame. `view.go` serializes
 initial view publication with disposal. Headless native lifecycle regressions
 cover both cases; compare/remove these patches when updating upstream MyGO.
 
+The Windows default terminal starts PowerShell with `-NoLogo` to show the
+prompt without the startup banner.
+
 ## Upstream baseline and upgrade verification
 
 The local module is MyGO v0.10.0, upstream commit

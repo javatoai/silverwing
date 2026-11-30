@@ -812,9 +812,14 @@ func command(cmd []string) (path string, args []string, err error) {
 		return path, cmd, nil
 	}
 	if runtime.GOOS == "windows" {
-		for _, name := range []string{"pwsh.exe", "powershell.exe", os.Getenv("COMSPEC"), "cmd.exe"} {
-			if p, err := exec.LookPath(name); name != "" && err == nil {
-				return p, []string{name}, nil
+		for _, shell := range [][]string{
+			{"pwsh.exe", "-NoLogo"},
+			{"powershell.exe", "-NoLogo"},
+			{os.Getenv("COMSPEC")},
+			{"cmd.exe"},
+		} {
+			if p, err := exec.LookPath(shell[0]); shell[0] != "" && err == nil {
+				return p, shell, nil
 			}
 		}
 		return "", nil, errors.New("terminal: no shell found")

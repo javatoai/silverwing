@@ -48,7 +48,7 @@ type TaskServiceConfigResult struct {
 	Environment      string `json:"environment"`
 	Namespace        string `json:"namespace"`
 	FetchedAt        string `json:"fetchedAt"`
-	Text             string `json:"text"`
+	Text             string `json:"-"`
 }
 
 // The read is bound to the configured Genbu switch. Credential generations
@@ -63,7 +63,7 @@ var taskServiceNamespace = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
 type taskServiceReader interface {
 	Pods(context.Context, domain.AppConfig, string, string) (production.ServicePods, error)
-	ServiceConfig(context.Context, domain.AppConfig, string, string, string) (string, error)
+	ViewServiceConfig(context.Context, domain.AppConfig, string, string, string) (string, error)
 }
 
 func (a *App) taskServicesAction(ctx context.Context, action Action) (ActionResult, error) {
@@ -118,7 +118,7 @@ func (a *App) taskServicesActionWithReader(ctx context.Context, action Action, r
 		}
 		result.Data = TaskServicePodsResult{ServiceID: service.ID, GenbuServiceName: service.GenbuServiceName, Environment: env, FetchedAt: stamp(), Pods: pods.Pods}
 	} else {
-		text, readErr := reader.ServiceConfig(ctx, cfg, env, service.GenbuServiceName, namespace)
+		text, readErr := reader.ViewServiceConfig(ctx, cfg, env, service.GenbuServiceName, namespace)
 		if readErr != nil {
 			// Namespace candidates, like a successful read, must belong to the active service.
 			var ambiguity *production.ServiceConfigNamespaceError

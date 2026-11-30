@@ -16,24 +16,37 @@ type requirementListGroup struct {
 // Project groups without reordering the source list: selection and refresh
 // snapshots keep their original indices and work-item identities.
 func groupRequirementList(items []application.Requirement) []requirementListGroup {
+	const (
+		story = iota
+		technical
+		bug
+		task
+		other
+		end
+	)
 	groups := [...]requirementListGroup{
-		{key: "story", title: "Story"},
-		{key: "technical", title: "Technical"},
-		{key: "bug", title: "Bug"},
-		{key: "task", title: "Task"},
-		{key: "other", title: "Other"},
+		story:     {key: "story", title: "Story"},
+		technical: {key: "technical", title: "Technical"},
+		bug:       {key: "bug", title: "Bug"},
+		task:      {key: "task", title: "Task"},
+		other:     {key: "other", title: "Other"},
+		end:       {key: "end", title: "End"},
 	}
 	for _, item := range items {
-		index := len(groups) - 1
+		if taskIndexStatusGroup(item.Status) == taskIndexGroupComplete {
+			groups[end].items = append(groups[end].items, item)
+			continue
+		}
+		index := other
 		switch strings.ToLower(strings.TrimSpace(item.Type)) {
 		case "userstory":
-			index = 0
+			index = story
 		case "technical":
-			index = 1
+			index = technical
 		case "bug":
-			index = 2
+			index = bug
 		case "othertask":
-			index = 3
+			index = task
 		}
 		groups[index].items = append(groups[index].items, item)
 	}

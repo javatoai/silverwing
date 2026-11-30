@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -18,6 +19,7 @@ const (
 	uatRestart      = "restart"
 	uatReleaseLabel = "发布到 UAT"
 	uatRestartLabel = "重启 UAT Pod"
+	uatBetaKeyword  = "beta"
 )
 
 type uatPodActionDialog struct {
@@ -204,7 +206,7 @@ func (s *app) openUATPodAction(d *uatPodActionDialog) {
 	if d.operation == uatRestart {
 		s.previewUATPodAction(d)
 	} else if d.pinned == "" {
-		s.searchUATTags(d, "", 1)
+		s.searchUATTags(d, "", 1, true)
 	}
 }
 
@@ -224,25 +226,75 @@ func (s *app) editUATTag(d *uatPodActionDialog) {
 	d.preview, d.failure = nil, ""
 }
 
-func (s *app) searchUATTags(d *uatPodActionDialog, keyword string, page int) {
+func (s *app) searchUATTags(d *uatPodActionDialog, keyword string, page int, initial bool) {
 	if !s.uatPodActionCurrent(d) || d.pinned != "" || d.operation != uatRelease || d.previewRequest != nil ||
 		d.receipt != "" || s.taskServicesUnit.uatWriteRunning() {
 		return
 	}
 	s.editUATTag(d)
-	action := d.action("tags")
-	action.Payload["keyword"], action.Payload["page"] = keyword, page
 	d.tagsKeyword, d.tagsError, d.tagsLoaded, d.tags = keyword, "", false, production.GenbuTagPage{}
 	d.tagScroll = ui.ScrollState{}
-	s.runGenbuRead(&d.tagsRequest, func() bool { return s.uatPodActionCurrent(d) }, action,
-		func(result application.ActionResult, err error) {
-			data, err := genbuReadData[production.GenbuTagPage](result, err)
-			if err != nil {
-				d.tagsError = err.Error()
-				return
-			}
-			d.tags, d.tagsLoaded = data, true
-		})
+	s.readUATTagPage(d, keyword, page, func(result application.ActionResult, err error) {
+		s.finishUATTagSearch(d, initial, result, err)
+	})
+}
+
+func (s *app) readUATTagPage(d *uatPodActionDialog, keyword string, page int, publish func(application.ActionResult, error)) {
+	action := d.action("tags")
+	action.Payload["keyword"], action.Payload["page"] = keyword, page
+	s.runGenbuRead(&d.tagsRequest, func() bool { return s.uatPodActionCurrent(d) }, action, publish)
+}
+
+func (s *app) finishUATTagSearch(d *uatPodActionDialog, initial bool, result application.ActionResult, err error) {
+	if !s.uatPodActionCurrent(d) {
+		return
+	}
+	data, err := genbuReadData[production.GenbuTagPage](result, err)
+	if err != nil {
+		d.tagsError = err.Error()
+		return
+	}
+	d.tags, d.tagsLoaded = data, true
+	if !initial || strings.TrimSpace(d.tag) != "" {
+		return
+	}
+	d.tag = latestUATBetaTag(data.Items)
+	if d.tag != "" || data.Total <= len(data.Items) {
+		return
+	}
+
+	// Keep the normal list unless a keyword lookup finds a Beta Tag beyond
+	// the first unfiltered page.
+	s.readUATTagPage(d, uatBetaKeyword, 1, func(result application.ActionResult, err error) {
+		s.finishUATDefaultBetaSearch(d, result, err)
+	})
+}
+
+func (s *app) finishUATDefaultBetaSearch(d *uatPodActionDialog, result application.ActionResult, err error) {
+	if !s.uatPodActionCurrent(d) || strings.TrimSpace(d.tag) != "" {
+		return
+	}
+	data, err := genbuReadData[production.GenbuTagPage](result, err)
+	if err == nil {
+		if tag := latestUATBetaTag(data.Items); tag != "" {
+			d.tag, d.tags, d.tagsKeyword = tag, data, uatBetaKeyword
+		}
+	}
+}
+
+func latestUATBetaTag(items []production.GenbuTagItem) string {
+	var latest time.Time
+	var tag string
+	for _, item := range items {
+		if !strings.Contains(strings.ToLower(item.Tag), uatBetaKeyword) {
+			continue
+		}
+		created, err := domain.ParseSilverWingTime(strings.TrimSpace(item.CreatedAt))
+		if err == nil && (tag == "" || created.After(latest)) {
+			latest, tag = created, item.Tag
+		}
+	}
+	return tag
 }
 
 func (s *app) previewUATPodAction(d *uatPodActionDialog) {

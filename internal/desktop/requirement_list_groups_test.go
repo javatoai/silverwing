@@ -15,18 +15,27 @@ func requirementGroupItem(kind, id string) application.Requirement {
 }
 
 func TestRequirementGroupsFixedOrderAndStableProjection(t *testing.T) {
+	withStatus := func(kind, id, status string) application.Requirement {
+		item := requirementGroupItem(kind, id)
+		item.Status = status
+		return item
+	}
 	items := []application.Requirement{
 		requirementGroupItem("othertask", "t"), requirementGroupItem("userstory", "s2"),
-		requirementGroupItem("bug", "b2"), requirementGroupItem("technical", "i"),
+		withStatus("technical", "end-i", "已验收"),
+		requirementGroupItem("bug", "b2"), withStatus("technical", "i", "待验收"),
+		withStatus("userstory", "end-s", " closed "),
 		requirementGroupItem("custom", "x"), requirementGroupItem("userstory", "s1"),
+		withStatus("bug", "end-b", "DONE"), withStatus("othertask", "end-t", "已终止"),
 		requirementGroupItem(" BUG ", "b1"), requirementGroupItem("", "empty"),
+		withStatus("custom", "end-x", "已验收"),
 	}
 	items[0].Title = "Story title must not change Task type"
-	items[4].TypeLabel = "User Story"
+	items[6].TypeLabel = "User Story"
 	before := append([]application.Requirement(nil), items...)
 	groups := groupRequirementList(items)
-	wantNames := []string{"Story", "Technical", "Bug", "Task", "Other"}
-	wantIDs := [][]string{{"s2", "s1"}, {"i"}, {"b2", "b1"}, {"t"}, {"x", "empty"}}
+	wantNames := []string{"Story", "Technical", "Bug", "Task", "Other", "End"}
+	wantIDs := [][]string{{"s2", "s1"}, {"i"}, {"b2", "b1"}, {"t"}, {"x", "empty"}, {"end-i", "end-s", "end-b", "end-t", "end-x"}}
 	if len(groups) != len(wantNames) {
 		t.Fatal("missing groups", groups)
 	}
@@ -61,18 +70,20 @@ func TestRequirementGroupsUISelectionHeadersAndMenus(t *testing.T) {
 						requirementGroupItem("othertask", "t"), requirementGroupItem("userstory", "s2"),
 						requirementGroupItem("bug", "b"), requirementGroupItem("technical", "i"),
 						requirementGroupItem("userstory", "s1"), requirementGroupItem("custom", "x"),
+						requirementGroupItem("technical", "e"),
 					}
 					s.requirementUnit.state.selectedRequirement = 0
 					s.requirementUnit.state.selectedRequirementKey = requirementKey(s.requirementUnit.state.requirements[0])
 					s.requirementUnit.state.requirements[4].Status = "技术设计中"
 					s.requirementUnit.state.requirements[4].WorkItem.MySprintEstimateDays = refreshTestString("2.5")
+					s.requirementUnit.state.requirements[6].Status = "已验收"
 					v := ui.NewTester(func(c *ui.Context) {
 						ui.MenuScope(c, "group-menu")
 						ui.Column(c).Fill().Children(func() { s.requirementList(c, setTheme(c, dark), focused) })
 						ui.ThemedMenus(c, "group-menu")
 					}, width, 850)
 					last := float32(-1)
-					for _, title := range []string{"Story · 2", "Technical · 1", "Bug · 1", "Task · 1", "Other · 1"} {
+					for _, title := range []string{"Story · 2", "Technical · 1", "Bug · 1", "Task · 1", "Other · 1", "End · 1", "Card e"} {
 						r, ok := v.Find(title)
 						if !ok || r.Y <= last || r.X+r.W > float32(width) {
 							t.Fatal("header order/bounds", title, r)
@@ -107,5 +118,45 @@ func TestRequirementGroupsUISelectionHeadersAndMenus(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestRequirementGroupsMoveSelectedCardToEndAfterRefresh(t *testing.T) {
+	s, backend, window := refreshTestFixture(t)
+	state := &s.requirementUnit.state
+	for i := range state.requirements {
+		state.requirements[i].Type = state.requirements[i].WorkItem.Type
+	}
+	state.requirements[1].Status = "开发中"
+	target := state.requirements[1]
+	state.requirements = append(state.requirements, requirementGroupItem("bug", "103"))
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { s.requirementList(c, setTheme(c, false), true) })
+	}, 340, 850)
+	if !tester.HasText("Story · 2") || tester.HasText("End · 1") {
+		t.Fatal("open items appeared in End before refresh")
+	}
+	if err := tester.Click("B"); err != nil {
+		t.Fatal(err)
+	}
+	reader := s.requirementReader("", target.URL)
+	s.startRequirementRefresh(target.URL)
+	job := state.requirementRefreshJobs.current[requirementRefreshKey(target.URL)]
+	if job == nil {
+		t.Fatal("no refresh job")
+	}
+	close(backend.gate)
+	finishRefreshTest(t, window, job)
+	tester.Frame()
+
+	bug, haveBug := tester.Find("Bug · 1")
+	end, haveEnd := tester.Find("End · 1")
+	card, haveCard := tester.Find("updated B")
+	if !tester.HasText("Story · 1") || !haveBug || !haveEnd || !haveCard || bug.Y >= end.Y || end.Y >= card.Y {
+		t.Fatal("refreshed card did not move from Story to End")
+	}
+	if state.selectedRequirement != 1 || state.selectedRequirementKey != requirementKey(target) ||
+		!state.requirementsFocusedDetail || s.requirementReader("", target.URL) != reader || reader.body.Body != "new body" {
+		t.Fatal("moving the card changed the selected requirement or its detail")
 	}
 }

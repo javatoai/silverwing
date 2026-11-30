@@ -35,8 +35,8 @@ type ServicePodsRequest struct {
 	Environment string `json:"environment"`
 }
 
-// ServiceConfigResult contains the redacted configuration payload and any
-// matching lines. Content and Matches never include known exact credentials.
+// ServiceConfigResult contains the configuration payload and any matching
+// lines. QueryServiceConfig redacts the payload before returning it.
 type ServiceConfigResult struct {
 	Service     string   `json:"service"`
 	Environment string   `json:"environment"`
@@ -107,6 +107,16 @@ func (client *Client) TagBuildLog(ctx context.Context, request BuildLogRequest) 
 // QueryServiceConfig fetches service configuration, redacts it, then applies
 // the optional case-insensitive line filter.
 func (client *Client) QueryServiceConfig(ctx context.Context, request ServiceConfigRequest) (ServiceConfigResult, error) {
+	return client.queryServiceConfig(ctx, request, true)
+}
+
+// QueryServiceConfigForView reads original ConfigMap text for the desktop
+// configuration viewer.
+func (client *Client) QueryServiceConfigForView(ctx context.Context, request ServiceConfigRequest) (ServiceConfigResult, error) {
+	return client.queryServiceConfig(ctx, request, false)
+}
+
+func (client *Client) queryServiceConfig(ctx context.Context, request ServiceConfigRequest, redact bool) (ServiceConfigResult, error) {
 	environment, err := normalizeEnvironmentName(request.Environment)
 	if err != nil {
 		return ServiceConfigResult{}, err
@@ -118,23 +128,26 @@ func (client *Client) QueryServiceConfig(ctx context.Context, request ServiceCon
 		if err != nil {
 			return err
 		}
-		config := client.ConfigSnapshot()
-		secrets := []string{config.Password, token}
 		bodies := make([]string, len(snapshot.Files))
-		contents := make([]string, len(snapshot.Files))
 		for index, file := range snapshot.Files {
-			body := file.Body
-			if isSensitiveConfigKey(file.Name) {
-				body = redactedConfigValue
+			bodies[index] = file.Body
+			if redact && isSensitiveConfigKey(file.Name) {
+				bodies[index] = redactedConfigValue
 			}
-			bodies[index] = body
-			contents[index] = redactApprovalText(body, secrets...)
 		}
-		// Some responses split one document across records. Keep the full
-		// context when redacting multiline values.
-		content := redactApprovalText(JoinConfigContents(bodies), secrets...)
-		if JoinConfigContents(contents) != content {
-			contents = []string{content}
+		content, contents := JoinConfigContents(bodies), bodies
+		if redact {
+			config := client.ConfigSnapshot()
+			secrets := []string{config.Password, token}
+			// Some responses split one document across records. Keep the full
+			// context when redacting multiline values.
+			content = redactApprovalText(content, secrets...)
+			for index, body := range contents {
+				contents[index] = redactApprovalText(body, secrets...)
+			}
+			if JoinConfigContents(contents) != content {
+				contents = []string{content}
+			}
 		}
 		var matches []string
 		if strings.TrimSpace(request.Filter) != "" {

@@ -28,7 +28,7 @@ type GenbuBuildLogResult struct {
 	Text    string `json:"text"`
 }
 
-var errProdServiceRuntimeReadOnly = errors.New("PROD 服务运行操作仅支持查看 Pod 明细和脱敏配置")
+var errProdServiceRuntimeReadOnly = errors.New("PROD 服务运行操作仅支持查看 Pod 明细和配置")
 
 func (a *App) taskServiceGenbuAction(ctx context.Context, action Action, client taskServiceGenbuClient) (ActionResult, error) {
 	scope, err := serviceScopeForAction(action)

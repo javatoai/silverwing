@@ -162,6 +162,9 @@ func (s *app) productionBuildStatus(v *productionView, b *production.Batch, m pr
 	if v.Busy {
 		return productionCardStatus{Text: "等待当前操作", State: "pending"}
 	}
+	if m.NeedsAdoption {
+		return productionCardStatus{Text: "待采纳远端", State: "warning"}
+	}
 	if m.ShowSync {
 		return productionCardStatus{Text: "待同步", State: "warning"}
 	}

@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"silverwing-go/internal/production"
-
 	"github.com/egoist/mygo/ui"
 )
 
@@ -112,13 +110,13 @@ func (s *app) renderUATPodActionBody(c *ui.Context, p palette, d *uatPodActionDi
 
 func (s *app) renderUATTagPicker(c *ui.Context, p palette, d *uatPodActionDialog) {
 	locked := d.previewRequest != nil
-	search := func() { s.searchUATTags(d, strings.TrimSpace(d.tag), 1, false) }
+	search := func() { s.searchUATTags(d, strings.TrimSpace(d.tagQuery), 1, false) }
 	label(c, "发布 Tag", 12, p.text).FontWeight(600)
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.TextInput(c.Key("uat-tag"), &d.tag).Height(34).Grow(1).MinWidth(0).Label("发布 Tag").ReadOnly(locked).
+		ui.TextInput(c.Key("uat-tag-query"), &d.tagQuery).Height(34).Grow(1).MinWidth(0).Label("Tag 关键词").ReadOnly(locked).
 			Placeholder("输入完整 Tag 或搜索关键词").OnSubmit(search).OnChange(func() {
-			s.editUATTag(d)
-			d.tags, d.tagsLoaded, d.tagsError = production.GenbuTagPage{}, false, ""
+			cancelGenbuRead(&d.tagsRequest)
+			d.tagsError = ""
 		})
 		if ui.Button(c.Key("uat-tag-search"), "搜索 Tag").Disabled(locked || d.tagsRequest != nil).Clicked() {
 			search()
@@ -130,7 +128,7 @@ func (s *app) renderUATTagPicker(c *ui.Context, p palette, d *uatPodActionDialog
 	case d.tagsError != "":
 		label(c, "读取 Tag 失败。"+d.tagsError, 12, p.danger).Wrap()
 	case d.tagsLoaded && len(d.tags.Items) == 0:
-		label(c, "没有匹配的 Tag，也可以直接输入完整 Tag。", 12, p.muted).Wrap()
+		label(c, "没有匹配的 Tag。请调整搜索词后重试。", 12, p.muted).Wrap()
 	case d.tagsLoaded:
 		ui.Scroll(c.Key("uat-tag-list")).FillWidth().MaxHeight(192).MinHeight(0).TrackScroll(&d.tagScroll).
 			Radius(8).Border(1, p.line).Children(func() {
@@ -149,8 +147,8 @@ func (s *app) renderUATTagPicker(c *ui.Context, p palette, d *uatPodActionDialog
 					}
 				})
 				if entry.Clicked() {
-					d.tag = item.Tag
-					s.editUATTag(d)
+					cancelGenbuRead(&d.tagsRequest)
+					d.tag, d.failure = item.Tag, ""
 				}
 			}
 		})
@@ -219,6 +217,13 @@ func (s *app) renderUATPodActionFooter(c *ui.Context, p palette, d *uatPodAction
 				s.submitUATPodAction(d, d.preview)
 			}
 		default:
+			if d.operation == uatRelease && d.pinned == "" {
+				if tag := strings.TrimSpace(d.tag); tag != "" {
+					label(c, d.service+" · "+tag, 12, p.text).Grow(1).MinWidth(0).Wrap().Selectable()
+				} else {
+					label(c, "请选择一个 Tag", 12, p.muted).Grow(1).MinWidth(0).Wrap()
+				}
+			}
 			if ui.Button(c.Key("uat-pod-action-cancel"), "取消").Clicked() {
 				s.closeUATPodAction(d)
 			}

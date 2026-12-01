@@ -69,12 +69,13 @@ type taskIndexProjectionKey struct {
 }
 
 type taskIndexProjection struct {
-	key          taskIndexProjectionKey
-	valid        bool
-	rows         []int
-	positions    map[int]int
-	keyPositions map[string]int
-	groupStarts  map[int]bool
+	key                taskIndexProjectionKey
+	valid              bool
+	rows               []int
+	positions          map[int]int
+	keyPositions       map[string]int
+	groupStarts        map[int]bool
+	firstCompleteIndex int
 }
 
 type taskIndexSearchProjection struct {
@@ -104,7 +105,7 @@ func (s *app) cachedTaskIndexRows(archived bool) []int {
 		}
 		text = search.text
 	}
-	rows, groupStarts := s.projectTaskIndexRows(s.taskUnit.state.tasks, catalog, navigation, archived, func(i int) bool {
+	rows, groupStarts, firstCompleteIndex := s.projectTaskIndexRows(s.taskUnit.state.tasks, catalog, navigation, archived, func(i int) bool {
 		for _, term := range terms {
 			if !strings.Contains(text[i], term) {
 				return false
@@ -112,7 +113,7 @@ func (s *app) cachedTaskIndexRows(archived bool) []int {
 		}
 		return true
 	})
-	projection := taskIndexProjection{key: key, valid: true, rows: rows, groupStarts: groupStarts,
+	projection := taskIndexProjection{key: key, valid: true, rows: rows, groupStarts: groupStarts, firstCompleteIndex: firstCompleteIndex,
 		positions: make(map[int]int, len(rows)), keyPositions: make(map[string]int, len(rows))}
 	for position, index := range rows {
 		projection.positions[index] = position
@@ -153,9 +154,9 @@ type taskIndexSortEntry struct {
 	updated time.Time
 }
 
-func (s *app) projectTaskIndexRows(tasks []task, catalog *taskIndexCatalog, navigation *taskNavigationState, archived bool, matches func(int) bool) ([]int, map[int]bool) {
+func (s *app) projectTaskIndexRows(tasks []task, catalog *taskIndexCatalog, navigation *taskNavigationState, archived bool, matches func(int) bool) ([]int, map[int]bool, int) {
 	if archived {
-		return projectTaskIndexOrder(catalog.categories[1], catalog.keys, navigation.value.Pinned, matches), nil
+		return projectTaskIndexOrder(catalog.categories[1], catalog.keys, navigation.value.Pinned, matches), nil, -1
 	}
 	rows := projectTaskIndexOrder(catalog.categories[0], catalog.keys, navigation.value.Pinned, matches)
 	firstUnpinned := 0
@@ -185,15 +186,19 @@ func (s *app) projectTaskIndexRows(tasks []task, catalog *taskIndexCatalog, navi
 		return b.updated.Compare(a.updated)
 	})
 	groupStarts := make(map[int]bool, taskIndexGroupUnknown)
+	firstCompleteIndex := -1
 	previous := taskIndexGroupUnknown
 	for position, entry := range entries {
 		rows[firstUnpinned+position] = entry.index
 		if entry.group != previous && entry.group != taskIndexGroupUnknown {
 			groupStarts[entry.index] = true
+			if entry.group == taskIndexGroupComplete {
+				firstCompleteIndex = entry.index
+			}
 		}
 		previous = entry.group
 	}
-	return rows, groupStarts
+	return rows, groupStarts, firstCompleteIndex
 }
 
 // Retain pin order followed by the source's stable order.

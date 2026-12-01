@@ -46,15 +46,56 @@ func TestGenbuBuildLogFollowAndReadingPosition(t *testing.T) {
 	tester.Frame()
 	assertLastLineVisible()
 
+	logBounds, ok := tester.Find("构建日志内容")
+	if !ok {
+		t.Fatal("cannot find the log editor")
+	}
+	logCenterX, logCenterY := logBounds.X+logBounds.W/2, logBounds.Y+logBounds.H/2
+	tester.Scroll(logCenterX, logCenterY, 0, -180)
+	if d.followTail {
+		t.Fatal("scrolling up did not pause following")
+	}
+	readingY := view.ScrollY()
+	d.text = genbuBuildLogViewSample(0, 185)
+	tester.Frame()
+	if view.ScrollY() != readingY {
+		t.Fatal("the log update moved the reading position after scrolling up")
+	}
+	if err := tester.Click("回到最新"); err != nil {
+		t.Fatal(err)
+	}
+	if !d.followTail {
+		t.Fatal("returning to the latest line did not resume following")
+	}
+	assertLastLineVisible()
+
+	tester.ClickAt(logBounds.X+logBounds.W-4, logCenterY)
+	if d.followTail {
+		t.Fatal("scrolling up using the scrollbar did not pause following")
+	}
+
 	const followLabel = "跟随最后一行"
+	if err := tester.Click(followLabel); err != nil {
+		t.Fatal(err)
+	}
+	if !d.followTail {
+		t.Fatal("checking did not resume following the log tail")
+	}
+	assertLastLineVisible()
 	if err := tester.Click(followLabel); err != nil {
 		t.Fatal(err)
 	}
 	if d.followTail {
 		t.Fatal("unchecking did not stop following the log tail")
 	}
+	if err := tester.Click(followLabel); err != nil {
+		t.Fatal(err)
+	}
 	if err := tester.Click("查找"); err != nil {
 		t.Fatal(err)
+	}
+	if d.followTail {
+		t.Fatal("opening the finder did not pause following")
 	}
 	const query = "build step 0075"
 	tester.Type(query)
@@ -88,6 +129,11 @@ func TestGenbuBuildLogFollowAndReadingPosition(t *testing.T) {
 		t.Fatal("checking did not resume following the log tail")
 	}
 	assertLastLineVisible()
+	tester.ClickAt(logCenterX, logCenterY)
+	tester.Key(ui.Cmd, ui.KeyF)
+	if d.followTail || !tester.HasText("Find") {
+		t.Fatal("the find keyboard shortcut did not open the finder and pause following")
+	}
 }
 
 func genbuBuildLogViewSample(start, end int) string {

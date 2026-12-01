@@ -285,7 +285,7 @@ func (s *app) renderProductionActive(c *ui.Context, p palette, v *productionView
 			if productionButton(c, "production-release-branches", "刷新分支", p, false, blocked) {
 				s.requestProductionReleaseBranches(v, &b)
 			}
-			if remoteChanged && productionButton(c, "production-adopt", "查看并采纳远端", p, false, v.Busy) {
+			if remoteChanged && !m.NeedsAdoption && productionButton(c, "production-adopt", "查看并采纳远端", p, false, v.Busy) {
 				s.confirmProductionAdopt(v, b)
 			}
 			s.renderProductionFeatureActions(c, p, v, b, blocked)
@@ -301,7 +301,7 @@ func (s *app) renderProductionActive(c *ui.Context, p palette, v *productionView
 		if pending == 4 {
 			s.renderProductionRecoveryDetails(c, p, v, b)
 		}
-		if remoteChanged {
+		if remoteChanged && !m.NeedsAdoption {
 			label(c, "远端 release 有批次之外的新提交，请核对差异。", 12, p.amber).Wrap()
 		}
 		s.renderProductionMergedBranches(c, p, b)
@@ -309,7 +309,7 @@ func (s *app) renderProductionActive(c *ui.Context, p palette, v *productionView
 	productionCard(c, p, "production-build-card", "构建生产 Tag", s.productionBuildStatus(v, &b, m), func() {
 		if m.Ready {
 			label(c, b.TagPlan.Tag, 13, p.blue).FontWeight(550).Wrap().Tooltip(b.TagPlan.Commit)
-		} else if !m.CanBuild || m.ShowSync {
+		} else if !m.CanBuild {
 			label(c, m.BuildReason, 12, p.muted).Wrap()
 		}
 		s.renderProductionSectionFeedback(c, p, m.Build)
@@ -340,6 +340,15 @@ func (s *app) renderProductionActive(c *ui.Context, p palette, v *productionView
 			}
 		}
 		s.renderProductionBuildRefresh(c, p, v, b)
+		if !conflict && (m.ShowSync || m.NeedsAdoption) {
+			if productionButton(c, "production-recheck-build", "重新检查", p, false, blocked) {
+				s.productionInspect(productionBuildRecheck)
+			}
+			if m.NeedsAdoption && productionButton(c, "production-adopt", "查看并采纳远端", p, true, blocked) {
+				s.confirmProductionAdopt(v, b)
+			}
+			return
+		}
 		if productionButton(c, "production-publish", "构建 Tag", p, true, blocked || !m.CanBuild) {
 			s.productionInspect("build-preview")
 		}

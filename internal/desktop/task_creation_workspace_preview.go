@@ -35,10 +35,22 @@ func (s *app) renderTaskCreationWorkspacePreview(c *ui.Context, p palette, state
 					}
 					moduleLabel := firstNonEmpty(module.Name, module.ID) + " · " + strategy
 					branch = firstNonEmpty(branch, "待填写分支")
-					ui.Row(c.Key(module.ID)).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
+					locate := ui.ButtonBase(c.Key(module.ID)).Row().FillWidth().MinWidth(0).MinHeight(24).
+						Padding(2, 4).Gap(8).AlignItems(ui.Center).Radius(5).FocusRing(true).
+						Label("定位模块：" + name + " · " + firstNonEmpty(module.Name, module.ID)).
+						Disabled(state.pendingPreflight)
+					if locate.Hovered() {
+						locate.Background(p.soft)
+					}
+					locate.Children(func() {
 						label(c, moduleLabel, 11, p.text).Grow(1).MinWidth(0).SingleLine().Tooltip(moduleLabel)
 						label(c, branch, 10, p.muted).Grow(1).MinWidth(0).SingleLine().Tooltip(branch)
+						icon(c, "chevron-right", 12, p.muted)
 					})
+					if locate.Clicked() {
+						s.focusTaskCreationWorkspaceModule(state, selection.ServiceID, module.ID)
+						c.Invalidate()
+					}
 				}
 			})
 		}

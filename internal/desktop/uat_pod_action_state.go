@@ -32,6 +32,7 @@ type uatPodActionDialog struct {
 	showPods               func()
 	tags                   production.GenbuTagPage
 	tagsRequest            *genbuReadRequest
+	tagQuery               string
 	tagsError, tagsKeyword string
 	tagsLoaded             bool
 	tagScroll              ui.ScrollState
@@ -220,18 +221,11 @@ func (s *app) closeUATPodAction(d *uatPodActionDialog) {
 	cancelGenbuRead(&d.previewRequest)
 }
 
-func (s *app) editUATTag(d *uatPodActionDialog) {
-	cancelGenbuRead(&d.previewRequest)
-	cancelGenbuRead(&d.tagsRequest)
-	d.preview, d.failure = nil, ""
-}
-
 func (s *app) searchUATTags(d *uatPodActionDialog, keyword string, page int, initial bool) {
 	if !s.uatPodActionCurrent(d) || d.pinned != "" || d.operation != uatRelease || d.previewRequest != nil ||
 		d.receipt != "" || s.taskServicesUnit.uatWriteRunning() {
 		return
 	}
-	s.editUATTag(d)
 	d.tagsKeyword, d.tagsError, d.tagsLoaded, d.tags = keyword, "", false, production.GenbuTagPage{}
 	d.tagScroll = ui.ScrollState{}
 	s.readUATTagPage(d, keyword, page, func(result application.ActionResult, err error) {
@@ -277,7 +271,7 @@ func (s *app) finishUATDefaultBetaSearch(d *uatPodActionDialog, result applicati
 	data, err := genbuReadData[production.GenbuTagPage](result, err)
 	if err == nil {
 		if tag := latestUATBetaTag(data.Items); tag != "" {
-			d.tag, d.tags, d.tagsKeyword = tag, data, uatBetaKeyword
+			d.tag, d.tags, d.tagsKeyword, d.tagQuery = tag, data, uatBetaKeyword, uatBetaKeyword
 		}
 	}
 }
@@ -305,7 +299,8 @@ func (s *app) previewUATPodAction(d *uatPodActionDialog) {
 	if d.operation == uatRelease && tag == "" {
 		return
 	}
-	s.editUATTag(d)
+	cancelGenbuRead(&d.tagsRequest)
+	d.preview, d.failure = nil, ""
 	action := d.action("preview")
 	action.Payload["tag"] = tag
 	s.runGenbuRead(&d.previewRequest, func() bool { return s.uatPodActionCurrent(d) && strings.TrimSpace(d.tag) == tag }, action,

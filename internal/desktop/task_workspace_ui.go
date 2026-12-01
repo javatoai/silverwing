@@ -119,14 +119,11 @@ func (s *app) taskHeader(c *ui.Context, p palette) {
 	ui.Column(c).FillWidth().Gap(6).Padding(2).Children(func() {
 		if t.requirementURL != "" {
 			s.renderTaskRequirementMetadata(c, p, t)
-			ui.Row(c).FillWidth().MinWidth(0).Gap(5).AlignItems(ui.Center).Children(func() {
-				s.renderRequirementURLLink(c, p, t.id, t.requirementURL, 12)
-				if s.configBool("showTaskAreaCopyIcons", true) && s.configBool("showTaskAreaRequirementCopyIcons", true) {
-					if iconButton(c, "copy-task-detail-requirement-url", "copy", "复制需求链接", p).Shrink(0).Clicked() {
-						s.copyTextToClipboard(c.Services(), t.requirementURL, "已复制需求链接")
-					}
-				}
-			})
+			copyKey := ""
+			if s.configBool("showTaskAreaCopyIcons", true) && s.configBool("showTaskAreaRequirementCopyIcons", true) {
+				copyKey = "copy-task-detail-requirement-url"
+			}
+			s.renderTaskRequirementLinkRow(c, p, t, copyKey, s.taskWorkspaceDetailScroll(t).Y == 0)
 		}
 	})
 }

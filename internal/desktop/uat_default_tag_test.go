@@ -73,7 +73,8 @@ func TestUATDefaultTagDoesNotReleaseUntilClicked(t *testing.T) {
 	}}, nil)
 	tester := newUATDesktopTester(s)
 	tester.Frame()
-	if d.tag != latest || d.tagsRequest != nil || d.previewRequest != nil || s.taskServicesUnit.uatSubmission != nil || len(calls) != 0 {
+	if d.tag != latest || d.tagQuery != "" || !tester.HasText(d.service+" · "+latest) ||
+		d.tagsRequest != nil || d.previewRequest != nil || s.taskServicesUnit.uatSubmission != nil || len(calls) != 0 {
 		t.Fatal("initial choice did not select the latest Beta Tag or started an extra operation")
 	}
 	if err := tester.Click(uatReleaseLabel); err != nil {
@@ -129,7 +130,7 @@ func TestUATDefaultTagFallsBackToBetaSearch(t *testing.T) {
 				t.Fatal("fallback selected a different Tag, lost the normal list, or started an operation")
 			}
 			if tc.want != "" {
-				if d.tagsKeyword != "beta" || d.tags.Total != tc.response.Total || len(d.tags.Items) != 1 || d.tags.Items[0].Tag != tc.want {
+				if d.tagsKeyword != "beta" || d.tagQuery != "beta" || d.tags.Total != tc.response.Total || len(d.tags.Items) != 1 || d.tags.Items[0].Tag != tc.want {
 					t.Fatal("fallback selection and search page disagree")
 				}
 			} else if d.tagsKeyword != "" || d.tags.Total != normal.Total || len(d.tags.Items) != 1 || d.tags.Items[0] != normal.Items[0] {
@@ -145,17 +146,76 @@ func TestUATManualTagSearchSkipsDefaultSelection(t *testing.T) {
 	s.openCatalogUATPodAction("s1", uatRelease)
 	opening := genbuAwaitRead(t, calls)
 	d := s.taskServicesUnit.uatDialog
-	d.tag = "3.3"
-	s.searchUATTags(d, d.tag, 1, false)
+	tester := newUATDesktopTester(s)
+	tester.Frame()
+	if err := tester.Click("Tag 关键词"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("3.3")
+	if err := tester.Click("搜索 Tag"); err != nil {
+		t.Fatal(err)
+	}
 	manual := genbuAwaitRead(t, calls)
-	if opening.ctx.Err() != context.Canceled || manual.action.Payload["keyword"] != d.tag {
+	if opening.ctx.Err() != context.Canceled || manual.action.Payload["keyword"] != d.tagQuery {
 		t.Fatal("manual search did not replace the opening lookup")
 	}
 	cancelGenbuRead(&d.tagsRequest)
+	const resultTag = "3.3.35.beta-1"
 	page := application.ActionResult{Data: production.GenbuTagPage{Page: 1, PageSize: 10, Total: 1,
-		Items: []production.GenbuTagItem{{Tag: "3.3.35.beta-1", CreatedAt: "2026-11-17 17:41:51"}}}}
+		Items: []production.GenbuTagItem{{Tag: resultTag, CreatedAt: "2026-11-17 17:41:51"}}}}
 	s.finishUATTagSearch(d, false, page, nil)
-	if d.tag != "3.3" || !d.tagsLoaded || d.tags.Total != 1 || len(calls) != 0 {
+	tester.Frame()
+	if err := tester.Click(uatReleaseLabel); err != nil {
+		t.Fatal(err)
+	}
+	if d.tagQuery != "3.3" || d.tag != "" || !d.tagsLoaded || d.tags.Total != 1 ||
+		!tester.HasText("请选择一个 Tag") || d.previewRequest != nil || len(calls) != 0 {
 		t.Fatal("ordinary search replaced the manual input or started an additional operation")
+	}
+	if err := tester.Click("选择 Tag " + resultTag); err != nil {
+		t.Fatal(err)
+	}
+	if d.tagQuery != "3.3" || d.tag != resultTag || !tester.HasText(d.service+" · "+resultTag) || len(calls) != 0 {
+		t.Fatal("an exact selection did not update the release target independently of search")
+	}
+}
+
+func TestUATTagSearchKeepsSelectedReleaseTarget(t *testing.T) {
+	s := catalogRuntimeDialogFixture(t)
+	calls := genbuPendingReads(t, s)
+	s.openCatalogUATPodAction("s1", uatRelease)
+	genbuAwaitRead(t, calls)
+	d := s.taskServicesUnit.uatDialog
+	cancelGenbuRead(&d.tagsRequest)
+	const selected = "3.3.35.beta-1"
+	s.finishUATTagSearch(d, true, application.ActionResult{Data: production.GenbuTagPage{
+		Page: 1, PageSize: 10, Total: 1,
+		Items: []production.GenbuTagItem{{Tag: selected, CreatedAt: "2026-11-17 17:41:51"}},
+	}}, nil)
+	tester := newUATDesktopTester(s)
+	if err := tester.Click("Tag 关键词"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("3.3.34")
+	if err := tester.Click("搜索 Tag"); err != nil {
+		t.Fatal(err)
+	}
+	search := genbuAwaitRead(t, calls)
+	if search.action.Payload["keyword"] != "3.3.34" || d.tag != selected || !tester.HasText(d.service+" · "+selected) {
+		t.Fatal("search replaced the selected release target")
+	}
+	cancelGenbuRead(&d.tagsRequest)
+	s.finishUATTagSearch(d, false, application.ActionResult{Data: production.GenbuTagPage{
+		Page: 1, PageSize: 10, Total: 1,
+		Items: []production.GenbuTagItem{{Tag: "3.3.34"}},
+	}}, nil)
+	tester.Frame()
+	if err := tester.Click(uatReleaseLabel); err != nil {
+		t.Fatal(err)
+	}
+	preview := genbuAwaitRead(t, calls).action
+	expectCatalogRuntimeAction(t, s, preview, "uat-preview", "s1", "uat", "alias-one")
+	if preview.Payload["tag"] != selected {
+		t.Fatalf("preflight Tag = %q, want selected Tag %q", preview.Payload["tag"], selected)
 	}
 }

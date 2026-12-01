@@ -705,13 +705,37 @@ func (s *app) requirementList(c *ui.Context, p palette, focused bool) {
 			}
 			return
 		}
-		ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Padding(1).Gap(4).Children(func() {
-			for _, group := range groupRequirementList(s.requirementUnit.state.requirements) {
-				requirementGroupHeader(c, p, group)
-				for _, item := range group.items {
-					s.requirementListItem(c, p, item, focused)
+		groups := groupRequirementList(s.requirementUnit.state.requirements)
+		const listPadding = 1
+		scroll := ui.Scroll(c.Key("requirement-list-scroll")).Grow(1).MinHeight(0).FillWidth().
+			Padding(listPadding).Label("Sprint 需求列表")
+		contentMinHeight := float32(0)
+		if groups[len(groups)-1].key == "end" {
+			// Scroll gives its content unbounded height. Use the measured viewport as
+			// a minimum so the End group's auto margin consumes only spare room.
+			viewportHeight := scroll.LayoutBounds().H
+			contentMinHeight = max(0, viewportHeight-2*listPadding)
+			scroll.Draw(func(painter *ui.Painter, rect ui.Rect) {
+				if rect.H != viewportHeight {
+					painter.AnimationFrame()
 				}
-			}
+			})
+		}
+		scroll.Children(func() {
+			ui.Column(c).FillWidth().MinHeight(contentMinHeight).Gap(4).Children(func() {
+				for _, group := range groups {
+					section := ui.Column(c.Key("requirement-section-" + group.key)).FillWidth().Gap(4)
+					if group.key == "end" {
+						section.Margin(ui.Auto, 0, 0, 0)
+					}
+					section.Children(func() {
+						requirementGroupHeader(c, p, group)
+						for _, item := range group.items {
+							s.requirementListItem(c, p, item, focused)
+						}
+					})
+				}
+			})
 		})
 	})
 }

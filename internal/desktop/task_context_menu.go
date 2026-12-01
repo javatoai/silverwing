@@ -66,7 +66,7 @@ func (s *app) taskContextMenu(services ui.Services, t task, menu *ui.Menu) {
 	if t.requirementURL == "" && menu.Item("关联需求").IconSVG(icons["file"]).Disabled(!valid || s.busy || s.backend == nil).Chosen() {
 		chosen = "requirement-link"
 	}
-	if menu.Item("重试同步").IconSVG(icons["refresh"]).Disabled(!valid || !s.canRetryTaskRequirementCommentSync(t)).Chosen() {
+	if menu.Item("同步需求评论").IconSVG(icons["refresh"]).Disabled(!valid || !s.canRetryTaskRequirementCommentSync(t)).Chosen() {
 		chosen = "retry-requirement-comment-sync"
 	}
 	if menu.Item("批量合并主分支").IconSVG(icons["branch"]).Disabled(!valid || s.busy || s.backend == nil || t.archived || !s.taskHasMainBranchMergeBatch(t)).Chosen() {

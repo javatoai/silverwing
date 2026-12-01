@@ -21,10 +21,10 @@ type productionSectionPresentation struct {
 }
 
 type productionReleasePresentation struct {
-	Merge, Build       productionSectionPresentation
-	Ready              bool
-	BuildReason        string
-	CanBuild, ShowSync bool
+	Merge, Build                      productionSectionPresentation
+	Ready                             bool
+	BuildReason                       string
+	CanBuild, ShowSync, NeedsAdoption bool
 }
 
 type productionRelationPresentation struct {
@@ -110,14 +110,19 @@ func (s *app) productionSection(v *productionView, b *production.Batch, step int
 }
 
 func (s *app) productionReleaseModel(v *productionView, b *production.Batch) productionReleasePresentation {
-	m := productionReleasePresentation{Merge: s.productionSection(v, b, 4), Build: s.productionSection(v, b, 6), Ready: productionTagPlanCurrent(v, b)}
+	m := productionReleasePresentation{Merge: s.productionSection(v, b, 4), Build: s.productionSection(v, b, 6)}
 	if v.ActiveStep == 5 || productionIntentStep(b) == 5 {
 		m.Build = s.productionSection(v, b, 5)
 	}
-	// Builds do not require feature history or a changed commit. The action
-	// always reads again; unresolved operations still block Tag preparation.
-	m.CanBuild = b.InitialSHA != "" && !b.Ended && b.Intent == nil && !v.Busy
-	m.ShowSync = v.BuildChecked && v.Preview != nil && (!b.ProductionBaselineReady(*v.Preview) || !productionReleaseIncluded(v.Preview))
+	buildObserved := v.BuildChecked && !(v.Busy && v.ActiveAction == "production.prepare-tag")
+	m.NeedsAdoption = buildObserved && b.Intent == nil && v.Preview != nil &&
+		v.Preview.ReleaseSHA != "" && v.Preview.ReleaseSHA != b.ReleaseSHA
+	m.ShowSync = buildObserved && !m.NeedsAdoption &&
+		(v.Preview == nil || !b.ProductionBaselineReady(*v.Preview) || !productionReleaseIncluded(v.Preview))
+	m.Ready = !m.ShowSync && !m.NeedsAdoption && productionTagPlanCurrent(v, b)
+	// A build can start without a recent observation. Once a check identifies
+	// an unfinished prerequisite, return to building only after resolving it.
+	m.CanBuild = b.InitialSHA != "" && !b.Ended && b.Intent == nil && !v.Busy && !m.ShowSync && !m.NeedsAdoption
 	if !m.Ready {
 		m.BuildReason = "构建时自动检查线上版本和提交，通过后推送 Tag。"
 		if v.Busy && v.ActiveAction == "production.abort-merge" {
@@ -128,8 +133,13 @@ func (s *app) productionReleaseModel(v *productionView, b *production.Batch) pro
 			m.BuildReason = "请先解决或撤回当前合并。"
 		} else if b.Intent != nil {
 			m.BuildReason = "请先完成当前未结束的操作。"
+		} else if m.NeedsAdoption {
+			m.BuildReason = "远端 release 有批次之外的新提交，请先核对并采纳。"
 		} else if m.ShowSync {
-			m.BuildReason = "请完成下方需要的同步，再点击构建 Tag。"
+			m.BuildReason = "完成所需同步后即可构建。"
+			if v.Preview == nil || v.Preview.ProductionSHA == "" {
+				m.BuildReason = "请重新检查同步状态。"
+			}
 		}
 	}
 	return m

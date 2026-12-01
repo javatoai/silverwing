@@ -14,6 +14,8 @@ type productionStepView struct {
 	Identity       *productionResultIdentity
 }
 
+const productionBuildRecheck = "build-recheck"
+
 func productionTagPlanCurrent(v *productionView, b *production.Batch) bool {
 	if b == nil || b.TagPlan == nil || v.PreparationInvalid || v.Preview == nil || v.Preview.ProductionSHA == "" {
 		return false
@@ -60,6 +62,9 @@ func productionActionStep(kind, follow string, b *production.Batch) int {
 	}
 	switch kind {
 	case "production.inspect":
+		if follow == productionBuildRecheck {
+			return 6
+		}
 		if follow == "sync-preview" || follow == "check-preview" {
 			return 5
 		}

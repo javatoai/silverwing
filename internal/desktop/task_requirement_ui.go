@@ -30,12 +30,7 @@ func (s *app) requirementDetails(c *ui.Context, p palette) {
 		})
 		s.renderTaskRequirementParticipants(c, p, t)
 		if t.requirementURL != "" {
-			ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
-				s.renderRequirementURLLink(c, p, t.id, t.requirementURL, 12)
-				if iconButton(c, "copy-task-requirement-url", "copy", "复制需求链接", p).Clicked() {
-					s.copyTextToClipboard(c.Services(), t.requirementURL, "已复制需求链接")
-				}
-			})
+			s.renderTaskRequirementLinkRow(c, p, t, "copy-task-requirement-url", true)
 		}
 		ui.Divider(c)
 		s.renderRequirementContent(c, p, t.id, t.requirementURL)

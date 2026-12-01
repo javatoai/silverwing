@@ -131,7 +131,7 @@ func TestProductionCompletedBaselineUsesSavedBatchAndBuildCheckOwnsSync(t *testi
 		if status := s.productionBaselineStatus(v, &b); status.Text != "已完成" || status.State != "complete" {
 			t.Fatalf("saved initialization lost its completion: %+v", status)
 		}
-		if !tester.HasText(b.ProductionTag) || !tester.HasText("基线生产 Tag") || tester.HasText("重新检查") {
+		if !tester.HasText(b.ProductionTag) || !tester.HasText("基线生产 Tag") {
 			t.Fatal("first card did not show the saved baseline as a read-only result")
 		}
 		if _, exists := tester.Find("生产 Tag → 主分支操作栏"); exists {
@@ -139,6 +139,9 @@ func TestProductionCompletedBaselineUsesSavedBatchAndBuildCheckOwnsSync(t *testi
 		}
 	}
 	assertCompletedSummary()
+	if tester.HasText("重新检查") {
+		t.Fatal("completed initialization offered a redundant recheck")
+	}
 	v.Preview, v.ActiveStep, v.Error = &fresh, 1, "fixture stale baseline error"
 	tester.Frame()
 	assertCompletedSummary()
@@ -159,6 +162,10 @@ func TestProductionCompletedBaselineUsesSavedBatchAndBuildCheckOwnsSync(t *testi
 	merge := productionAlignmentRect(t, tester, "合并生产 Tag 到 master")
 	if merge.Y < build.Y || merge.Y+merge.H > build.Y+build.H || len(backend.calls) != 0 {
 		t.Fatal("build check did not keep the required sync inside the build card")
+	}
+	productionAssertTextColor(t, tester, "合并生产 Tag 到 master", ui.Hex("#356AE6"))
+	if tester.HasText("构建 Tag") || !tester.HasText("重新检查") {
+		t.Fatal("blocked build did not expose the appropriate sync and recheck actions")
 	}
 }
 
@@ -186,7 +193,7 @@ func TestProductionBuildUsesOwnDeployedTagAlreadyOnRelease(t *testing.T) {
 			if tester.HasText("合并生产 Tag 到 master") || tester.HasText("先将生产 Tag 合入 master，再同步 release。") || !tester.HasText(b.ProductionTag) {
 				t.Fatal("own deployed Tag incorrectly requires updating master or replaced the saved initialization baseline")
 			}
-			if m := s.productionReleaseModel(v, &b); m.ShowSync == tc.mainInRelease || !m.CanBuild {
+			if m := s.productionReleaseModel(v, &b); m.ShowSync == tc.mainInRelease || m.CanBuild != tc.mainInRelease {
 				t.Fatalf("wrong build availability and sync state: %+v", m)
 			}
 			if tc.mainInRelease {
@@ -195,11 +202,67 @@ func TestProductionBuildUsesOwnDeployedTagAlreadyOnRelease(t *testing.T) {
 				}
 				return
 			}
+			productionAssertTextColor(t, tester, "合并主分支到 release", ui.Hex("#356AE6"))
 			if err := tester.Click("合并主分支到 release"); err != nil {
 				t.Fatal(err)
 			}
 			if d := s.confirmationDialog; d == nil || d.Title != "合并主分支到 release" {
 				t.Fatal("genuine main branch changes cannot be confirmed")
+			}
+		})
+	}
+}
+
+func TestProductionBuildRecheckReadsCurrentBatchAndUpdatesNextAction(t *testing.T) {
+	const syncMain, syncRelease, recheck = "合并生产 Tag 到 master", "合并主分支到 release", "重新检查"
+	for _, outcome := range []string{"main-merged", "ready", "release-advanced", "read-failed"} {
+		t.Run(outcome, func(t *testing.T) {
+			s, v, b, backend, window := productionRequestFixture(t)
+			v.BuildChecked, v.Preview.ProductionInMain = true, false
+			v.Preview.ProductionSHA = strings.Repeat("e", 40)
+			tester := productionCardsTester(s, 960, false)
+			productionAssertTextColor(t, tester, syncMain, ui.Hex("#356AE6"))
+			if err := tester.Click(syncRelease); err != nil || s.confirmationDialog != nil || len(backend.calls) != 0 {
+				t.Fatalf("release sync ran before the baseline merge: %v", err)
+			}
+			if err := tester.Click(recheck); err != nil {
+				t.Fatal(err)
+			}
+			if call := productionTestCall(t, backend); call.Kind != "production.inspect" || call.Payload["batchId"] != b.ID || call.Payload["confirmed"] != nil || v.ActiveStep != 6 {
+				t.Fatalf("recheck left the current build card or started a write: %+v", call)
+			}
+			fresh := *v.Preview
+			fresh.ProductionInMain = true
+			fresh.MainInRelease = outcome == "ready" || outcome == "release-advanced"
+			if outcome == "release-advanced" {
+				fresh.ReleaseSHA = strings.Repeat("f", 40)
+			}
+			if outcome == "read-failed" {
+				backend.replies <- productionTestAnswer{err: errors.New("fixture recheck failure")}
+			} else {
+				backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{Batch: &b, Preview: &fresh}}}
+			}
+			productionTestUpdate(t, window)
+			tester.Frame()
+			if len(backend.calls) != 0 || s.confirmationDialog != nil || v.Busy {
+				t.Fatal("recheck automatically continued into a write or confirmation")
+			}
+			if tester.HasText("构建 Tag") != (outcome == "ready") || tester.HasText(recheck) != (outcome != "ready") || tester.HasText(syncMain) {
+				t.Fatal("build card kept a stale action after checking")
+			}
+			switch outcome {
+			case "main-merged":
+				productionAssertTextColor(t, tester, syncRelease, ui.Hex("#356AE6"))
+			case "release-advanced":
+				productionAssertTextColor(t, tester, "查看并采纳远端", ui.Hex("#356AE6"))
+				s.win = &mygo.Window{}
+				if err := tester.Click("查看并采纳远端"); err != nil || s.confirmationDialog == nil || len(backend.calls) != 0 {
+					t.Fatalf("advanced release bypassed explicit adoption: %v", err)
+				}
+			case "read-failed":
+				if tester.HasText(syncRelease) || !tester.HasText("fixture recheck failure") {
+					t.Fatal("failed read hid the error or left stale merge evidence actionable")
+				}
 			}
 		})
 	}

@@ -3,21 +3,26 @@ package desktop
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 )
 
+const taskRequirementCommentSyncSuccessDuration = 4 * time.Second
+
 type taskRequirementCommentSyncView struct {
-	cancel context.CancelFunc
-	done   <-chan struct{}
-	tasks  map[string]*taskRequirementCommentSyncNotice
+	cancel           context.CancelFunc
+	done             <-chan struct{}
+	tasks            map[string]*taskRequirementCommentSyncNotice
+	inlineFailureKey string
 }
 
 type taskRequirementCommentSyncNotice struct {
-	status  application.TaskRequirementCommentSyncStatus
-	failure string
+	status       application.TaskRequirementCommentSyncStatus
+	failure      string
+	successUntil time.Time
 }
 
 func (s *app) startTaskRequirementCommentSync() {
@@ -105,12 +110,23 @@ func (s *app) canRetryTaskRequirementCommentSync(item task) bool {
 
 func (s *app) retryTaskRequirementCommentSync(item task) {
 	backend, ok := s.backend.(application.TaskRequirementCommentSyncBackend)
-	if !ok || !s.canRetryTaskRequirementCommentSync(item) {
+	current := s.taskUnit.taskByID(item.id)
+	if !ok || current.id == "" || current.path != item.path || current.createdAt != item.createdAt ||
+		current.requirementURL != item.requirementURL || !s.canRetryTaskRequirementCommentSync(current) {
 		return
 	}
+	previous := taskRequirementCommentStatus(backend, current)
 	if err := backend.RetryTaskRequirementCommentSync(item.path, item.createdAt); err != nil {
 		s.lastError = taskRequirementCommentSyncFailure(item, err.Error())
 		return
+	}
+	if view := s.taskUnit.state.requirementCommentSync; view != nil {
+		if view.tasks == nil {
+			view.tasks = make(map[string]*taskRequirementCommentSyncNotice)
+		}
+		// The worker may finish a no-op retry before we observe its queued state.
+		previous.State, previous.RequirementURL = "pending", item.requirementURL
+		view.tasks[taskNavigationKey(item)] = &taskRequirementCommentSyncNotice{status: previous}
 	}
 	s.observeTaskRequirementCommentSync()
 }
@@ -147,6 +163,10 @@ func (s *app) observeTaskRequirementCommentSync() {
 		notice := &taskRequirementCommentSyncNotice{status: status}
 		if taskRequirementCommentSyncNeedsAttention(status.State) {
 			notice.failure = taskRequirementCommentSyncFailure(item, status.Message)
+		} else if status.State == "synced" && previous != nil &&
+			sameRequirementReaderLink(previous.status.RequirementURL, status.RequirementURL) &&
+			(previous.status.State != status.State || previous.status.Revision != status.Revision) {
+			notice.successUntil = time.Now().Add(taskRequirementCommentSyncSuccessDuration)
 		}
 		next[key] = notice
 		if status.Revision != 0 && sameRequirementReaderLink(status.RequirementURL, item.requirementURL) &&
@@ -180,6 +200,57 @@ func (s *app) refreshTaskRequirementCommentReaders(links []string) {
 	}
 }
 
+func (s *app) taskRequirementCommentNotice(item task) *taskRequirementCommentSyncNotice {
+	view := s.taskUnit.state.requirementCommentSync
+	if view == nil {
+		return nil
+	}
+	notice := view.tasks[taskNavigationKey(item)]
+	if notice != nil && (notice.status.State == "conflict" || sameRequirementReaderLink(notice.status.RequirementURL, item.requirementURL)) {
+		return notice
+	}
+	return nil
+}
+
+func (s *app) renderTaskRequirementLinkRow(c *ui.Context, p palette, item task, copyKey string, headerVisible bool) {
+	notice := s.taskRequirementCommentNotice(item)
+	status, color := "", p.muted
+	failure := notice != nil && taskRequirementCommentSyncNeedsAttention(notice.status.State)
+	switch {
+	case failure:
+		status, color = "评论同步未完成", p.danger
+	case notice != nil && (notice.status.State == "pending" || notice.status.State == "syncing"):
+		status = "评论同步中"
+	case notice != nil && notice.status.State == "synced":
+		if remaining := notice.successUntil.Sub(c.Now()); remaining > 0 {
+			status, color = "评论已同步", p.green
+			c.After(remaining)
+		}
+	}
+	ui.Row(c).FillWidth().MinWidth(0).Gap(5).AlignItems(ui.Center).Children(func() {
+		s.renderRequirementURLLink(c, p, item.id, item.requirementURL, 12)
+		if copyKey != "" && iconButton(c, copyKey, "copy", "复制需求链接", p).Shrink(0).Clicked() {
+			s.copyTextToClipboard(c.Services(), item.requirementURL, "已复制需求链接")
+		}
+		if status != "" {
+			label(c, status, 11, color).Shrink(0).NoWrap()
+		}
+		if failure && sameRequirementReaderLink(notice.status.RequirementURL, item.requirementURL) &&
+			ui.Button(c.Key("retry-task-requirement-comment-sync"), "重试同步").Height(28).Shrink(0).Clicked() {
+			s.retryTaskRequirementCommentSync(item)
+			c.Invalidate()
+		}
+	})
+	if failure {
+		if headerVisible {
+			s.taskUnit.state.requirementCommentSync.inlineFailureKey = taskNavigationKey(item)
+		}
+		if reason := strings.TrimSpace(notice.status.Message); reason != "" {
+			label(c, reason, 11, p.danger).FillWidth().MinWidth(0).Wrap().Selectable()
+		}
+	}
+}
+
 func (s *app) renderTaskRequirementCommentSyncNotifications(c *ui.Context) {
 	view := s.taskUnit.state.requirementCommentSync
 	if view == nil {
@@ -187,7 +258,16 @@ func (s *app) renderTaskRequirementCommentSyncNotifications(c *ui.Context) {
 	}
 	const prefix = "task-requirement-comment-sync-"
 	empty := ""
+	inlineKey := view.inlineFailureKey
+	view.inlineFailureKey = ""
 	for key, notice := range view.tasks {
+		if key == inlineKey {
+			// Closing a toast on navigation should not dismiss its underlying failure.
+			failure := notice.failure
+			s.operationNotifications.present(c, prefix+key, &empty, &empty)
+			notice.failure = failure
+			continue
+		}
 		s.operationNotifications.present(c, prefix+key, &empty, &notice.failure)
 	}
 	for scope := range s.operationNotifications.shown {

@@ -27,6 +27,7 @@ type genbuBuildLogDialogState struct {
 	tailLines                              int
 	nextPoll                               time.Time
 	logRequest                             *genbuReadRequest
+	pointerScrollY                         float64
 	preview                                nativeCodePreviewState
 }
 
@@ -117,10 +118,20 @@ func (s *app) renderGenbuBuildLogDialog(c *ui.Context, p palette, d *genbuBuildL
 			s.closeGenbuReadDialogs()
 		}
 	}
+	find := func() {
+		if view := d.preview.view; view != nil {
+			d.followTail = false
+			view.Run(code.Find)
+		}
+	}
 	genbuReadDialog(c, p, "genbu-build-log", "构建日志", scope, &d.open, closeDialog, func(panel ui.Element) {
+		panel.OnShortcut(ui.Cmd, ui.KeyF, find)
 		if d.preview.view == nil {
 			panel.OnShortcut(0, ui.KeyEscape, closeDialog)
+		} else if d.preview.view.ScrollY() < d.pointerScrollY {
+			d.followTail = false
 		}
+		d.pointerScrollY = 0
 		followEnabled := false
 		ui.Row(c).FillWidth().Shrink(0).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 			label(c, "末尾行数", 12, p.muted).NoWrap()
@@ -135,13 +146,17 @@ func (s *app) renderGenbuBuildLogDialog(c *ui.Context, p palette, d *genbuBuildL
 				s.readGenbuBuildLog(d)
 			}
 			if ui.Button(c.Key("genbu-log-find"), "查找").Disabled(d.preview.view == nil).Clicked() {
-				d.preview.view.Run(code.Find)
+				find()
 			}
 			if ui.Button(c.Key("genbu-log-copy"), "复制").Disabled(d.text == "").Clicked() {
 				s.copyTextToClipboard(c.Services(), d.text, "已复制构建日志")
 			}
 			follow := ui.Checkbox(c.Key("genbu-log-follow"), &d.followTail, "跟随最后一行")
 			followEnabled = follow.Changed() && d.followTail
+			if !d.followTail && d.loaded && d.text != "" && ui.Button(c.Key("genbu-log-latest"), "回到最新").Clicked() {
+				d.followTail, followEnabled = true, true
+				c.Invalidate()
+			}
 		})
 		s.pollGenbuBuildLog(c, d)
 		if !d.loaded && d.logRequest != nil {
@@ -166,10 +181,35 @@ func (s *app) renderGenbuBuildLogDialog(c *ui.Context, p palette, d *genbuBuildL
 	})
 }
 
+func (d *genbuBuildLogDialogState) observeLogInput(event ui.InputEvent) bool {
+	if !d.followTail {
+		return false
+	}
+	scrollY := d.preview.view.ScrollY()
+	switch event.Kind {
+	case ui.InputScroll:
+		if event.DY < 0 && scrollY > 0 {
+			d.followTail = false
+		}
+	case ui.InputPointerDown, ui.InputPointerMove:
+		// A press on the vertical scrollbar or a drag can scroll immediately.
+		// Check its effect before applying the next log update.
+		if event.Button == 0 {
+			d.pointerScrollY = max(d.pointerScrollY, scrollY)
+		}
+	case ui.InputKeyDown:
+		if scrollY > 0 && (event.Key == ui.KeyPageUp || event.Key == ui.KeyUp || event.Key == ui.KeyHome && event.Mods&ui.Cmd != 0) {
+			d.followTail = false
+		}
+	}
+	return false
+}
+
 func (d *genbuBuildLogDialogState) updateLogPreview() bool {
 	if d.preview.view == nil {
-		view := d.preview.bind(d.action.Kind+"\x00"+d.tag, "构建日志", d.text)
+		view := d.preview.bind(d.action.Kind+"\x00"+d.tag, "构建日志内容", d.text)
 		view.NoScrollPastEnd = true
+		view.OnInput = d.observeLogInput
 		return true
 	}
 	if d.preview.source == d.text {

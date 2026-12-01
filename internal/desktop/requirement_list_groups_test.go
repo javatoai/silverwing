@@ -160,3 +160,48 @@ func TestRequirementGroupsMoveSelectedCardToEndAfterRefresh(t *testing.T) {
 		t.Fatal("moving the card changed the selected requirement or its detail")
 	}
 }
+
+func TestRequirementEndGroupFitsBottomAndSharesOverflow(t *testing.T) {
+	s, _, _ := refreshTestFixture(t)
+	ended := requirementGroupItem("technical", "ended")
+	ended.Status = "已验收"
+	s.requirementUnit.state.requirements = []application.Requirement{
+		ended, requirementGroupItem("userstory", "first"), requirementGroupItem("userstory", "second"),
+		requirementGroupItem("othertask", "third"), requirementGroupItem("othertask", "fourth"),
+	}
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() { s.requirementList(c, setTheme(c, false), false) })
+	}, 340, 720)
+	assertAtBottom := func() {
+		t.Helper()
+		tester.Frame()
+		viewport, haveViewport := tester.Find("Sprint 需求列表")
+		card, haveCard := tester.Find("Card ended")
+		if gap := viewport.Y + viewport.H - (card.Y + card.H); !haveViewport || !haveCard || gap < 0 || gap > 3 {
+			t.Fatalf("End card should align with the viewport bottom: viewport=%+v card=%+v", viewport, card)
+		}
+	}
+	assertAtBottom()
+
+	tester.SetSize(340, 230)
+	tester.Frame()
+	viewport, _ := tester.Find("Sprint 需求列表")
+	active, activeFound := tester.Find("Card first")
+	if !activeFound || active.Y < viewport.Y || active.Y+active.H > viewport.Y+viewport.H {
+		t.Fatalf("an overflowing list should open on the unfinished work: viewport=%+v card=%+v", viewport, active)
+	}
+	if end, found := tester.Find("End · 1"); found && end.Y < viewport.Y+viewport.H {
+		t.Fatalf("End must follow all unfinished work when it cannot fit: viewport=%+v end=%+v", viewport, end)
+	}
+	tester.Scroll(viewport.X+viewport.W/2, viewport.Y+viewport.H/2, 0, 10000)
+	assertAtBottom()
+	if err := tester.Click("Card ended"); err != nil {
+		t.Fatal(err)
+	}
+	if s.requirementUnit.state.selectedRequirementKey != requirementKey(ended) {
+		t.Fatal("scrolling and clicking the End card did not select its requirement")
+	}
+
+	tester.SetSize(340, 720)
+	assertAtBottom()
+}

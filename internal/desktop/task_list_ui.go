@@ -8,6 +8,14 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const (
+	taskIndexListPadding   = 8
+	taskIndexListGap       = 4
+	taskIndexRowHeight     = 40
+	taskIndexDividerHeight = 1
+	taskIndexDividerGap    = 4
+)
+
 func (s *app) taskIndex(c *ui.Context, p palette) {
 	archived := s.page == "archive"
 	state := s.taskIndexBrowsingFor(archived)
@@ -23,10 +31,29 @@ func (s *app) taskIndex(c *ui.Context, p palette) {
 			if position, found := state.projection.keyPositions[state.revealTaskKey]; state.revealTaskKey != "" && found {
 				state.list.ScrollIntoView(position)
 			}
-			ui.List(c.Key("task-index-"+s.page), &state.list, len(rows)).TrackScroll(&state.scroll).Grow(1).MinHeight(0).Padding(8).Gap(4).Rows(func(row ui.ListRow) {
+			list := ui.List(c.Key("task-index-"+s.page), &state.list, len(rows)).TrackScroll(&state.scroll).Grow(1).
+				MinHeight(0).Padding(taskIndexListPadding).Gap(taskIndexListGap).Label("任务列表")
+			firstCompleteIndex := state.projection.firstCompleteIndex
+			var spareHeight float32
+			if firstCompleteIndex >= 0 {
+				viewportHeight := list.LayoutBounds().H
+				contentHeight := 2*taskIndexListPadding + len(rows)*taskIndexRowHeight + (len(rows)-1)*taskIndexListGap +
+					len(state.projection.groupStarts)*(taskIndexDividerHeight+taskIndexDividerGap)
+				spareHeight = max(0, viewportHeight-float32(contentHeight))
+				list.Draw(func(painter *ui.Painter, rect ui.Rect) {
+					if rect.H != viewportHeight {
+						painter.AnimationFrame()
+					}
+				})
+			}
+			list.Rows(func(row ui.ListRow) {
 				index := rows[row.Index]
+				if index == firstCompleteIndex && spareHeight > 0 {
+					ui.Box(row.Context.Key("task-complete-spacer")).Height(spareHeight)
+				}
 				if state.projection.groupStarts[index] {
-					ui.Box(row.Context.Key("task-group-divider")).AlignSelf(ui.Stretch).Height(1).Margin(0, 8, 4).Background(p.line)
+					ui.Box(row.Context.Key("task-group-divider")).AlignSelf(ui.Stretch).Height(taskIndexDividerHeight).
+						Margin(0, 8, taskIndexDividerGap).Background(p.line)
 				}
 				s.taskIndexTask(row.Context, p, state, index)
 			})
@@ -335,7 +362,7 @@ func (s *app) taskIndexTask(c *ui.Context, p palette, state *taskIndexBrowsingSt
 		state.rowHandles[key] = &ui.Handle{}
 	}
 	selected := s.taskUnit.state.selected == i
-	row := ui.Row(c.Key("task-row-" + key)).FillWidth().MinWidth(0).Height(40).Radius(8).AlignItems(ui.Center)
+	row := ui.Row(c.Key("task-row-" + key)).FillWidth().MinWidth(0).Height(taskIndexRowHeight).Radius(8).AlignItems(ui.Center)
 	if selected {
 		row.Background(p.selected)
 	} else if row.Hovered() {

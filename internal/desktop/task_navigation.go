@@ -139,7 +139,7 @@ func (s *app) taskIndexRowsFor(tasks []task, archived bool) []int {
 	state := s.taskIndexBrowsingFor(archived)
 	terms := strings.Fields(strings.ToLower(state.search))
 	catalog := newTaskIndexCatalog(tasks)
-	rows, _ := s.projectTaskIndexRows(tasks, catalog, s.taskNavigationFor(), archived, func(i int) bool {
+	rows, _, _ := s.projectTaskIndexRows(tasks, catalog, s.taskNavigationFor(), archived, func(i int) bool {
 		return s.taskMatchesSearch(tasks[i], terms)
 	})
 	return rows

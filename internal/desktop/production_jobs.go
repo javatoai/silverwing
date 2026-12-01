@@ -415,7 +415,7 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 			delete(v.Steps, 5)
 			delete(v.Steps, 6)
 		}
-		if action.Kind == "production.prepare-tag" || action.Kind == "production.inspect" && (follow == "sync-preview" || follow == "check-preview" || follow == "build-preview") {
+		if action.Kind == "production.prepare-tag" || action.Kind == "production.inspect" && (follow == "sync-preview" || follow == "check-preview" || follow == "build-preview" || follow == productionBuildRecheck) {
 			v.PreparationInvalid = true
 		}
 	}
@@ -666,6 +666,10 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 				action.Kind == "production.prepare-tag" && (report.Preview == nil || report.Preview.ProductionSHA == ""))
 			if baselineFailed {
 				v.invalidateProductionBaseline(report.Preview)
+				if follow == productionBuildRecheck {
+					// Keep the read-only retry while withholding stale merge targets.
+					v.BuildChecked = true
+				}
 			}
 			if err != nil {
 				v.Error = err.Error()

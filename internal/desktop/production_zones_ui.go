@@ -51,17 +51,15 @@ func (s *app) renderProductionRelations(c *ui.Context, p palette, v *productionV
 				label(c, "先将生产 Tag 合入 "+b.Target.MainBranch+"，再同步 release。", 11, p.muted).Wrap()
 			}
 			ui.Row(c).FillWidth().MinWidth(0).Gap(8).Wrap().AlignItems(ui.Center).Justify(ui.End).Label("同步操作 " + relation.Key).Children(func() {
-				if productionButton(c, "production-relation-diff-"+relation.Key, relation.DiffLabel, p, false, !relation.Known) {
+				if productionButton(c, "production-relation-diff-"+relation.Key, relation.DiffLabel, p, false, false) {
 					s.openProductionDiff(v, relation.Label, relation.Source, relation.Target, relation.SourceSHA, relation.TargetSHA, true)
 				}
-				if !relation.Included {
-					if productionButton(c, "production-relation-merge-"+relation.Key, relation.MergeLabel, p, false, blocked || !relation.Known || relation.NeedsMainSync) {
-						v.ActiveStep = 5
-						if relation.Key == "main" {
-							s.confirmProductionMain(v)
-						} else {
-							s.confirmProductionSync(v, *v.Preview)
-						}
+				if productionButton(c, "production-relation-merge-"+relation.Key, relation.MergeLabel, p, !relation.NeedsMainSync, blocked || relation.NeedsMainSync) {
+					v.ActiveStep = 5
+					if relation.Key == "main" {
+						s.confirmProductionMain(v)
+					} else {
+						s.confirmProductionSync(v, *v.Preview)
 					}
 				}
 			})

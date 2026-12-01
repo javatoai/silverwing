@@ -1,11 +1,92 @@
 package desktop
 
 import (
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
+	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/workspace"
 )
+
+func TestTaskCreationWorkspacePreviewLocatesModule(t *testing.T) {
+	s, tester := taskCreationCompactFixture(t, 960, false, 2)
+	state := s.taskUnit.state.taskCreation
+	compactCreationEdit(t, tester, "搜索服务名称、仓库路径或 ID", "hidden-by-search")
+	if _, visible := tester.Find("模块名称 · service:api"); visible {
+		t.Fatal("search should hide the selected service's configuration")
+	}
+	if err := tester.Click("定位模块：fixture-service · Worker"); err != nil {
+		t.Fatal(err)
+	}
+	if state.serviceSearch != "" || state.activeServiceID != "service" || state.selectedModuleIDs["service"] != "worker" {
+		t.Fatalf("preview did not reveal the filtered clone module: search=%q service=%q module=%q",
+			state.serviceSearch, state.activeServiceID, state.selectedModuleIDs["service"])
+	}
+	viewport, _ := tester.Find("任务服务列表")
+	clone, found := tester.Find("克隆分支选择器")
+	if !found || clone.Y < viewport.Y || clone.Y+clone.H > viewport.Y+viewport.H {
+		t.Fatalf("clone branch picker not in view: picker=%+v viewport=%+v", clone, viewport)
+	}
+
+	compactCreationEdit(t, tester, "搜索服务名称、仓库路径或 ID", "fixture")
+	if err := tester.Click("定位模块：fixture-service · API"); err != nil {
+		t.Fatal(err)
+	}
+	if _, visible := tester.Find("模块目标分支 · service:api"); state.serviceSearch != "fixture" || state.selectedModuleIDs["service"] != "api" || !visible {
+		t.Fatal("locating a visible Worktree module should keep the matching search")
+	}
+	captureTaskCreationLeft(t, tester, "workspace-preview-module-located")
+
+	state.serviceSearch = ""
+	for i := 0; i < 14; i++ {
+		service := state.config.Services[0]
+		service.ID, service.DisplayName = fmt.Sprintf("extra-%02d", i), fmt.Sprintf("Sample service %02d", i)
+		state.config.Services = append(state.config.Services, service)
+	}
+	tester.Frame()
+	viewport, _ = tester.Find("任务服务列表")
+	scrollTaskCreationRight(t, tester, viewport, 10000)
+	if state.serviceListScroll.Y <= 0 {
+		t.Fatal("right pane should have scrolled past the editable module")
+	}
+	if err := tester.Click("定位模块：fixture-service · API"); err != nil {
+		t.Fatal(err)
+	}
+	target, found := tester.Find("模块目标分支 · service:api")
+	if !found || target.Y < viewport.Y || target.Y+target.H > viewport.Y+viewport.H {
+		t.Fatalf("target branch outside right viewport after locating: input=%+v viewport=%+v", target, viewport)
+	}
+}
+
+func TestTaskCreationFailureShowsReasonAndLocatesModule(t *testing.T) {
+	s, tester := taskCreationCompactFixture(t, 960, false, 2)
+	state := s.taskUnit.state.taskCreation
+	s.selectTaskCreationModule("service", "worker")
+	state.creationProgress = newTaskCreationProgressState(s, state, state.progressGeneration)
+	progress := state.creationProgress
+	progress.mode, progress.signature = "preflight", s.taskCreationSignature()
+	reason := "分支已在其他工作树检出：D:/tasks/" + strings.Repeat("local-worktree/", 12) + "service"
+	progress.services[0].modules[0].failure = reason
+	s.taskCreationActionError(application.Action{Kind: "task.create-preview", Payload: map[string]any{"taskCreateToken": state.token}}, errors.New(reason))
+	tester.Frame()
+	if tester.HasText("创建前预检失败："+reason) || taskCreationProgressFailureSummary(progress) != "" {
+		t.Fatal("preflight should show the module failure only once")
+	}
+	failure, found := tester.Find(reason)
+	if !found || failure.H < 22 {
+		t.Fatalf("long module failure should wrap in the progress panel: %+v", failure)
+	}
+	captureTaskCreationLeft(t, tester, "workspace-preflight-module-failure")
+	if err := tester.Click("定位到模块：fixture-service · API"); err != nil {
+		t.Fatal(err)
+	}
+	if _, visible := tester.Find("模块目标分支 · service:api"); state.selectedModuleIDs["service"] != "api" || !visible || !tester.HasText(reason) {
+		t.Fatal("locating the failed module should reveal its target without dismissing progress")
+	}
+}
 
 func TestTaskCreationWorkspacePreviewFollowsDraft(t *testing.T) {
 	s, tester := taskCreationCompactFixture(t, 1100, false, 2)

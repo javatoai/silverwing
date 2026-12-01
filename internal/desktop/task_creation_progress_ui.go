@@ -317,6 +317,8 @@ func (s *app) renderTaskCreationProgress(c *ui.Context, p palette, progress *tas
 	}
 	preflight := progress.mode == "preflight"
 	cancelling := progress.cancelling || !preflight && s.operationCancelling
+	state := s.taskUnit.state.taskCreation
+	canLocate := state != nil && state.creationProgress == progress && state.phase == "editing" && !state.pendingPreflight && !s.busy
 	total, done := 0, 0
 	for _, service := range progress.services {
 		total += len(service.modules)
@@ -361,13 +363,16 @@ func (s *app) renderTaskCreationProgress(c *ui.Context, p palette, progress *tas
 		}
 		message := strings.TrimSpace(progress.message)
 		if progress.failure != "" {
-			message = progress.failure
+			message = taskCreationProgressFailureSummary(progress)
 		}
 		label(c, phaseText, 10, phaseColor).FillWidth().SingleLine()
-		if message != "" {
+		if progress.failure == "" && message != "" {
 			label(c, message, 9, p.muted).FillWidth().SingleLine().Tooltip(message)
 		}
 		ui.Scroll(c.Key("task-create-progress-list")).TrackScroll(&progress.scroll).FillWidth().Grow(1).MinHeight(0).Gap(3).Label("创建服务工作区进度").Children(func() {
+			if progress.failure != "" && message != "" {
+				label(c, message, 11, p.amber).FillWidth().MinWidth(0).Wrap().Selectable()
+			}
 			for _, service := range progress.services {
 				ui.Column(c.Key("task-create-progress-service-"+service.id)).FillWidth().Padding(6, 7).Gap(2).Background(p.surface).Border(1, p.line).Radius(7).Label("服务进度：" + service.name).Children(func() {
 					ui.Row(c.Key("task-create-progress-service-header-" + service.id)).FillWidth().MinWidth(0).Height(20).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -386,28 +391,51 @@ func (s *app) renderTaskCreationProgress(c *ui.Context, p palette, progress *tas
 							name = module.id
 						}
 						status, color := taskCreationProgressModuleStatus(module, progress, cancelling, p)
-						ui.Row(c.Key("task-create-progress-module-"+service.id+"-"+module.id)).FillWidth().MinWidth(0).Height(19).Gap(6).Padding(0, 8).AlignItems(ui.Center).Label("模块进度：" + service.id + "/" + module.id).Children(func() {
+						locate := module.failure != "" && canLocate && state.services[service.id] && state.moduleData[service.id][module.id] != nil
+						row := ui.Row(c.Key("task-create-progress-module-"+service.id+"-"+module.id)).FillWidth().MinWidth(0).MinHeight(19).
+							Gap(6).Padding(0, 8).AlignItems(ui.Center).Label("模块进度：" + service.id + "/" + module.id)
+						row.Children(func() {
 							label(c, name, 9, p.muted).Grow(1).MinWidth(0).SingleLine().Tooltip(name)
 							tooltip := module.message
 							if len(module.active) > 0 && module.failure == "" {
 								tooltip = module.active[len(module.active)-1].message
 							}
-							if module.failure != "" && module.failure != tooltip {
-								tooltip = strings.TrimSpace(tooltip + "；失败原因：" + module.failure)
-							}
-							if module.cleanup != "" && module.cleanup != tooltip {
-								tooltip = strings.TrimSpace(tooltip + "；清理信息：" + module.cleanup)
+							if module.failure != "" || module.cleanupFail {
+								tooltip = ""
 							}
 							label(c, status, 9, color).Shrink(0).SingleLine().Tooltip(tooltip)
+							if locate && ui.Button(c.Key("task-create-progress-locate-"+service.id+"-"+module.id), "定位到模块").
+								Label("定位到模块："+service.name+" · "+name).Height(24).Padding(0, 8).Clicked() {
+								s.focusTaskCreationWorkspaceModule(state, service.id, module.id)
+								c.Invalidate()
+							}
 						})
+						if module.failure != "" {
+							label(c, module.failure, 11, p.amber).FillWidth().MinWidth(0).Wrap().Selectable()
+						}
 						if module.cleanupFail && module.cleanup != "" {
-							label(c, module.cleanup, 9, p.muted).FillWidth().MinWidth(0).Wrap()
+							label(c, module.cleanup, 11, p.amber).FillWidth().MinWidth(0).Wrap().Selectable()
 						}
 					}
 				})
 			}
 		})
 	})
+}
+
+func taskCreationProgressFailureSummary(progress *taskCreationProgressState) string {
+	// Joined failures can repeat the reasons already attached to each module.
+	message := "\n" + progress.failure + "\n"
+	for _, service := range progress.services {
+		for _, module := range service.modules {
+			for _, detail := range []string{module.failure, module.cleanup} {
+				if detail != "" {
+					message = strings.ReplaceAll(message, "\n"+detail+"\n", "\n")
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(message)
 }
 
 func completedTaskCreationModules(modules []*taskCreationProgressModule, preflight bool) int {

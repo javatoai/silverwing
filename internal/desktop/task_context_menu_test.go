@@ -39,7 +39,7 @@ func TestTaskContextMenuKeepsSelectionAndDraft(t *testing.T) {
 	if err := tester.RightClick("界面体验"); err != nil {
 		t.Fatal(err)
 	}
-	if got := tester.Menu(); !slices.Equal(got, []string{"在 Codex 中打开", "-", "重试同步", "批量合并主分支", "-", "打开任务目录", "复制任务目录", regenerateTaskInstructionsLabel, "-", "配置任务资料", "-", "置顶任务", "-", "归档任务", "恢复已回收工作区", "-", "删除任务"}) {
+	if got := tester.Menu(); !slices.Equal(got, []string{"在 Codex 中打开", "-", "同步需求评论", "批量合并主分支", "-", "打开任务目录", "复制任务目录", regenerateTaskInstructionsLabel, "-", "配置任务资料", "-", "置顶任务", "-", "归档任务", "恢复已回收工作区", "-", "删除任务"}) {
 		t.Fatalf("active menu: %v", got)
 	}
 	if err := tester.ChooseMenuItem("置顶任务"); err != nil {
@@ -99,7 +99,7 @@ func TestTaskContextMenuArchiveAndDeleteTarget(t *testing.T) {
 	if err := tester.RightClick("已归档任务"); err != nil {
 		t.Fatal(err)
 	}
-	if got := tester.Menu(); !slices.Equal(got, []string{"在 Codex 中打开", "-", "关联需求", "重试同步", "批量合并主分支", "-", "打开任务目录", "复制任务目录", regenerateTaskInstructionsLabel, "-", "准备本地任务资料", "-", "置顶任务", "-", "恢复归档", "恢复已回收工作区", "-", "删除任务"}) {
+	if got := tester.Menu(); !slices.Equal(got, []string{"在 Codex 中打开", "-", "关联需求", "同步需求评论", "批量合并主分支", "-", "打开任务目录", "复制任务目录", regenerateTaskInstructionsLabel, "-", "准备本地任务资料", "-", "置顶任务", "-", "恢复归档", "恢复已回收工作区", "-", "删除任务"}) {
 		t.Fatalf("archive menu: %v", got)
 	}
 }
@@ -441,7 +441,7 @@ func TestTaskContextMenuThemedLayout(t *testing.T) {
 						t.Fatal(err)
 					}
 					tester.Frame()
-					for _, label := range []string{"重试同步", "置顶任务", lifecycleLabel, "删除任务"} {
+					for _, label := range []string{"同步需求评论", "置顶任务", lifecycleLabel, "删除任务"} {
 						bounds, found := tester.Find(label)
 						if !found || bounds.X < 0 || bounds.Y < 0 || bounds.X+bounds.W > float32(width) || bounds.Y+bounds.H > 520 {
 							t.Fatalf("context item %q is clipped: %+v texts=%q native=%q", label, bounds, tester.Texts(), tester.Menu())

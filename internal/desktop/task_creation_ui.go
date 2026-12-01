@@ -690,6 +690,10 @@ func (s *app) focusTaskCreationValidationTarget(target *taskCreationValidationTa
 		return
 	}
 	state.validationTarget = target
+	s.revealTaskCreationSettings(state, *target)
+}
+
+func (s *app) revealTaskCreationSettings(state *taskCreationState, target taskCreationValidationTarget) {
 	if target.serviceID == "" {
 		state.taskFieldFocus = target.field
 		return
@@ -713,6 +717,21 @@ func (s *app) focusTaskCreationValidationTarget(target *taskCreationValidationTa
 			state.moduleFieldFocus = target.serviceID + ":" + target.moduleID + ":" + target.field
 		}
 	}
+}
+
+func (s *app) focusTaskCreationWorkspaceModule(state *taskCreationState, serviceID, moduleID string) {
+	if s.busy || state.phase != "editing" || state.pendingPreflight || !state.services[serviceID] {
+		return
+	}
+	draft := state.moduleData[serviceID][moduleID]
+	if draft == nil {
+		return
+	}
+	field := "targetBranch"
+	if draft.Strategy == domain.WorkspaceIndependentClone {
+		field = "baseRef"
+	}
+	s.revealTaskCreationSettings(state, taskCreationValidationTarget{serviceID: serviceID, moduleID: moduleID, field: field})
 }
 
 func (s *app) beginTaskCreationPreflight() bool {
@@ -1226,7 +1245,9 @@ func (s *app) renderTaskCreationDialog(c *ui.Context, p palette) bool {
 							})
 						}
 						s.syncTaskCreationDraft()
-						if state.inlineError != "" && !(state.phase == "creating" && state.creationProgress != nil) {
+						progressShowsError := progress != nil && (state.phase == "creating" ||
+							progress.failure != "" && strings.HasSuffix(state.inlineError, progress.failure))
+						if state.inlineError != "" && !progressShowsError {
 							if state.validationTarget == nil || state.validationTarget.serviceID == "" && state.validationTarget.field != "service" {
 								label(c, state.inlineError, 11, p.amber).Wrap()
 							}

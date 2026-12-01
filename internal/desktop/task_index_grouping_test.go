@@ -148,6 +148,53 @@ func TestTaskIndexGroupsFollowFilteredRowsAndRefreshedMetadata(t *testing.T) {
 	}
 }
 
+func TestTaskIndexCompleteGroupAlignsToBottom(t *testing.T) {
+	s, items := taskIndexGroupFixture([]taskIndexGroupFixtureRow{
+		{"置顶任务", "DONE", "2026-11-26T08:00:00Z"},
+		{"开发任务", "开发中", "2026-11-26T09:00:00Z"},
+		{"测试任务", "待验收", "2026-11-26T09:00:00Z"},
+		{"完结任务甲", "已验收", "2026-11-26T09:00:00Z"},
+		{"完结任务乙", "已终止", "2026-11-26T08:00:00Z"},
+		{"未关联", "", "2026-11-26T09:00:00Z"},
+	})
+	s.setTaskPinned(items[0], true)
+	view := taskNavigationTester(s, 280, 720)
+	assertAtBottom := func(title string) {
+		t.Helper()
+		view.Frame()
+		viewport, haveViewport := view.Find("任务列表")
+		last, haveLast := view.Find(title)
+		if gap := viewport.Y + viewport.H - last.Y - last.H; !haveViewport || !haveLast || gap != taskIndexListPadding {
+			t.Fatalf("bottom row %q should align with the list padding: viewport=%+v row=%+v gap=%v", title, viewport, last, gap)
+		}
+	}
+	assertAtBottom("未关联")
+	viewport, _ := view.Find("任务列表")
+	pinned, _ := view.Find("置顶任务")
+	pending, _ := view.Find("测试任务")
+	complete, _ := view.Find("完结任务甲")
+	if pinned.Y != viewport.Y+taskIndexListPadding || complete.Y-(pending.Y+pending.H) < 100 {
+		t.Fatalf("spare space should appear only before the unpinned complete group: pinned=%+v testing=%+v complete=%+v", pinned, pending, complete)
+	}
+	assertTaskIndexDivider(t, view, "完结任务甲", false, true)
+
+	navigationClick(t, view, "搜索任务")
+	view.Type("任务")
+	assertAtBottom("完结任务乙")
+	view.SetSize(280, 236)
+	view.Frame()
+	viewport, _ = view.Find("任务列表")
+	if complete, found := view.Find("完结任务甲"); found && complete.Y < viewport.Y+viewport.H {
+		t.Fatalf("complete tasks should be below the initial view when it overflows: viewport=%+v row=%+v", viewport, complete)
+	}
+	view.Scroll(viewport.X+viewport.W/2, viewport.Y+viewport.H/2, 0, 10000)
+	assertAtBottom("完结任务乙")
+	navigationClick(t, view, "完结任务甲")
+	if s.taskUnit.state.selected != 3 {
+		t.Fatal("clicking a complete task after scrolling did not select the same task")
+	}
+}
+
 func TestTaskIndexGroupDividersAndTaskNameHover(t *testing.T) {
 	for _, width := range []int{130, 280} {
 		for _, dark := range []bool{false, true} {

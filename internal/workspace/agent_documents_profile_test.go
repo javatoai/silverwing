@@ -42,6 +42,8 @@ func TestProfileTaskDocumentsAndPreviewOmitTaskRules(t *testing.T) {
 	}
 	for _, value := range []string{
 		manifest.RequirementLink, "## 任务交接（仅 Agent CLI 创建）", ".workspace/HANDOFF.md", "## Worktree 范围",
+		"必须使用用户提供的 Worktree，切换或重命名其分支以及新建 Worktree 前，均须先询问用户并获得明确许可。",
+		"需要增加或移除服务时，请先让用户在 Silverwing 的当前任务中添加或删除对应的 Worktree。",
 		"必须先阅读并遵守下列规则文件。", "- 全局规则 `" + paths.GlobalAgents + "`",
 		"- 项目资料规则 `" + filepath.Join(config.ProjectInstructionsGitLocalRoot, domain.ProjectInstructionsDirectory, AgentRouterFileName) + "`",
 		"项目资料中的规则优先于全局规则。",

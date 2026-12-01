@@ -385,10 +385,12 @@ func renderWorktreeScope(manifest domain.TaskManifest, allRepositories []domain.
 		}
 	}
 	b.WriteString("\n## Agent 使用提示\n\n")
+	b.WriteString("- 必须使用用户提供的 Worktree，切换或重命名其分支以及新建 Worktree 前，均须先询问用户并获得明确许可。\n")
+	b.WriteString("- 需要增加或移除服务时，请先让用户在 Silverwing 的当前任务中添加或删除对应的 Worktree。\n")
 	if len(workspaces) == 0 {
-		b.WriteString("- 本任务未关联服务，可在任务目录中的分析和文档中开展工作；不要修改任务清单、生成的 Agent 说明或其他系统管理文件。\n- 不要修改主 checkout 或其他本地服务；需要代码工作区时，先在任务中添加服务。\n\n")
+		b.WriteString("- 本任务未关联服务，可在任务目录中的分析和文档中开展工作；不要修改任务清单、生成的 Agent 说明或其他系统管理文件。\n- 不要修改主 checkout 或其他本地服务。\n\n")
 	} else {
-		b.WriteString("- 产品源代码只允许修改上方“本任务可改动的 Worktree”中的路径；不要修改主 checkout 或其他本地服务。资料按本文件的资料目录清单处理。\n- 需要额外服务时，请先让用户在任务中添加服务。\n\n")
+		b.WriteString("- 产品源代码只允许修改上方“本任务可改动的 Worktree”中的路径；不要修改主 checkout 或其他本地服务。资料按本文件的资料目录清单处理。\n\n")
 	}
 	return b.String()
 }

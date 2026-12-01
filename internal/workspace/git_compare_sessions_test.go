@@ -14,9 +14,12 @@ func TestGitCompareSessionUsesFixedSnapshotAndValidatesIdentity(t *testing.T) {
 	repo := newCompareTestRepo(t)
 	writeCompareFile(t, repo.path, "src/a.txt", "base\n")
 	commitCompare(t, repo.path, "base")
-	gitCompare(t, repo.path, "checkout", "-b", "feature")
+	branch := "origin/feature"
+	gitCompare(t, repo.path, "config", "core.warnAmbiguousRefs", "true")
+	gitCompare(t, repo.path, "checkout", "-b", branch)
+	gitCompare(t, repo.path, "update-ref", "refs/remotes/"+branch, "HEAD")
 	writeCompareFile(t, repo.path, "src/a.txt", "snapshot\n")
-	service, ws := repo.serviceWorkspace("feature")
+	service, ws := repo.serviceWorkspace(branch)
 	manager := NewWorkspaceGitDiffSessionManager()
 	t.Cleanup(func() { _ = manager.Close(context.Background()) })
 	request := CompareRequest{Mode: CompareUncommitted}

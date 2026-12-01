@@ -477,7 +477,24 @@ func (s *app) taskCreationPayload() (map[string]any, error) {
 	if state.requirements != nil && state.requirements.inputIsQuery {
 		return nil, fmt.Errorf("请选择匹配需求，或填写完整需求链接。")
 	}
-	serviceIDs := make([]string, 0, len(state.services))
+	selections := taskCreationWorkspaceSelections(state)
+	serviceIDs := make([]string, 0, len(selections))
+	for _, selection := range selections {
+		serviceIDs = append(serviceIDs, selection.ServiceID)
+	}
+	featureBranch := state.draft.Branch
+	if domain.ContainsUnresolvedBranchPlaceholder(featureBranch) || (taskCreationHasSelectedServices(state) && !taskCreationHasSelectedWorktreeModules(state)) {
+		featureBranch = ""
+	}
+	payload := map[string]any{
+		"folderName": state.draft.TaskName, "featureBranch": featureBranch,
+		"serviceIds": serviceIDs, "serviceSelections": selections,
+		"requirementLink": state.draft.RequirementLink,
+	}
+	return payload, nil
+}
+
+func taskCreationWorkspaceSelections(state *taskCreationState) []workspace.TaskServiceSelection {
 	selections := make([]workspace.TaskServiceSelection, 0, len(state.services))
 	for _, service := range state.config.ServiceCatalog() {
 		if !service.Enabled || !state.services[service.ID] {
@@ -498,20 +515,10 @@ func (s *app) taskCreationPayload() (map[string]any, error) {
 			})
 		}
 		if len(modules) > 0 {
-			serviceIDs = append(serviceIDs, service.ID)
 			selections = append(selections, workspace.TaskServiceSelection{ServiceID: service.ID, Modules: modules})
 		}
 	}
-	featureBranch := state.draft.Branch
-	if domain.ContainsUnresolvedBranchPlaceholder(featureBranch) || (taskCreationHasSelectedServices(state) && !taskCreationHasSelectedWorktreeModules(state)) {
-		featureBranch = ""
-	}
-	payload := map[string]any{
-		"folderName": state.draft.TaskName, "featureBranch": featureBranch,
-		"serviceIds": serviceIDs, "serviceSelections": selections,
-		"requirementLink": state.draft.RequirementLink,
-	}
-	return payload, nil
+	return selections
 }
 
 func (s *app) taskCreationSignature() string {
@@ -1151,6 +1158,11 @@ func (s *app) renderTaskCreationDialog(c *ui.Context, p palette) bool {
 	s.startTaskCreationDirectoryCheck(false)
 	s.ensureTaskCreationAINamingScope()
 	inputsLocked := state.phase == "preview" || state.phase == "creating"
+	progress := state.creationProgress
+	if state.phase == "editing" && progress != nil && progress.finished && progress.signature != "" &&
+		!taskCreationProgressHasCleanupFailure(progress) && progress.signature != s.taskCreationSignature() {
+		progress = nil
+	}
 	open := s.dialogOpen
 	dialog := ui.DialogBase(c.Key("task-create-dialog"), &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.32))
@@ -1168,7 +1180,7 @@ func (s *app) renderTaskCreationDialog(c *ui.Context, p palette) bool {
 				leftWidth := max(250, (modalWidth-32-12)/2)
 				ui.Column(c).Width(leftWidth).MinWidth(250).FillHeight().MinHeight(0).Gap(8).Children(func() {
 					fields := ui.Scroll(c).FillWidth().MinHeight(0).Padding(2).Gap(11).Label("任务基本信息").Focusable().Disabled(s.busy || inputsLocked)
-					if state.creationProgress == nil {
+					if progress == nil {
 						fields.Grow(1)
 					}
 					fields.Children(func() {
@@ -1219,9 +1231,12 @@ func (s *app) renderTaskCreationDialog(c *ui.Context, p palette) bool {
 								label(c, state.inlineError, 11, p.amber).Wrap()
 							}
 						}
+						if progress == nil && state.phase == "editing" {
+							s.renderTaskCreationWorkspacePreview(c, p, state)
+						}
 					})
-					if state.creationProgress != nil {
-						s.renderTaskCreationProgress(c, p, state.creationProgress)
+					if progress != nil {
+						s.renderTaskCreationProgress(c, p, progress)
 					}
 				})
 				ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Gap(8).Label("任务服务与模块").Disabled(s.busy || inputsLocked).Children(func() {
@@ -1367,9 +1382,15 @@ func (s *app) renderTaskCreationServiceList(c *ui.Context, p palette, services [
 					key: "task-create-service-" + service.ID, name: serviceName, detail: detail,
 					buttonLabel: "配置服务：" + serviceName,
 					selected:    state.services[service.ID], active: state.services[service.ID] && state.activeServiceID == service.ID,
-					disabled:          s.busy || state.pendingPreflight,
-					onClick:           func() { s.focusTaskCreationService(service.ID) },
-					onSelectionChange: func(selected bool) { s.setTaskCreationServiceSelected(service.ID, selected) },
+					disabled: s.busy || state.pendingPreflight,
+					onClick: func() {
+						s.focusTaskCreationService(service.ID)
+						c.Invalidate()
+					},
+					onSelectionChange: func(selected bool) {
+						s.setTaskCreationServiceSelected(service.ID, selected)
+						c.Invalidate()
+					},
 				})
 				if state.services[service.ID] && state.activeServiceID == service.ID {
 					s.renderTaskCreationServiceModules(c, p, service)
@@ -1430,7 +1451,7 @@ func (s *app) renderTaskCreationModule(c *ui.Context, p palette, service domain.
 	ui.Column(c.Key("task-create-module-section-"+id)).FillWidth().MinWidth(0).Gap(8).Padding(8, 0).
 		Label("模块设置：" + id).Children(func() {
 		ui.Row(c.Key("task-create-module-heading-" + id)).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			nameInput := ui.TextInput(c.Key("name"), &draft.Name).Grow(1).MinWidth(0).Height(34).Placeholder("例如 api-service").Label("模块名称 · " + id)
+			nameInput := ui.TextInput(c.Key("name"), &draft.Name).Grow(1).MinWidth(0).Height(34).Placeholder("例如 api-service").Label("模块名称 · " + id).OnChange(c.Invalidate)
 			if state.moduleFocus == id || state.moduleFieldFocus == id+":name" {
 				nameInput.Focus().ScrollIntoView()
 				state.moduleFocus = ""
@@ -1458,11 +1479,13 @@ func (s *app) renderTaskCreationModule(c *ui.Context, p palette, service domain.
 				s.retargetTaskCreationServiceModules(service.ID, state.draft.Branch)
 				s.clearTaskCreationFieldError(service.ID, draft.ID, "strategy")
 				s.invalidateTaskCreationPreview("模块策略已变化，请重新预检。")
+				c.Invalidate()
 			})
 			s.settingsChoice(c, p, "task-create-clone-"+id, "独立克隆", draft.Strategy == domain.WorkspaceIndependentClone, func() {
 				draft.Strategy = domain.WorkspaceIndependentClone
 				s.clearTaskCreationFieldError(service.ID, draft.ID, "strategy")
 				s.invalidateTaskCreationPreview("模块策略已变化，请重新预检。")
+				c.Invalidate()
 			})
 		})
 		if message := taskCreationModuleFieldError(state, service.ID, draft.ID, "strategy"); message != "" {
@@ -1477,7 +1500,7 @@ func (s *app) renderTaskCreationModule(c *ui.Context, p palette, service domain.
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
 				label(c, "目标分支（必填）", 11, p.muted)
 				target := ui.TextInput(c.Key("target"), &draft.TargetBranch).FillWidth().Height(34).
-					Placeholder(firstNonEmpty(state.draft.Branch, "输入模块目标分支")).Label("模块目标分支 · " + id)
+					Placeholder(firstNonEmpty(state.draft.Branch, "输入模块目标分支")).Label("模块目标分支 · " + id).OnChange(c.Invalidate)
 				if state.moduleFieldFocus == id+":targetBranch" {
 					target.Focus().ScrollIntoView()
 					state.moduleFieldFocus = ""

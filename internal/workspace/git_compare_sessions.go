@@ -437,13 +437,14 @@ func (s *WorkspaceGitDiffService) withPreparedWorkspace(ctx context.Context, ws 
 			return err
 		}
 		identity, err := s.run(ctx, root, nil, 2*1024*1024, true,
-			"rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--abbrev-ref", "HEAD")
+			"rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--symbolic-full-name", "HEAD")
 		if err != nil {
 			return fmt.Errorf("验证 Git 差异会话仓库身份失败：%w", err)
 		}
 		lines := strings.Split(strings.TrimSpace(identity.Stdout), "\n")
+		expectedBranchRef := "refs/heads/" + ws.Branch
 		if len(lines) != 3 || !samePath(strings.TrimSpace(lines[0]), state.root) ||
-			!samePath(strings.TrimSpace(lines[1]), state.commonDir) || strings.TrimSpace(lines[2]) != ws.Branch {
+			!samePath(strings.TrimSpace(lines[1]), state.commonDir) || strings.TrimSpace(lines[2]) != expectedBranchRef {
 			return errors.New("Git 差异会话对应的仓库或分支身份已变化，请重新读取文件列表")
 		}
 		if ws.Strategy == domain.WorkspaceIndependentClone {

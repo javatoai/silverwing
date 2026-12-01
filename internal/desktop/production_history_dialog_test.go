@@ -192,7 +192,7 @@ func TestProductionHistoryDrawerNavigationPreservesCurrentView(t *testing.T) {
 		t.Run(fmt.Sprint(active), func(t *testing.T) {
 			s, v, b := productionFixture(t)
 			old := productionHistoryRecord(b, "old", "release/old", time.Now())
-			old.Branches = []production.MergedBranch{{Branch: "feature/only-in-history"}}
+			old.Branches = []production.MergedBranch{{Branch: "feature/only-in-history"}, {Branch: "feature/only-in-history"}}
 			other := productionHistoryRecord(b, "other", "release/other", time.Now().Add(-time.Hour))
 			s.releaseUnit.state.production.batches = []production.Batch{old, other}
 			if active {
@@ -224,8 +224,14 @@ func TestProductionHistoryDrawerNavigationPreservesCurrentView(t *testing.T) {
 			if err := tester.Click(old.ReleaseBranch); err != nil {
 				t.Fatal(err)
 			}
-			if !d.Open || d.SelectedBatchID != old.ID || !tester.HasText("已合并：feature/only-in-history") || !tester.HasText("示例服务：2.3.42") {
-				t.Fatal("opening the row did not show the recorded merge and Tag inside the drawer")
+			mergeCount := 0
+			for _, text := range tester.Texts() {
+				if text == "已合并：feature/only-in-history" {
+					mergeCount++
+				}
+			}
+			if !d.Open || d.SelectedBatchID != old.ID || mergeCount != 2 || !tester.HasText("示例服务：2.3.42") {
+				t.Fatal("opening the row did not show both recorded merges and the Tag inside the drawer")
 			}
 			assertPreserved()
 			if err := tester.Click("返回历史批次"); err != nil {

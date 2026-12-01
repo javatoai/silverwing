@@ -4,7 +4,48 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"silverwing-go/internal/domain"
 )
+
+func TestWorkspaceGitStatusReadsLocalUpstreamCounts(t *testing.T) {
+	repo := newCompareTestRepo(t)
+	writeCompareFile(t, repo.path, "tracked.txt", "base\n")
+	commitCompare(t, repo.path, "synthetic initial")
+	_, ws := repo.serviceWorkspace("main")
+	reader := NewWorkspaceGitStatusReader(NewGitClient(nil, "git"))
+	assertStatus := func(state domain.LocalPushState, ahead, behind int) {
+		t.Helper()
+		health := reader.Read(ws)
+		if health.State != domain.WorkspaceGitReady || health.PushState != state ||
+			health.UnpushedCommitCount != ahead || health.BehindCommitCount != behind {
+			t.Fatalf("workspace health = %+v, want %s with %d ahead and %d behind", health, state, ahead, behind)
+		}
+	}
+
+	assertStatus(domain.LocalPushNoUpstream, 0, 0)
+	gitCompare(t, repo.path, "remote", "add", "origin", repo.path)
+	gitCompare(t, repo.path, "config", "branch.main.remote", "origin")
+	gitCompare(t, repo.path, "config", "branch.main.merge", "refs/heads/main")
+	assertStatus(domain.LocalPushRemoteBranchMissing, 0, 0)
+
+	base := gitCompareOutput(t, repo.path, "rev-parse", "HEAD")
+	gitCompare(t, repo.path, "update-ref", "refs/remotes/origin/main", base)
+	assertStatus(domain.LocalPushPushed, 0, 0)
+
+	upstream := gitCompareOutput(t, repo.path, "commit-tree", "HEAD^{tree}", "-p", base, "-m", "synthetic upstream commit")
+	gitCompare(t, repo.path, "update-ref", "refs/remotes/origin/main", upstream)
+	// A general status preference can suppress counts. The card needs the
+	// explicit local comparison without contacting the remote.
+	gitCompare(t, repo.path, "config", "status.aheadBehind", "false")
+	assertStatus(domain.LocalPushPushed, 0, 1)
+
+	writeCompareFile(t, repo.path, "tracked.txt", "local\n")
+	commitCompare(t, repo.path, "synthetic local commit")
+	assertStatus(domain.LocalPushAhead, 1, 1)
+	gitCompare(t, repo.path, "update-ref", "refs/remotes/origin/main", base)
+	assertStatus(domain.LocalPushAhead, 1, 0)
+}
 
 func TestParseRepositoryPorcelain(t *testing.T) {
 	for _, tc := range []struct {

@@ -30,7 +30,7 @@ func TestWorkspaceDirtySummaryColorsByCount(test *testing.T) {
 				assertWorkspaceControlColors(test, tester, text, background, foreground)
 			}
 			assertWorkspaceControlColors(test, tester, "提交历史", palette.surface, palette.text)
-			assertWorkspaceControlColors(test, tester, "已推送", palette.surface, palette.text)
+			assertWorkspaceControlColors(test, tester, "已推送", palette.soft, palette.muted)
 			saveFrameworkReadingFixture(test, tester, "workspace-dirty-colors-"+themeName)
 		})
 	}

@@ -42,13 +42,17 @@ func (s *app) renderUATBatchDialog(c *ui.Context, p palette) {
 		s.closeUATBatchDialog(d)
 		return
 	}
+	// The linked read-only dialog owns focus until the user returns to the receipt.
+	if linked := s.taskServicesUnit.linked; linked != nil && s.taskServiceDialogCurrent(linked, linked.dialog) {
+		return
+	}
 	title, scope := "UAT 批量发布", fmt.Sprintf("%s · UAT · %d 项", d.title, len(d.targets))
 	if d.completed {
 		title = "UAT 批量发布结果"
 	}
 	close := func() { s.closeUATBatchDialog(d) }
 	submitting := s.taskServicesUnit.uatBatchSubmission == d
-	renderUATActionDialog(c, p, "uat-batch-dialog", title, scope, close, func() {
+	renderUATActionDialog(c, p, "uat-batch-dialog", title, scope, &d.scroll, close, func() {
 		if d.failure != "" {
 			label(c, d.failure, 12, p.danger).Wrap().Selectable()
 		}
@@ -62,7 +66,14 @@ func (s *app) renderUATBatchDialog(c *ui.Context, p palette) {
 			if i < len(d.rows) {
 				outcome = d.rows[i]
 			}
-			renderUATBatchTarget(c.Key(target.item.OperationID), p, target, outcome)
+			var showPods func()
+			if d.completed && (outcome.status == "submitted" || outcome.status == "unknown") {
+				showPods = func() {
+					s.openLinkedUATPods(target.item.ServiceID, func() bool { return s.uatBatchDialogCurrent(d) })
+					c.Invalidate()
+				}
+			}
+			renderUATBatchTarget(c.Key(target.item.OperationID), p, target, outcome, showPods)
 		}
 	}, func() {
 		ui.Row(c).FillWidth().Shrink(0).Gap(8).AlignItems(ui.Center).Justify(ui.End).Children(func() {
@@ -82,7 +93,7 @@ func (s *app) renderUATBatchDialog(c *ui.Context, p palette) {
 	})
 }
 
-func renderUATBatchTarget(c *ui.Context, p palette, target uatBatchTarget, outcome uatBatchRowOutcome) {
+func renderUATBatchTarget(c *ui.Context, p palette, target uatBatchTarget, outcome uatBatchRowOutcome, showPods func()) {
 	ui.Column(c).FillWidth().MinWidth(0).Padding(8, 10).Gap(4).Background(p.soft).Radius(8).Children(func() {
 		ui.Row(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
@@ -96,6 +107,10 @@ func renderUATBatchTarget(c *ui.Context, p palette, target uatBatchTarget, outco
 				label(c, "未提交", 12, p.danger).NoWrap()
 			case "unknown":
 				label(c, "结果待确认", 12, p.amber).NoWrap()
+			}
+			if showPods != nil && taskServiceDetailAction(c.Key("view-pods"), p, "查看 Pod").
+				Label("查看 Pod · "+target.service).Clicked() {
+				showPods()
 			}
 		})
 		if outcome.detail != "" {

@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"silverwing-go/internal/application"
+
+	"github.com/egoist/mygo/ui"
 )
 
 type uatBatchScope struct {
@@ -32,6 +34,7 @@ type uatBatchReleaseDialog struct {
 	targets         []uatBatchTarget
 	rows            []uatBatchRowOutcome
 	failure         string
+	scroll          ui.ScrollState
 }
 
 func (s *app) tagBatchReleaseScope(groupID string) uatBatchScope {

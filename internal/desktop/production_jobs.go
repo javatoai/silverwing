@@ -106,6 +106,7 @@ func (state *productionUIState) addHistoricalChoices(snapshot application.Snapsh
 
 type productionUIState struct {
 	selected             string
+	serviceListTab       int
 	views                map[string]*productionView
 	choices              []productionServiceChoice
 	batches              []production.Batch

@@ -18,7 +18,7 @@ func productionReleaseCreatedTime(b production.Batch) time.Time {
 
 func productionReleaseIsOld(b production.Batch, now time.Time) bool {
 	created := productionReleaseCreatedTime(b)
-	return !b.Ended && !created.IsZero() && now.Sub(created) > 12*time.Hour
+	return !b.Ended && !created.IsZero() && now.Sub(created) > productionReleaseAgeLimit
 }
 
 func (s *app) maybePromptOldProductionRelease(v *productionView, b production.Batch) bool {

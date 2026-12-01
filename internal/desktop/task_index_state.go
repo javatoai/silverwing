@@ -19,6 +19,7 @@ type taskIndexBrowsingState struct {
 	searchInput           ui.Handle
 	rowHandles            map[string]*ui.Handle
 	revealTaskKey         string
+	lastSelectedTaskKey   string
 	visibleRows           []int
 	archiveBatchSelecting bool
 	archiveBatchSelected  map[string]task

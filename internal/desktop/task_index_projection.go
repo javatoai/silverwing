@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 )
 
@@ -63,9 +64,18 @@ func (s *taskController) invalidateTaskIndex() {
 	s.state.taskSearch = taskIndexSearchProjection{}
 }
 
+type taskSearchSources struct {
+	tasks, groups, metadata uint64
+	// Sprint changes replace the list. Individual work-item refreshes also
+	// publish linked task metadata, advancing the metadata revision.
+	firstRequirement *application.Requirement
+	requirementCount int
+}
+
 type taskIndexProjectionKey struct {
-	tasks, groups, metadata, pins uint64
-	home, search                  string
+	taskSearchSources
+	pins         uint64
+	home, search string
 }
 
 type taskIndexProjection struct {
@@ -79,9 +89,9 @@ type taskIndexProjection struct {
 }
 
 type taskIndexSearchProjection struct {
-	tasks, groups, metadata uint64
-	valid                   bool
-	text                    []string
+	sources taskSearchSources
+	valid   bool
+	text    []string
 }
 
 func (s *app) cachedTaskIndexRows(archived bool) []int {
@@ -89,7 +99,13 @@ func (s *app) cachedTaskIndexRows(archived bool) []int {
 	catalog := s.taskUnit.taskCatalog()
 	state := s.taskIndexBrowsingFor(archived)
 	navigation := s.taskNavigationFor()
-	key := taskIndexProjectionKey{tasks: s.taskUnit.state.tasksRevision, groups: s.workspaceUnit.state.serviceCatalogRevision, metadata: s.taskUnit.state.metadataRevision, pins: navigation.revision, home: navigation.home, search: strings.ToLower(strings.TrimSpace(state.search))}
+	sources := taskSearchSources{tasks: s.taskUnit.state.tasksRevision, groups: s.workspaceUnit.state.serviceCatalogRevision, metadata: s.taskUnit.state.metadataRevision}
+	query := strings.ToLower(strings.TrimSpace(state.search))
+	requirements := s.requirementUnit.state.requirements
+	if query != "" && len(requirements) > 0 {
+		sources.firstRequirement, sources.requirementCount = &requirements[0], len(requirements)
+	}
+	key := taskIndexProjectionKey{taskSearchSources: sources, pins: navigation.revision, home: navigation.home, search: query}
 	if state.projection.valid && state.projection.key == key {
 		return state.projection.rows
 	}
@@ -97,21 +113,17 @@ func (s *app) cachedTaskIndexRows(archived bool) []int {
 	var text []string
 	if len(terms) > 0 {
 		search := &s.taskUnit.state.taskSearch
-		if !search.valid || search.tasks != key.tasks || search.groups != key.groups || search.metadata != key.metadata {
-			*search = taskIndexSearchProjection{tasks: key.tasks, groups: key.groups, metadata: key.metadata, valid: true, text: make([]string, len(s.taskUnit.state.tasks))}
+		if !search.valid || search.sources != sources {
+			listed := taskSearchRequirements(requirements)
+			*search = taskIndexSearchProjection{sources: sources, valid: true, text: make([]string, len(s.taskUnit.state.tasks))}
 			for i, item := range s.taskUnit.state.tasks {
-				search.text[i] = s.taskSearchText(item)
+				search.text[i] = s.taskSearchText(item, listed)
 			}
 		}
 		text = search.text
 	}
 	rows, groupStarts, firstCompleteIndex := s.projectTaskIndexRows(s.taskUnit.state.tasks, catalog, navigation, archived, func(i int) bool {
-		for _, term := range terms {
-			if !strings.Contains(text[i], term) {
-				return false
-			}
-		}
-		return true
+		return len(terms) == 0 || taskMatchesSearch(text[i], terms)
 	})
 	projection := taskIndexProjection{key: key, valid: true, rows: rows, groupStarts: groupStarts, firstCompleteIndex: firstCompleteIndex,
 		positions: make(map[int]int, len(rows)), keyPositions: make(map[string]int, len(rows))}
@@ -226,13 +238,27 @@ func projectTaskIndexOrder(candidates []int, keys, pins []string, matches func(i
 	return ordered
 }
 
-func (s *app) taskSearchText(item task) string {
+func taskSearchRequirements(requirements []application.Requirement) map[string]string {
+	listed := make(map[string]string, len(requirements))
+	for _, req := range requirements {
+		link := firstNonEmpty(req.URL, req.WorkItem.URL)
+		if key := requirementRefreshKey(link); key != "" {
+			listed[key] = strings.Join([]string{req.ID, req.WorkItem.ID, req.Title, req.WorkItem.Title}, "\n")
+		}
+	}
+	return listed
+}
+
+func (s *app) taskSearchText(item task, listed map[string]string) string {
 	fields := []string{item.id, item.title, item.requirementID, item.requirementTitle, item.requirementURL, item.branch}
 	fields = append(fields, item.services...)
 	metadata := s.taskRequirementMetadataFor(item).Metadata
 	fields = append(fields, metadata.ID)
 	if metadata.Title != nil {
 		fields = append(fields, *metadata.Title)
+	}
+	if len(listed) > 0 && item.requirementURL != "" {
+		fields = append(fields, listed[requirementRefreshKey(item.requirementURL)])
 	}
 	return strings.ToLower(strings.Join(fields, "\n"))
 }

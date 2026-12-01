@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +63,7 @@ func (s *app) renderProductionBatchTagRecords(c *ui.Context, p palette, key stri
 		return
 	}
 	ui.Column(c.Key(key + "-tag-records-" + b.ID)).FillWidth().MaxWidth(600).AlignSelf(ui.Start).MinWidth(0).Gap(12).Label("Tag 记录").Children(func() {
-		for _, tag := range b.Tags {
+		for _, tag := range slices.Backward(b.Tags) {
 			s.renderProductionTagRecord(c, p, key, b, tag, currentBatch)
 		}
 	})

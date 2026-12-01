@@ -33,11 +33,11 @@ func (s *app) renderUATPodActionDialog(c *ui.Context, p palette) {
 	if d.operation == uatRelease {
 		title = "UAT 发布"
 	}
-	renderUATActionDialog(c, p, "uat-pod-action", title, scope, func() { s.closeUATPodAction(d) },
+	renderUATActionDialog(c, p, "uat-pod-action", title, scope, nil, func() { s.closeUATPodAction(d) },
 		func() { s.renderUATPodActionBody(c, p, d) }, func() { s.renderUATPodActionFooter(c, p, d) })
 }
 
-func renderUATActionDialog(c *ui.Context, p palette, key, title, scope string, close, body, footer func()) {
+func renderUATActionDialog(c *ui.Context, p palette, key, title, scope string, scroll *ui.ScrollState, close, body, footer func()) {
 	width, height := c.Size()
 	open := true
 	dialog := ui.DialogBase(c.Key(key), &open, func(backdrop, panel ui.Element) {
@@ -58,7 +58,7 @@ func renderUATActionDialog(c *ui.Context, p palette, key, title, scope string, c
 				return
 			}
 			ui.Divider(c)
-			ui.Scroll(c.Key(key + "-content")).FillWidth().MinHeight(0).Shrink(1).Gap(10).Children(body)
+			ui.Scroll(c.Key(key + "-content")).TrackScroll(scroll).FillWidth().MinHeight(0).Shrink(1).Gap(10).Children(body)
 			footer()
 		})
 	})

@@ -183,9 +183,27 @@ func (s *app) renderTaskServiceCell(c *ui.Context, p palette, v *taskServicesVie
 			label(c, "—", 13, p.muted).AlignSelf(ui.Center)
 			return
 		}
+		ready, total := 0, len(row.pods)
+		for _, pod := range row.pods {
+			if pod.Ready {
+				ready++
+			}
+		}
+		text, color := "0 个", p.muted
+		tooltip := "查看 Pod 明细"
+		if total > 0 {
+			text, color = fmt.Sprintf("%d/%d 就绪", ready, total), p.text
+			if ready < total {
+				color = p.amber
+			}
+		}
+		if row.loading || row.error != "" {
+			color = p.muted
+			tooltip = "查看 Pod 明细 · 当前显示上次读取结果"
+		}
 		b := ui.ButtonBase(c.Key("pods-count")).Height(30).AlignSelf(ui.Center).
-			Label("查看 " + row.name + " " + row.environment + " Pod 明细").Tooltip("查看 Pod 明细")
-		b.Children(func() { label(c, fmt.Sprintf("%d 个", len(row.pods)), 13, p.text).FontWeight(600) })
+			Label("查看 " + row.name + " " + row.environment + " Pod 明细").Description(text).Tooltip(tooltip)
+		b.Children(func() { label(c, text, 12, color).FontWeight(600).SingleLine() })
 		if b.Clicked() {
 			s.openTaskServiceDialog(v, row, taskServicePodsDetail)
 		}

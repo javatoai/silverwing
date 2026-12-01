@@ -89,7 +89,7 @@ func (s *app) renderTaskTagHistory(c *ui.Context, p palette, t task) {
 		if state.Error != "" {
 			label(c, state.Error, 12, tagStatusErrorColor(s.dark)).Wrap()
 		}
-		ui.Scroll(c).Bind(&state.canvas).Grow(1).MinHeight(0).Gap(10).Children(func() {
+		ui.Scroll(c).Bind(&state.canvas).Grow(1).MinHeight(0).Gap(10).Label("Tag 历史列表").Children(func() {
 			pending := s.renderPendingTagSubmissions(c, p)
 			if len(groups) == 0 && !pending {
 				emptyPanel(c, p, "没有构建记录", "创建 Tag 后可在这里查看历史记录。")
@@ -97,14 +97,14 @@ func (s *app) renderTaskTagHistory(c *ui.Context, p palette, t task) {
 			for _, group := range groups {
 				s.renderTagHistoryGroup(c.Key("tag-group-"+group.Item.GroupID), p, state, group, reserveReleaseColumn)
 			}
-			s.renderTagHistoryActions(c, p, state, len(groups) > 0)
 		})
+		s.renderTagHistoryActions(c, p, state, len(groups) > 0)
 	})
 	s.renderTagHistoryDeleteDialog(c, p, state)
 }
 
 func (s *app) renderTagHistoryActions(c *ui.Context, p palette, state *tagHistoryViewState, hasGroups bool) {
-	ui.Row(c.Key(tagHistoryActionsKey(state))).FillWidth().MinWidth(0).Gap(8).Wrap().Justify(ui.End).
+	ui.Row(c.Key(tagHistoryActionsKey(state))).FillWidth().MinWidth(0).Shrink(0).Gap(8).Wrap().Justify(ui.End).
 		AlignItems(ui.Center).Label("Tag 历史操作").Children(func() {
 		if tagRecordAction(c, p, "refresh", "refresh", "刷新", s.busy).FocusRing(true).Clicked() {
 			s.requestTagHistoryRefresh()
@@ -143,9 +143,16 @@ func (s *app) renderTagHistoryGroup(c *ui.Context, p palette, state *tagHistoryV
 				})
 			}
 			ui.Column(c).Grow(1).Basis(150).MinWidth(0).Gap(2).Children(func() {
-				title := firstNonEmpty(group.Item.FolderName, s.taskUnit.taskByID(state.TaskID).title, "Tag 构建")
-				label(c, title, 12, p.text).FontWeight(600).FillWidth().MinWidth(0).SingleLine().Tooltip(title).Label("Tag 批次名称 · " + group.Item.GroupID)
-				label(c, tagHistoryBuildTimeLabel(group.Item.CreatedAt), 10, p.muted).SingleLine().Tooltip("发起构建时间").Label("Tag 构建时间 · " + group.Item.GroupID)
+				label(c, tagHistoryBuildTimeLabel(group.Item.CreatedAt), 12, p.text).FontWeight(600).Wrap().Label("Tag 构建时间 · " + group.Item.GroupID)
+				summary := s.tagHistoryBatchSummary(group.Item.Operations)
+				color := p.muted
+				if summary.hasFailures() {
+					color = tagStatusErrorColor(s.dark)
+				}
+				ui.Column(c).FillWidth().MinWidth(0).Label("Tag 批次状态 · " + group.Item.GroupID).Children(func() {
+					label(c, summary.text(), 11, color).FillWidth().MinWidth(0).Wrap().
+						Tooltip("按服务统计。同一服务的全部 Tag 均成功后计为成功。未核对包括探测未启用、Tag 尚未推送或未获取到状态。")
+				})
 			})
 			ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
 				if tagRecordAction(c, p, "copy-announcement", "copy", "复制发版通知", s.busy).FocusRing(true).

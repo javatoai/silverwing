@@ -192,8 +192,8 @@ func TestTaskServicesTableScrollKeepsColumnsAndToolbarAligned(t *testing.T) {
 			updateCatalogRuntimeService(t, s, "s2", func(service *domain.ServiceConfig) { service.Enabled = true })
 			v, row := activateTaskServicesFixture(t, s, "tasks", "uat")
 			row.pods = []production.RuntimePod{
-				{Name: "first-pod", Version: longVersion, CreatedTime: created},
-				{Name: "second-pod", Version: longVersion},
+				{Name: "first-pod", Version: longVersion, CreatedTime: created, Ready: true},
+				{Name: "second-pod", Version: longVersion, Ready: true},
 				{Name: "third-pod", Version: "v2.3.4"},
 			}
 			var createdTextWidth float32
@@ -209,7 +209,7 @@ func TestTaskServicesTableScrollKeepsColumnsAndToolbarAligned(t *testing.T) {
 			tester.SetLocale("en-US")
 			columns := [...]struct{ heading, value string }{
 				{"服务", row.name},
-				{"Pod 数量", "3 个"},
+				{"Pod 数量", "2/3 就绪"},
 				{"运行版本", longVersion},
 				{"Pod 创建时间", created},
 				{"操作", taskServiceOpenTarget(row, "detail")},
@@ -307,6 +307,9 @@ func TestTaskServicesTableScrollKeepsColumnsAndToolbarAligned(t *testing.T) {
 							}
 						}
 						assertScrolled()
+						if layout.name == "narrow" {
+							captureDesktopTestFrame(t, tester, fmt.Sprintf("task-service-pod-readiness-narrow-dark-%t", dark))
+						}
 						tester.ScrollWith(ui.Shift, pane.X+pane.W/2, rowBounds.Y+rowBounds.H/2, 0, taskServiceTableMinWidth)
 						if v.scroll.X != v.scroll.MaxX || v.scroll.Y != 0 {
 							t.Fatalf("Shift-wheel did not scroll the table sideways: %+v", v.scroll)

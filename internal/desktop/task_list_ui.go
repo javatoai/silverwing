@@ -110,7 +110,7 @@ func (s *app) taskIndexToolbar(c *ui.Context, p palette, state *taskIndexBrowsin
 		ui.Row(c).FillWidth().MinWidth(0).Gap(4).AlignItems(ui.Center).Children(func() {
 			search := ui.TextInput(c.Key("task-index-search-"+s.page), &state.search).
 				Bind(&state.searchInput).Grow(1).MinWidth(0).Height(34).
-				Placeholder("搜索任务").Label("搜索任务").Tooltip("搜索任务名称、需求编号或分支").
+				Placeholder("搜索任务名、需求标题或编号").Label("搜索任务").Tooltip("支持任务名、需求标题、需求编号、服务名和分支名").
 				Background(p.surface).Border(1, p.line).Radius(7)
 			search.OnChange(func() {
 				state.scroll.X, state.scroll.Y = 0, 0

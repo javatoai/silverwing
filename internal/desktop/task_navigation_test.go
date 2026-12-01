@@ -235,6 +235,38 @@ func TestTaskNavigationCategorySwitchPreservesScroll(t *testing.T) {
 	}
 }
 
+func TestTaskNavigationCategorySwitchRestoresSelectedTaskByIdentity(t *testing.T) {
+	s := taskNavigationFixture()
+	tasks := append(s.taskUnit.state.tasks, task{
+		id: "second-archived", title: "另一个已归档任务", createdAt: "2026-01-06", archived: true,
+	})
+	s.taskUnit.replaceTasks(tasks, 0)
+	tester := taskNavigationTester(s, 240, 450)
+
+	navigationClick(t, tester, "界面体验")
+	navigationClick(t, tester, "查看归档")
+	navigationClick(t, tester, "另一个已归档任务")
+
+	// A refreshed snapshot can give both saved selections new indices.
+	refreshed := []task{tasks[2], tasks[3], tasks[4], tasks[0], tasks[5], tasks[1]}
+	s.taskUnit.replaceTasks(refreshed, 4)
+	tester.Frame()
+	navigationClick(t, tester, "查看归档")
+	if s.page != "tasks" || s.taskUnit.currentTask().id != "task-ui" {
+		t.Fatalf("returning from archive selected %q on %s", s.taskUnit.currentTask().id, s.page)
+	}
+	navigationClick(t, tester, "查看归档")
+	if s.page != "archive" || s.taskUnit.currentTask().id != "second-archived" {
+		t.Fatalf("returning to archive selected %q on %s", s.taskUnit.currentTask().id, s.page)
+	}
+
+	s.taskIndexBrowsingFor(false).search = "BUG-9"
+	navigationClick(t, tester, "查看归档")
+	if s.taskUnit.currentTask().id != "task-timeout" || s.taskIndexBrowsingFor(false).search != "BUG-9" {
+		t.Fatal("a saved task outside the filter should fall back to the first visible task")
+	}
+}
+
 func TestTaskNavigationRejectedSelectionKeepsRouteAndDraft(t *testing.T) {
 	for _, route := range []string{"row", "archive", "sidebar", "task.create"} {
 		t.Run(route, func(t *testing.T) {

@@ -3,6 +3,7 @@ package desktop
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -191,6 +192,8 @@ func TestProductionUninitializedCardsRemainVisibleAndDisabled(t *testing.T) {
 
 func TestProductionTagRecordsCopyAndHistoryRemainScoped(t *testing.T) {
 	s, v, b := productionFixture(t)
+	b.Target.GenbuService = "active-build-service"
+	v.Preview.Target = b.Target
 	failureReason := "synthetic compilation failed"
 	b.Tags = []production.Tag{
 		{Name: "2.3.44", Commit: strings.Repeat("a", 40), Status: domain.GenbuTagProbeStatus{Build: domain.GenbuFailed, FailureReason: &failureReason}},
@@ -205,10 +208,10 @@ func TestProductionTagRecordsCopyAndHistoryRemainScoped(t *testing.T) {
 	if !productionExactText(tester, "示例服务：2.3.44.1") || !productionExactText(tester, "示例服务：2.3.44") || tester.HasText(shortProductionSHA(b.Tags[0].Commit)) || tester.HasText("历史 Tag") {
 		t.Fatal("Tag records must all be visible without a history disclosure or hashes")
 	}
-	first := productionAlignmentRect(t, tester, "Tag 服务与版本 2.3.44")
-	second := productionAlignmentRect(t, tester, "Tag 服务与版本 2.3.44.1")
-	if first.Y >= second.Y {
-		t.Fatal("Tag records are not in saved build order")
+	older := productionAlignmentRect(t, tester, "Tag 服务与版本 2.3.44")
+	latest := productionAlignmentRect(t, tester, "Tag 服务与版本 2.3.44.1")
+	if latest.Y >= older.Y {
+		t.Fatal("the latest Tag is not displayed first")
 	}
 	captureProductionSummary(t, tester, "tag-record-latest")
 	v.Busy = true
@@ -224,16 +227,30 @@ func TestProductionTagRecordsCopyAndHistoryRemainScoped(t *testing.T) {
 		t.Fatalf("wrong historical copy: %v %q", err, tester.Clipboard())
 	}
 	v.Busy = false
-	b.Tags = append(b.Tags, production.Tag{Name: "2.3.44.2", Commit: b.Tags[0].Commit})
+	newestTag := production.Tag{Name: "2.3.44.2", Commit: b.Tags[0].Commit}
+	b.Tags = append(b.Tags, newestTag)
+	savedTags := slices.Clone(b.Tags)
 	s.releaseUnit.state.production.batches[0] = b
 	tester.Frame()
 	if !tester.HasText("示例服务：2.3.44.2") || !tester.HasText("构建状态待查询") {
 		t.Fatal("saved push was hidden until a platform build result")
 	}
-	third := productionAlignmentRect(t, tester, "Tag 服务与版本 2.3.44.2")
-	if third.Y <= second.Y || !productionExactText(tester, "示例服务：2.3.44") {
-		t.Fatal("new Tag did not append below existing records")
+	newest := productionAlignmentRect(t, tester, "Tag 服务与版本 "+newestTag.Name)
+	latest = productionAlignmentRect(t, tester, "Tag 服务与版本 2.3.44.1")
+	older = productionAlignmentRect(t, tester, "Tag 服务与版本 2.3.44")
+	if newest.Y >= latest.Y || latest.Y >= older.Y {
+		t.Fatal("the new Tag did not move to the top of the list")
 	}
+	if !slices.Equal(s.productionBatch(v).Tags, savedTags) {
+		t.Fatal("rendering changed the saved Tag order")
+	}
+	calls := genbuPendingReads(t, s)
+	clickProductionTagBuildLog(t, tester, newestTag.Name)
+	call := genbuAwaitRead(t, calls)
+	if call.action.Kind != "production.build-log" || call.action.Payload["batchId"] != b.ID || call.action.Payload["tag"] != newestTag.Name {
+		t.Fatalf("the first row did not open the latest Tag log: %+v", call.action)
+	}
+	s.closeGenbuReadDialogs()
 	v.BatchID = "different-batch"
 	if s.productionDisplayedBatchCurrent(v, b) {
 		t.Fatal("old copy context survived a batch switch")

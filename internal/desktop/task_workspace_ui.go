@@ -32,8 +32,11 @@ func (s *app) taskWorkspace(c *ui.Context, p palette) {
 		s.renderWorkspaceReviewPage(c, p)
 		return
 	}
-	if s.taskTabNeedsWorkspaceGit() {
+	needsGit := s.taskTabNeedsWorkspaceGit()
+	if needsGit || strings.TrimSpace(s.taskIndexBrowsingFor(s.page == "archive").search) != "" {
 		s.ensureTaskRequirementMetadata()
+	}
+	if needsGit {
 		s.requestWorkspaceGitStatus(false)
 	}
 	w, _ := c.Size()

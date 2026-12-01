@@ -30,6 +30,7 @@ func uatBatchDesktopFixture(t *testing.T) (*app, *ui.Tester) {
 	tester := ui.NewTester(func(c *ui.Context) {
 		p := setTheme(c, false)
 		s.renderTagHistory(c, p)
+		s.renderTaskServiceDialog(c, p)
 		s.renderUATBatchDialog(c, p)
 	}, 1000, 650)
 	return s, tester
@@ -44,6 +45,65 @@ func uatBatchPreviewFixture(targets []uatBatchTarget) application.UATBatchReleas
 		}})
 	}
 	return application.UATBatchReleaseResult{Items: rows}
+}
+
+func TestUATBatchReceiptOpensEachServicePodsReadOnly(t *testing.T) {
+	s, tester := uatBatchDesktopFixture(t)
+	calls := genbuPendingReads(t, s)
+	tester.SetSize(360, 520)
+	if err := tester.Click(uatBatchReleaseLabel + " · " + uatTestBatchID); err != nil {
+		t.Fatal(err)
+	}
+	d := s.taskServicesUnit.uatBatchDialog
+	if tester.HasText("查看 Pod") || len(calls) != 0 {
+		t.Fatal("opening an unsubmitted batch should not query Pod data")
+	}
+	s.taskServicesUnit.uatBatchSubmission = d
+	result := uatBatchPreviewFixture(d.targets)
+	result.Items[0].Result.Status, result.Items[1].Result.Status = "submitted", "unknown"
+	result.Items[1].Error = "模拟回执待核实。"
+	s.finishUATBatchRelease(d, application.ActionResult{Data: result}, nil)
+	tester.Frame()
+	captureDesktopTestFrame(t, tester, "uat-batch-receipt-pod-links-narrow")
+	d.rows[1].detail = strings.Repeat(result.Items[1].Error, 90)
+	tester.Frame()
+	const scrollOffset = 5
+	if d.scroll.MaxY < scrollOffset {
+		t.Fatal("receipt fixture must have scrollable overflow")
+	}
+	d.scroll.Y = scrollOffset
+	tester.Frame()
+	for i, target := range d.targets {
+		if err := tester.Click("查看 Pod · " + target.service); err != nil {
+			t.Fatal(err)
+		}
+		read := genbuAwaitRead(t, calls)
+		scope, ok := read.action.Payload["taskServicesContext"].(application.TaskServicesContext)
+		if read.action.Kind != "task.services.pods" || read.action.TaskID != d.history.TaskID ||
+			read.action.ServiceID != target.item.ServiceID || read.action.Payload["environment"] != "uat" ||
+			!ok || scope.GenbuServiceName != target.alias || len(calls) != 0 {
+			t.Fatalf("Pod detail did not use the selected receipt row and UAT scope: %+v", read.action)
+		}
+		tester.Frame()
+		if !tester.HasText("Pod 明细") || !tester.HasText(target.service+" · UAT") ||
+			tester.HasText("UAT 批量发布结果") || s.taskServicesUnit.uatBatchDialog != d {
+			t.Fatal("Pod details must temporarily take focus without discarding the receipt")
+		}
+		if i == 0 {
+			tester.Key(0, ui.KeyEscape)
+			tester.Frame()
+			if !tester.HasText("UAT 批量发布结果") || !tester.HasText("已提交") || !tester.HasText("结果待确认") ||
+				s.taskServicesUnit.uatBatchDialog != d || read.ctx.Err() != context.Canceled || len(calls) != 0 || d.scroll.Y != scrollOffset {
+				t.Fatal("closing Pod details should restore the same receipt and cancel only the pod query")
+			}
+			continue
+		}
+		s.page = "settings"
+		tester.Frame()
+		if s.taskServicesUnit.linked != nil || s.taskServicesUnit.uatBatchDialog != nil || read.ctx.Err() != context.Canceled {
+			t.Fatal("leaving the batch scope kept a stale Pod view, receipt, or query")
+		}
+	}
 }
 
 func TestUATBatchReleaseChecksThenSubmitsOnceAndRetainsDetachedResult(t *testing.T) {
@@ -178,9 +238,13 @@ func TestUATBatchReleaseOmitsServicesWithGenbuProbeDisabled(t *testing.T) {
 	*s.input(tagGenbuErrorKey(second.ID), "") = "fixture previous query failure"
 	updateCatalogRuntimeService(t, s, second.ServiceID, func(service *domain.ServiceConfig) { service.GenbuProbeEnabled = false })
 	tester.Frame()
-	if !tester.HasText(first.Tag) || !tester.HasText(second.Tag) || !tester.HasText("UAT 未开始") || tester.HasText("UAT 成功") ||
+	_, successBadge := tester.Find("UAT 成功")
+	if !tester.HasText(first.Tag) || !tester.HasText(second.Tag) || !tester.HasText("UAT 未开始") || successBadge ||
 		tester.HasText("服务未开启 Genbu 探测") || tester.HasText("fixture previous query failure") {
 		t.Fatal("disabling one service hid its local Tag or left its cached Genbu state and reminders visible")
+	}
+	if !tester.HasText("UAT 成功 0/2，未核对 1") {
+		t.Fatal("batch summary must count the disabled service as unchecked even when it has a cached success")
 	}
 	if _, found := tester.Find(tagHistoryPublishLabel + " · " + first.Tag); !found {
 		t.Fatal("enabled service lost its release action")
@@ -259,7 +323,7 @@ func TestUATBatchDefiniteAdmissionRejectionShowsUnsubmittedRows(t *testing.T) {
 	}
 	s.finishUATBatchRelease(d, application.ActionResult{Data: result}, errors.New("目标已变更"))
 	tester.Frame()
-	if !tester.HasText("未提交") || !tester.HasText("目标已变更") || tester.HasText("结果待确认") {
+	if !tester.HasText("未提交") || !tester.HasText("目标已变更") || tester.HasText("结果待确认") || tester.HasText("查看 Pod") {
 		t.Fatal("definite batch rejection was shown as an uncertain write")
 	}
 	if !tester.HasText("UAT 批量发布结果") || tester.HasText("查看发布结果") {

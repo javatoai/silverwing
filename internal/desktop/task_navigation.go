@@ -102,14 +102,22 @@ func (s *app) openTaskIndex(index int) {
 }
 
 func (s *app) switchTaskIndexCategory(archived bool) {
+	previous := s.taskUnit.currentTask()
+	destination := s.taskIndexBrowsingFor(archived)
 	index := -1
 	if rows := s.taskIndexRows(archived); len(rows) > 0 {
 		index = rows[0]
+		if position, found := destination.projection.keyPositions[destination.lastSelectedTaskKey]; destination.lastSelectedTaskKey != "" && found {
+			index = rows[position]
+		}
 	}
 	// Keep the route and browsing position together with the editor's accepted
 	// selection. A pending composition can refuse to leave the current task.
 	if !s.selectTaskIndex(index) {
 		return
+	}
+	if previous.id != "" && previous.archived != archived {
+		s.taskIndexBrowsingFor(previous.archived).lastSelectedTaskKey = taskNavigationKey(previous)
 	}
 	s.page = "tasks"
 	if archived {
@@ -117,11 +125,7 @@ func (s *app) switchTaskIndexCategory(archived bool) {
 	}
 }
 
-func (s *app) taskMatchesSearch(t task, terms []string) bool {
-	if len(terms) == 0 {
-		return true
-	}
-	haystack := s.taskSearchText(t)
+func taskMatchesSearch(haystack string, terms []string) bool {
 	for _, term := range terms {
 		if !strings.Contains(haystack, term) {
 			return false
@@ -139,8 +143,12 @@ func (s *app) taskIndexRowsFor(tasks []task, archived bool) []int {
 	state := s.taskIndexBrowsingFor(archived)
 	terms := strings.Fields(strings.ToLower(state.search))
 	catalog := newTaskIndexCatalog(tasks)
+	var listed map[string]string
+	if len(terms) > 0 {
+		listed = taskSearchRequirements(s.requirementUnit.state.requirements)
+	}
 	rows, _, _ := s.projectTaskIndexRows(tasks, catalog, s.taskNavigationFor(), archived, func(i int) bool {
-		return s.taskMatchesSearch(tasks[i], terms)
+		return len(terms) == 0 || taskMatchesSearch(s.taskSearchText(tasks[i], listed), terms)
 	})
 	return rows
 }

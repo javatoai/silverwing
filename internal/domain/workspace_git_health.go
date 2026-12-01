@@ -69,6 +69,7 @@ type WorkspaceGitHealth struct {
 	DirtyFileCount      int
 	PushState           LocalPushState
 	UnpushedCommitCount int
+	BehindCommitCount   int
 	Message             *string
 	Issue               WorkspaceGitIssue
 	ActualBranch        *string

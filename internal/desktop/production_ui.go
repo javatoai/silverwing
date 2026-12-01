@@ -11,6 +11,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const productionPhaseInProgress = "进行中"
+
 func productionPhase(phase string) string {
 	switch phase {
 	case "INITIALIZING", "SYNC_MAIN":
@@ -36,7 +38,7 @@ func productionPhase(phase string) string {
 	case "ENDED":
 		return "已结束"
 	default:
-		return "进行中"
+		return productionPhaseInProgress
 	}
 }
 
@@ -105,46 +107,10 @@ func (s *app) renderProductionPage(c *ui.Context, p palette) {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
 			label(c, "生产发布", 22, p.text).FontWeight(650).Grow(1)
 		})
-		ui.Row(c).Grow(1).MinHeight(0).Gap(20).AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c).Width(220).Shrink(0).MinHeight(0).Gap(10).Children(func() {
-				ui.TextInput(c.Key("production-service-query"), s.input("production-service-query", "")).FillWidth().Height(36).Placeholder("搜索服务").Label("搜索生产发布服务")
-				query := strings.ToLower(strings.TrimSpace(*s.input("production-service-query", "")))
-
-				nameCounts := make(map[string]int, len(state.choices))
-				for _, service := range state.choices {
-					nameCounts[service.Name]++
-				}
-				ui.Scroll(c).Grow(1).MinHeight(0).Gap(4).Children(func() {
-					for _, service := range state.choices {
-						if !service.matches(query) {
-							continue
-						}
-						selection := production.Selection{ServiceID: service.ID}
-						key := productionKey(selection)
-						name := service.Name
-						if nameCounts[name] > 1 {
-							name += " · " + firstNonEmpty(service.RepositoryName, service.ID)
-						}
-						identity := service.Name + "\n" + service.RepositoryName + "\n" + service.MasterBranch + "\n" + service.RepositoryPath
-						b := ui.ButtonBase(c.Key("production-service-"+key)).Row().AlignItems(ui.Center).FillWidth().Height(44).Padding(0, 12).Radius(12).Label(name).Tooltip(identity)
-						if state.selected == key {
-							b.Background(p.selected)
-						} else if b.Hovered() {
-							b.Background(p.soft)
-						}
-						b.Children(func() {
-							label(c, name, 13, p.text).FontWeight(550).Grow(1).MinWidth(0).SingleLine()
-						})
-						if b.Clicked() {
-							state.selected = key
-							s.observeProductionBuildNavigation()
-							s.inspectProductionOnSelection(state.views[key])
-						}
-					}
-				})
-			})
+		ui.Row(c).Grow(1).MinHeight(0).Gap(16).AlignItems(ui.Stretch).Children(func() {
+			s.renderProductionServiceNavigation(c, p, state)
 			ui.Box(c).Width(1).Background(p.line)
-			ui.Scroll(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
+			ui.Scroll(c.Key("production-detail-scroll")).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
 				ui.Column(c.Key("production-content")).FillWidth().MaxWidth(1080).AlignSelf(ui.Start).MinWidth(0).Gap(16).Label("生产发布操作区").Children(func() { s.renderProductionDetail(c, p) })
 			})
 		})
@@ -427,17 +393,13 @@ func (s *app) renderProductionFeaturePicker(c *ui.Context, p palette, v *product
 	})
 }
 
-// The saved successful merges are the authority. Selecting, previewing or
-// failing to merge a branch never adds a record here. The full history remains
-// intact; only the display is deduplicated, latest successful occurrence first.
+// Display each saved merge, newest first. A branch can appear more than once.
 func productionMergedBranchNames(branches []production.MergedBranch) []string {
 	var names []string
-	seen := map[string]bool{}
 	for i := len(branches) - 1; i >= 0; i-- {
 		name := branches[i].Branch
-		if name != "" && !seen[name] {
+		if name != "" {
 			names = append(names, name)
-			seen[name] = true
 		}
 	}
 	return names

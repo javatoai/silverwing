@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
+	"silverwing-go/internal/domain"
 )
 
 func taskListPerformanceFixture(n int) *app {
@@ -116,6 +117,74 @@ func TestTaskProjectionRevisionsMetadataPointerAndSameSlicePublication(t *testin
 	state.search = "changed metadata"
 	if got := s.taskIndexRows(false); len(got) != 0 {
 		t.Fatal("metadata deletion retained a stale search value")
+	}
+}
+
+func TestTaskIndexSearchByRequirementTitleAndNumber(t *testing.T) {
+	const id = "9876543210"
+	const obtURL = "https://project.feishu.cn/obt/userstory/detail/" + id
+	const rtaURL = "https://project.feishu.cn/rta/userstory/detail/" + id
+	s := taskListPerformanceFixture(3)
+	items := s.taskUnit.state.tasks
+	items[0].requirementURL = obtURL + "?source=desktop"
+	items[1].requirementURL = rtaURL
+	items[2].requirementURL, items[2].archived = obtURL, true
+	s.taskUnit.replaceTasks(items, 1)
+	view := taskNavigationTester(s, 280, 420)
+	active := s.taskIndexBrowsingFor(false)
+	assertActiveRows := func(want ...int) {
+		t.Helper()
+		view.Frame()
+		if !slices.Equal(active.visibleRows, want) {
+			t.Fatalf("search %q returned rows %v, want %v", active.search, active.visibleRows, want)
+		}
+	}
+	search := func(query string) {
+		t.Helper()
+		navigationClick(t, view, "搜索任务")
+		view.Key(0, ui.KeyEscape)
+		view.Type(query)
+	}
+	search(id)
+	assertActiveRows(0, 1)
+	search("核对交易状态")
+	assertActiveRows()
+
+	publish := func(title string, fetchedAt int64) {
+		s.applyRequirementsResult(application.ActionResult{Data: application.RequirementList{
+			FetchedAt: fetchedAt,
+			Items: []application.Requirement{
+				{ID: id, URL: obtURL, Title: title, WorkItem: domain.ParticipatedWorkItem{ID: id, URL: obtURL}},
+				{ID: id, URL: rtaURL, Title: "校验其他项目订单", WorkItem: domain.ParticipatedWorkItem{ID: id, URL: rtaURL}},
+			},
+		}})
+	}
+	publish("【研发-技改】核对交易状态", 100)
+	assertActiveRows(0)
+	view.Key(0, ui.KeyEnter)
+	if s.taskUnit.currentTask().id != items[0].id {
+		t.Fatal("Enter did not open the task matched by its requirement title")
+	}
+
+	publish("【研发-技改】补充撤单对账字段", 200)
+	assertActiveRows()
+	search("撤单对账 " + id)
+	assertActiveRows(0)
+	search("校验其他项目订单")
+	assertActiveRows(1)
+	archived := s.taskIndexBrowsingFor(true)
+	archived.search = "撤单对账 " + id
+	if got := s.taskIndexRows(true); !slices.Equal(got, []int{2}) {
+		t.Fatalf("archived search returned rows %v, want [2]", got)
+	}
+	if got := s.taskIndexRowsFor(items, true); !slices.Equal(got, []int{2}) {
+		t.Fatalf("search during snapshot selection returned rows %v, want [2]", got)
+	}
+
+	s.invalidateRequirementListIdentity()
+	assertActiveRows()
+	if got := s.taskIndexRows(true); len(got) > 0 {
+		t.Fatalf("old requirement titles survived identity invalidation: rows %v", got)
 	}
 }
 

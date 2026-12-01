@@ -191,7 +191,7 @@ func (r *GitWorkspaceGitStatusReader) ReadContext(ctx context.Context, ws domain
 			return health
 		}
 	}
-	status, err := r.readOnlyGit(ctx, target, 2*time.Minute, true, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all")
+	status, err := r.readOnlyGit(ctx, target, 2*time.Minute, true, "status", "--porcelain=v2", "--branch", "--ahead-behind", "-z", "--untracked-files=all")
 	if err != nil {
 		return statusFailure(ws, domain.WorkspaceGitIssueInspectionFailed, err.Error())
 	}
@@ -222,11 +222,13 @@ func (r *GitWorkspaceGitStatusReader) ReadContext(ctx context.Context, ws domain
 		health.PushState = domain.LocalPushNoUpstream
 	case parsed.Ahead == nil:
 		health.PushState = domain.LocalPushRemoteBranchMissing
-	case *parsed.Ahead == 0:
-		health.PushState = domain.LocalPushPushed
 	default:
-		health.PushState = domain.LocalPushAhead
 		health.UnpushedCommitCount = *parsed.Ahead
+		health.BehindCommitCount = *parsed.Behind
+		health.PushState = domain.LocalPushPushed
+		if health.UnpushedCommitCount > 0 {
+			health.PushState = domain.LocalPushAhead
+		}
 	}
 	return health
 }

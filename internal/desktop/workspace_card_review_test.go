@@ -93,8 +93,10 @@ func TestWorkspaceCardPushStatusIsReadOnlyAndOutsideTabOrder(t *testing.T) {
 	}{
 		{name: "pushed", health: domain.WorkspaceGitHealth{State: domain.WorkspaceGitReady, PushState: domain.LocalPushPushed}, text: "已推送"},
 		{name: "ahead", health: domain.WorkspaceGitHealth{State: domain.WorkspaceGitReady, PushState: domain.LocalPushAhead, UnpushedCommitCount: 4}, text: "4 个提交未推送"},
-		{name: "remote branch missing", health: domain.WorkspaceGitHealth{State: domain.WorkspaceGitReady, PushState: domain.LocalPushRemoteBranchMissing}, text: "未发现远程分支"},
-		{name: "no upstream", health: domain.WorkspaceGitHealth{State: domain.WorkspaceGitReady, PushState: domain.LocalPushNoUpstream}, text: "未关联远程"},
+		{name: "behind", health: domain.WorkspaceGitHealth{State: domain.WorkspaceGitReady, PushState: domain.LocalPushPushed, BehindCommitCount: 3}, text: "落后 3"},
+		{name: "diverged", health: domain.WorkspaceGitHealth{State: domain.WorkspaceGitReady, PushState: domain.LocalPushAhead, UnpushedCommitCount: 2, BehindCommitCount: 1}, text: "领先 2 · 落后 1"},
+		{name: "upstream reference unavailable", health: domain.WorkspaceGitHealth{State: domain.WorkspaceGitReady, PushState: domain.LocalPushRemoteBranchMissing}, text: "上游引用不可用"},
+		{name: "no upstream", health: domain.WorkspaceGitHealth{State: domain.WorkspaceGitReady, PushState: domain.LocalPushNoUpstream}, text: "未配置上游"},
 		{name: "push check failed", health: domain.WorkspaceGitHealth{State: domain.WorkspaceGitReady, PushState: domain.LocalPushFailed}, text: "检查失败"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,6 +110,9 @@ func TestWorkspaceCardPushStatusIsReadOnlyAndOutsideTabOrder(t *testing.T) {
 			tester.Frame()
 			if !tester.HasText(tc.text) {
 				t.Fatalf("push status %q was not shown", tc.text)
+			}
+			if tc.health.BehindCommitCount > 0 && tester.HasText("已推送") {
+				t.Fatal("an upstream with extra commits was shown as fully pushed")
 			}
 			if err := tester.Click(tc.text); err != nil {
 				t.Fatal(err)
@@ -145,7 +150,7 @@ func TestWorkspaceCardPushStatusIsReadOnlyAndOutsideTabOrder(t *testing.T) {
 	}
 }
 
-func TestWorkspaceCardActionControlsShareOutlineAndFitWidths(t *testing.T) {
+func TestWorkspaceCardActionOutlinesAndPassiveStatusFitWidths(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, width := range []int{360, 640, 960} {
 			theme := "light"
@@ -156,7 +161,7 @@ func TestWorkspaceCardActionControlsShareOutlineAndFitWidths(t *testing.T) {
 				item := application.Workspace{Path: `C:\synthetic\workspace`}
 				s := &app{
 					workspaceUnit: workspaceController{state: workspaceState{workspaceGit: &workspaceGitState{health: map[string]domain.WorkspaceGitHealth{workspaceHealthPathKey(item.Path): {
-						State: domain.WorkspaceGitReady, DirtyFileCount: 3, PushState: domain.LocalPushAhead, UnpushedCommitCount: 4,
+						State: domain.WorkspaceGitReady, DirtyFileCount: 3, PushState: domain.LocalPushAhead, UnpushedCommitCount: 4, BehindCommitCount: 1,
 					}}}}},
 				}
 				tester := ui.NewTester(func(c *ui.Context) {
@@ -164,14 +169,18 @@ func TestWorkspaceCardActionControlsShareOutlineAndFitWidths(t *testing.T) {
 				}, width, 160)
 				tester.Frame()
 
-				texts := []string{"本地未提交 3", "提交历史", "4 个提交未推送"}
+				texts := []string{"本地未提交 3", "提交历史", "领先 4 · 落后 1"}
 				rects := make([]ui.Rect, len(texts))
 				for index, text := range texts {
 					rect, found := tester.Find(text)
 					if !found {
 						t.Fatalf("missing control %q", text)
 					}
-					if rect.X < 0 || rect.Y < 0 || rect.X+rect.W > float32(width) || rect.H != 28 {
+					wantHeight := float32(28)
+					if index == 2 {
+						wantHeight = 24
+					}
+					if rect.X < 0 || rect.Y < 0 || rect.X+rect.W > float32(width) || rect.H != wantHeight {
 						t.Fatalf("control %q has invalid bounds at width %d: %+v", text, width, rect)
 					}
 					rects[index] = rect
@@ -185,7 +194,7 @@ func TestWorkspaceCardActionControlsShareOutlineAndFitWidths(t *testing.T) {
 				line := colors(dark).line
 				linePixel := color.RGBA{R: line.R, G: line.G, B: line.B, A: line.A}
 				image := tester.Image()
-				for index, rect := range rects {
+				for index, rect := range rects[:2] {
 					x := int(rect.X + rect.W/2)
 					leftX, rightX := int(math.Round(float64(rect.X))), int(math.Round(float64(rect.X+rect.W)))-1
 					topY, bottomY := int(math.Round(float64(rect.Y))), int(math.Round(float64(rect.Y+rect.H)))-1
@@ -195,6 +204,10 @@ func TestWorkspaceCardActionControlsShareOutlineAndFitWidths(t *testing.T) {
 						t.Fatalf("control %q border at %+v: top=%v bottom=%v left=%v right=%v want=%v", texts[index], rect, image.RGBAAt(x, topY), image.RGBAAt(x, bottomY), image.RGBAAt(leftX, midY), image.RGBAAt(rightX, midY), linePixel)
 					}
 				}
+				status := rects[2]
+				if image.RGBAAt(int(status.X+status.W/2), int(status.Y)) == linePixel {
+					t.Fatalf("the read-only branch status has the same outline as the two buttons: %+v", status)
+				}
 			})
 		}
 	}
@@ -202,7 +215,7 @@ func TestWorkspaceCardActionControlsShareOutlineAndFitWidths(t *testing.T) {
 	item := application.Workspace{Path: `C:\synthetic\workspace`}
 	s := &app{
 		workspaceUnit: workspaceController{state: workspaceState{workspaceGit: &workspaceGitState{health: map[string]domain.WorkspaceGitHealth{workspaceHealthPathKey(item.Path): {
-			State: domain.WorkspaceGitReady, DirtyFileCount: 123456789, PushState: domain.LocalPushAhead, UnpushedCommitCount: 123456789,
+			State: domain.WorkspaceGitReady, DirtyFileCount: 123456789, PushState: domain.LocalPushAhead, UnpushedCommitCount: 123456789, BehindCommitCount: 123456789,
 		}}}}},
 	}
 	width := 180
@@ -210,7 +223,7 @@ func TestWorkspaceCardActionControlsShareOutlineAndFitWidths(t *testing.T) {
 		ui.Column(c).Fill().Children(func() { s.workspaceHealthLine(c, setTheme(c, false), task{}, item, "wrapped") })
 	}, width, 200)
 	tester.Frame()
-	texts := []string{"本地未提交 123456789", "提交历史", "123456789 个提交未推送"}
+	texts := []string{"本地未提交 123456789", "提交历史", "领先 123456789 · 落后 123456789"}
 	var rects []ui.Rect
 	for _, text := range texts {
 		rect, found := tester.Find(text)
@@ -240,6 +253,13 @@ func TestWorkspaceCardUnknownHealthDoesNotDisplayZero(t *testing.T) {
 			tester.Frame()
 			if tester.HasText("本地未提交 0") || tester.HasText("0 个文件变更") {
 				t.Fatal("unavailable health was represented as zero")
+			}
+			wantStatus := "推送状态未知"
+			if state == domain.WorkspaceGitFailed {
+				wantStatus = "检查失败"
+			}
+			if !tester.HasText(wantStatus) {
+				t.Fatalf("missing status %q for %s", wantStatus, state)
 			}
 		})
 	}
@@ -279,9 +299,9 @@ func TestWorkspaceCardFeedbackIsSharedAndStatusStaysNeutral(t *testing.T) {
 			}
 			rect, _ := tester.Find("已推送")
 			tester.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
-			assertFill("已推送", palette.surface)
+			assertFill("已推送", palette.soft)
 			tester.Press(rect.X+rect.W/2, rect.Y+rect.H/2)
-			assertFill("已推送", palette.surface)
+			assertFill("已推送", palette.soft)
 			tester.Release(rect.X+rect.W/2, rect.Y+rect.H/2)
 			state.busy = true
 			tester.Frame()
@@ -293,7 +313,7 @@ func TestWorkspaceCardFeedbackIsSharedAndStatusStaysNeutral(t *testing.T) {
 					t.Fatal("busy workspace control opened a review")
 				}
 			}
-			assertFill("已推送", palette.surface)
+			assertFill("已推送", palette.soft)
 		})
 	}
 }

@@ -168,6 +168,8 @@ func (s *app) workspaceHealthLine(c *ui.Context, p palette, t task, w applicatio
 		if health.DirtyFileCount > 0 && !s.busy {
 			dirtyPalette.surface, dirtyPalette.text = p.amberBg, p.amber
 		}
+	} else if known && (health.State == domain.WorkspaceGitFailed || health.State == domain.WorkspaceGitMissing) {
+		push = "检查失败"
 	}
 	ui.Row(c.Key(key + "-git-summary")).FillWidth().MinWidth(0).MinHeight(28).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
 		dirtyButton := workspaceHealthActionButton(c, key+"-dirty-summary", dirty, "查看暂存、未暂存和未跟踪文件的本地改动", dirtyPalette, readDisabled).MinWidth(88)
@@ -222,24 +224,28 @@ func workspaceHealthActionButton(c *ui.Context, key, text, tooltip string, p pal
 }
 
 func workspaceHealthPushStatus(c *ui.Context, key, text string, p palette) {
-	ui.Row(c.Key(key)).MinWidth(0).MaxWidthPercent(100).Height(28).Padding(0, 8).Label(text).
-		Border(1, p.line).Radius(8).Background(p.surface).AlignItems(ui.Center).Children(func() {
-		label(c, text, 11, p.text).MinWidth(0).Wrap()
+	ui.Row(c.Key(key)).MinWidth(0).MaxWidthPercent(100).MinHeight(24).Padding(3, 8).Label(text).
+		Role(ui.RoleStatus).Radius(12).Background(p.soft).AlignItems(ui.Center).Children(func() {
+		label(c, text, 11, p.muted).MinWidth(0).Wrap()
 	})
 }
 
 func workspacePushStatusText(health domain.WorkspaceGitHealth) string {
 	switch health.PushState {
 	case domain.LocalPushPushed:
+		if health.BehindCommitCount > 0 {
+			return fmt.Sprintf("落后 %d", health.BehindCommitCount)
+		}
 		return "已推送"
 	case domain.LocalPushAhead:
+		if health.BehindCommitCount > 0 {
+			return fmt.Sprintf("领先 %d · 落后 %d", health.UnpushedCommitCount, health.BehindCommitCount)
+		}
 		return fmt.Sprintf("%d 个提交未推送", health.UnpushedCommitCount)
 	case domain.LocalPushRemoteBranchMissing:
-		return "未发现远程分支"
+		return "上游引用不可用"
 	case domain.LocalPushNoUpstream:
-		return "未关联远程"
-	case domain.LocalPushFailed:
-		return "检查失败"
+		return "未配置上游"
 	default:
 		return "检查失败"
 	}

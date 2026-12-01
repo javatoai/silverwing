@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -294,15 +295,25 @@ func TestProductionMergeHistoryWaitsForSuccessfulSavedReport(t *testing.T) {
 	}
 }
 
-func TestProductionMergedBranchesAreFlatUniqueAndScoped(t *testing.T) {
+func TestProductionMergedBranchesShowEachMergeInBatch(t *testing.T) {
 	for _, width := range []int{960, 1440} {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d-dark-%t", width, dark), func(t *testing.T) {
 				s, v, b := productionFixture(t)
 				long := "feature/" + strings.Repeat("long-branch-name-", 12)
-				b.Branches = []production.MergedBranch{{Branch: "feature/one"}, {Branch: long}, {Branch: "feature/two"}, {Branch: "feature/one"}}
+				b.Branches = []production.MergedBranch{{Branch: "feature/one"}, {Branch: long}, {}, {Branch: "feature/two"}, {Branch: "feature/one"}}
 				s.releaseUnit.state.production.batches[0] = b
 				tester := productionCardsTester(s, width, dark)
+				var records []string
+				for _, text := range tester.Texts() {
+					if strings.HasPrefix(text, "已合并：") {
+						records = append(records, text)
+					}
+				}
+				want := []string{"已合并：feature/one", "已合并：feature/two", "已合并：" + long, "已合并：feature/one"}
+				if !slices.Equal(records, want) {
+					t.Fatalf("merge rows = %v, want %v", records, want)
+				}
 				previous := float32(-1)
 				for _, name := range []string{"feature/one", "feature/two", long} {
 					text := "已合并：" + name
@@ -311,15 +322,6 @@ func TestProductionMergedBranchesAreFlatUniqueAndScoped(t *testing.T) {
 						t.Fatalf("flat record missing or incorrectly ordered: %q %+v", text, rect)
 					}
 					previous = rect.Y
-					count := 0
-					for _, label := range tester.Texts() {
-						if label == text {
-							count++
-						}
-					}
-					if count != 1 {
-						t.Fatalf("branch repeated %d times: %q", count, name)
-					}
 				}
 				if tester.HasText("合入到") || tester.HasText("合并记录 ·") {
 					t.Fatal("removed target row or collapsed history remains")

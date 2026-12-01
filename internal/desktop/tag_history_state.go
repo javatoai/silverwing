@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -37,6 +38,114 @@ type tagHistoryLayout struct {
 type tagHistoryGroup struct {
 	Item    domain.TagHistoryItem
 	Visible []application.TagRecord
+}
+
+type tagHistoryStage uint8
+
+const (
+	tagHistoryStageSuccess tagHistoryStage = iota
+	tagHistoryStagePending
+	tagHistoryStageUnchecked
+	tagHistoryStageFailed
+)
+
+type tagHistoryServiceResult struct {
+	build, uat tagHistoryStage
+	tagIssue   bool
+}
+
+type tagHistoryStageSummary struct {
+	success, failed, unchecked int
+}
+
+type tagHistoryBatchSummary struct {
+	build, uat       tagHistoryStageSummary
+	total, tagIssues int
+}
+
+func (s *app) tagHistoryBatchSummary(operations []domain.TagOperation) tagHistoryBatchSummary {
+	cfg, err := s.readSnapshotAppConfig()
+	probeAvailable := err == nil && s.integrationReady("genbu")
+	services := make(map[string]tagHistoryServiceResult, len(operations))
+	for _, operation := range operations {
+		key := firstNonEmpty(operation.GroupServiceID, operation.ServiceName, operation.OperationID)
+		result := services[key]
+		switch operation.State {
+		case domain.TagOperationConflict, domain.TagOperationFailed, domain.TagOperationPartial:
+			result.tagIssue = true
+		}
+		build, uat := tagHistoryStageUnchecked, tagHistoryStageUnchecked
+		if probeAvailable && !operation.GenbuStatus.NotFound && operation.Tag != nil &&
+			domain.TagGenbuProbeEligible(operation.State, *operation.Tag) {
+			if service, err := cfg.Service(operation.GroupServiceID); err == nil && service.GenbuProbeEnabled {
+				build = tagHistoryStageOf(operation.GenbuStatus.Build)
+				uat = tagHistoryStageOf(operation.GenbuStatus.UAT)
+			}
+		}
+		// Count a service once. Any failed Tag takes precedence, and every
+		// Tag within the service must succeed before counting the service.
+		result.build, result.uat = max(result.build, build), max(result.uat, uat)
+		services[key] = result
+	}
+	summary := tagHistoryBatchSummary{total: len(services)}
+	for _, result := range services {
+		summary.build.add(result.build)
+		summary.uat.add(result.uat)
+		if result.tagIssue {
+			summary.tagIssues++
+		}
+	}
+	return summary
+}
+
+func tagHistoryStageOf(status domain.GenbuStageStatus) tagHistoryStage {
+	switch status {
+	case domain.GenbuSuccess:
+		return tagHistoryStageSuccess
+	case domain.GenbuFailed:
+		return tagHistoryStageFailed
+	case domain.GenbuInitial, domain.GenbuBuilding:
+		return tagHistoryStagePending
+	default:
+		return tagHistoryStageUnchecked
+	}
+}
+
+func (summary *tagHistoryStageSummary) add(status tagHistoryStage) {
+	switch status {
+	case tagHistoryStageSuccess:
+		summary.success++
+	case tagHistoryStageFailed:
+		summary.failed++
+	case tagHistoryStageUnchecked:
+		summary.unchecked++
+	}
+}
+
+func (summary tagHistoryStageSummary) text(stage string, total int) string {
+	if summary.unchecked == total {
+		return fmt.Sprintf("%s未核对 %d", stage, total)
+	}
+	text := fmt.Sprintf("%s成功 %d/%d", stage, summary.success, total)
+	if summary.failed > 0 {
+		text += fmt.Sprintf("，失败 %d", summary.failed)
+	}
+	if summary.unchecked > 0 {
+		text += fmt.Sprintf("，未核对 %d", summary.unchecked)
+	}
+	return text
+}
+
+func (summary tagHistoryBatchSummary) text() string {
+	text := summary.build.text("构建", summary.total) + " · " + summary.uat.text("UAT ", summary.total)
+	if summary.tagIssues > 0 {
+		text += fmt.Sprintf(" · Tag 异常 %d", summary.tagIssues)
+	}
+	return text
+}
+
+func (summary tagHistoryBatchSummary) hasFailures() bool {
+	return summary.build.failed > 0 || summary.uat.failed > 0 || summary.tagIssues > 0
 }
 
 func (s *app) ensureTagHistoryView() *tagHistoryViewState {

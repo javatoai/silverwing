@@ -15,17 +15,19 @@ import (
 )
 
 const (
-	uatRelease      = "release"
-	uatRestart      = "restart"
-	uatReleaseLabel = "发布到 UAT"
-	uatRestartLabel = "重启 UAT Pod"
-	uatBetaKeyword  = "beta"
+	uatRelease           = "release"
+	uatRestart           = "restart"
+	uatReleaseLabel      = "发布到 UAT"
+	uatReleaseAgainLabel = "再次发布到 UAT"
+	uatRestartLabel      = "重启 UAT Pod"
+	uatBetaKeyword       = "beta"
 )
 
 type uatPodActionDialog struct {
 	open                   bool
 	operation, pinned, tag string
 	service, genbuService  string
+	releaseLabel           string
 	request                application.Action
 	serviceView            *taskServicesView
 	current                func() bool
@@ -134,6 +136,13 @@ func (s *app) tagUATPodService(record application.TagRecord) (domain.ServiceConf
 	return domain.ServiceConfig{}, "服务已从任务移除"
 }
 
+func tagUATReleaseLabel(record application.TagRecord) string {
+	if record.GenbuStatus.UAT == domain.GenbuSuccess {
+		return uatReleaseAgainLabel
+	}
+	return uatReleaseLabel
+}
+
 func (s *app) openTagUATPodAction(state *tagHistoryViewState, record application.TagRecord) {
 	service, reason := s.tagUATPodService(record)
 	if reason != "" || !s.tagHistoryStateCurrent(state) {
@@ -159,7 +168,7 @@ func (s *app) openTagUATPodAction(state *tagHistoryViewState, record application
 	payload := tagHistoryScopePayload(state)
 	payload["operationId"], payload["environment"] = record.ID, "uat"
 	s.openUATPodAction(&uatPodActionDialog{
-		operation: uatRelease, pinned: record.Tag, tag: record.Tag,
+		operation: uatRelease, pinned: record.Tag, tag: record.Tag, releaseLabel: tagUATReleaseLabel(record),
 		service: firstNonEmpty(service.DisplayName, service.ID), genbuService: service.GenbuServiceName,
 		request: application.Action{Kind: "tag.history.uat-", TaskID: state.TaskID, ServiceID: record.ServiceID, ModuleID: record.ModuleID, Payload: payload},
 		current: current, showPods: func() { s.openLinkedUATPods(record.ServiceID, current) },

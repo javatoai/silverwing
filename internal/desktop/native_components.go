@@ -44,19 +44,27 @@ func iconButton(c *ui.Context, key, image, name string, p palette) ui.Element {
 	return b
 }
 
-func primaryIconButton(c *ui.Context, key, image, name string, p palette) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).Width(34).Height(34).Radius(20).Center().Label(name).Tooltip(name)
-	background := ui.Hex("#356AE6")
-	if b.Hovered() {
-		background = ui.Hex("#285CD3")
-	}
-	if b.Pressed() {
-		background = ui.Hex("#2454C6")
+func primaryActionButton(c *ui.Context, key, image, text string, p palette, disabled bool) ui.Element {
+	b := ui.ButtonBase(c.Key(key)).Row().Shrink(0).Height(34).Padding(0, 12).Gap(6).
+		Radius(20).AlignItems(ui.Center).Label(text).Disabled(disabled)
+	bg, fg := ui.Hex("#356AE6"), ui.Hex("#FFFFFF")
+	switch {
+	case disabled:
+		bg, fg = p.soft, p.muted
+	case b.Pressed():
+		bg = ui.Hex("#2454C6")
+	case b.Hovered():
+		bg = ui.Hex("#285CD3")
 	}
 	if b.Focused() {
 		b.Border(2, p.text)
 	}
-	b.Background(background).Children(func() { icon(c, image, 18, ui.Hex("#FFFFFF")) })
+	b.Background(bg).Children(func() {
+		if image != "" {
+			icon(c, image, 16, fg)
+		}
+		label(c, text, 13, fg).NoWrap()
+	})
 	return b
 }
 

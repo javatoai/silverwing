@@ -261,7 +261,7 @@ func TestUATCatalogTagSelectionConfirmationAndDetachedReceipt(t *testing.T) {
 func TestUATTagHistoryPinsTagAndUnknownShowsReusablePodDetails(t *testing.T) {
 	s, record := genbuTaskHistoryFixture(t, "tasks")
 	updateCatalogRuntimeService(t, s, record.ServiceID, func(service *domain.ServiceConfig) { service.Enabled = true })
-	record.GenbuStatus.Build = domain.GenbuSuccess
+	record.GenbuStatus.Build, record.GenbuStatus.UAT = domain.GenbuSuccess, domain.GenbuSuccess
 	s.snapshot.TagHistory = []application.TagRecord{record}
 	reads := genbuPendingReads(t, s)
 	state := s.ensureTagHistoryView()
@@ -272,7 +272,7 @@ func TestUATTagHistoryPinsTagAndUnknownShowsReusablePodDetails(t *testing.T) {
 		s.renderTaskServiceDialog(c, p)
 		s.renderUATPodActionDialog(c, p)
 	}, 1040, 600)
-	if err := tester.Click(tagHistoryPublishLabel + " · " + record.Tag); err != nil {
+	if err := tester.Click(uatReleaseAgainLabel + " · " + record.Tag); err != nil {
 		t.Fatal(err)
 	}
 	d := s.taskServicesUnit.uatDialog
@@ -280,7 +280,7 @@ func TestUATTagHistoryPinsTagAndUnknownShowsReusablePodDetails(t *testing.T) {
 	if d.pinned != record.Tag || tester.HasText("搜索 Tag") || !tester.HasText("Tag · "+record.Tag) || len(reads) != 0 {
 		t.Fatal("opening a pinned Tag offered a picker or sent a precheck")
 	}
-	if err := tester.Click(uatReleaseLabel); err != nil {
+	if err := tester.Click(uatReleaseAgainLabel); err != nil {
 		t.Fatal(err)
 	}
 	preview := genbuAwaitRead(t, reads).action

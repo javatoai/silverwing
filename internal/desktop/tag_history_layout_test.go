@@ -118,7 +118,7 @@ func TestTagHistoryCompactLayout(t *testing.T) {
 						t.Fatalf("source/target branch direction lost: source=%+v target=%+v", source, target)
 					}
 				}
-				for _, removed := range []string{"创建于", "显示 1 /", "最近检查", "完成 ·", "other-task-service", "Tag 记录更多操作", "批次更多操作", "transit-notification-service:", "示例扩容适配 · 测试 Tag", "示例扩容适配 · 批量测试 Tag", "后续 Tag 已发布，停止自动探测"} {
+				for _, removed := range []string{"构建于", "显示 1 /", "最近检查", "完成 ·", "other-task-service", "Tag 记录更多操作", "批次更多操作", "transit-notification-service:", "示例扩容适配 · 测试 Tag", "示例扩容适配 · 批量测试 Tag", "后续 Tag 已发布，停止自动探测"} {
 					if tester.HasText(removed) {
 						t.Fatalf("redundant or misleading content remains: %s", removed)
 					}
@@ -173,41 +173,45 @@ func TestTagHistoryWideUATActionAlignment(t *testing.T) {
 				tester := tagLayoutTester(s, width, dark)
 				tester.Frame()
 				root := ui.Rect{W: float32(width), H: 780}
-				batch := taskServicesBoundsWithin(t, tester, root, uatBatchReleaseLabel+" · "+uatTestBatchID)
-				singleBatch := taskServicesBoundsWithin(t, tester, root, uatBatchReleaseLabel+" · "+single.BatchID)
+				card := taskServicesBoundsWithin(t, tester, root, "Tag 批次 · "+uatTestBatchID)
+				footer := taskServicesBoundsWithin(t, tester, card, "Tag 批次信息 · "+uatTestBatchID)
+				batch := taskServicesBoundsWithin(t, tester, footer, uatBatchReleaseLabel+" · "+uatTestBatchID)
 				right := batch.X + batch.W
-				if !tagHistoryBoundsNear(right, singleBatch.X+singleBatch.W) || batch.H != tagHistoryActionHeight || singleBatch.H != batch.H {
-					t.Fatalf("batch header actions do not align: shared=%+v single=%+v", batch, singleBatch)
+				if _, found := tester.Find(uatBatchReleaseLabel + " · " + single.BatchID); found {
+					t.Fatal("single target kept a duplicate batch release action")
 				}
-				for _, pair := range []struct {
-					id      string
-					publish ui.Rect
-				}{{uatTestBatchID, batch}, {single.BatchID, singleBatch}} {
-					copy := taskServicesBoundsWithin(t, tester, root, "复制发版通知 · "+pair.id)
-					if copy.X+copy.W >= pair.publish.X || !tagHistoryBoundsNear(copy.Y, pair.publish.Y) || copy.H != pair.publish.H {
-						t.Fatalf("batch %s copy should sit immediately left of publish: copy=%+v publish=%+v", pair.id, copy, pair.publish)
-					}
+				copy := taskServicesBoundsWithin(t, tester, footer, "复制发版通知 · "+uatTestBatchID)
+				if copy.X+copy.W >= batch.X || !tagHistoryBoundsNear(copy.Y, batch.Y) || copy.H != batch.H || batch.H != tagHistoryActionHeight {
+					t.Fatalf("batch copy should sit next to publish: copy=%+v publish=%+v", copy, batch)
+				}
+				singleCopy := taskServicesBoundsWithin(t, tester, root, "复制发版通知 · "+single.BatchID)
+				if !tagHistoryBoundsNear(singleCopy.X+singleCopy.W, right) || singleCopy.H != batch.H {
+					t.Fatalf("single batch copy should remain aligned: copy=%+v publish=%+v", singleCopy, batch)
 				}
 				statusGroup := taskServicesBoundsWithin(t, tester, root, "构建与 UAT 状态")
 				firstBuild := taskServicesBoundsWithin(t, tester, statusGroup, "构建 成功")
 				firstStage := taskServicesBoundsWithin(t, tester, statusGroup, "UAT 未开始")
-				firstRelease := taskServicesBoundsWithin(t, tester, root, tagHistoryPublishLabel+" · "+first.Tag)
+				firstRelease := taskServicesBoundsWithin(t, tester, root, uatReleaseLabel+" · "+first.Tag)
 				if firstBuild.X+firstBuild.W >= firstStage.X || statusGroup.X+statusGroup.W >= firstRelease.X ||
 					statusGroup.H != firstRelease.H || !tagHistoryBoundsNear(statusGroup.Y, firstRelease.Y) {
 					t.Fatalf("status pair and publish action must be separate and aligned: group=%+v build=%+v UAT=%+v publish=%+v", statusGroup, firstBuild, firstStage, firstRelease)
 				}
 				var stagePosition float32
 				stageLabels := [...]string{"UAT 未开始", "UAT 成功", "UAT 发布中", "UAT 未知"}
+				releaseLabels := [...]string{uatReleaseLabel, uatReleaseAgainLabel, uatReleaseLabel, uatReleaseLabel}
 				for i, record := range []application.TagRecord{first, second, single, ineligible} {
 					stage := taskServicesBoundsWithin(t, tester, root, stageLabels[i])
 					branches := taskServicesBoundsWithin(t, tester, root, "合并分支 · "+record.ID)
+					if record.BatchID == uatTestBatchID && branches.Y+branches.H >= footer.Y {
+						t.Fatalf("batch actions must follow every service in the batch: row=%s branches=%+v footer=%+v", record.ID, branches, footer)
+					}
 					if i == 0 {
 						stagePosition = stage.X
 					}
 					if !tagHistoryBoundsNear(stage.X, stagePosition) || stage.H != firstStage.H || branches.Y < stage.Y+stage.H {
 						t.Fatalf("wide status column shifted: row=%s stage=%+v branches=%+v", record.ID, stage, branches)
 					}
-					publication := tagHistoryPublishLabel + " · " + record.Tag
+					publication := releaseLabels[i] + " · " + record.Tag
 					if i == 3 {
 						if _, found := tester.Find(publication); found {
 							t.Fatal("a reserved release slot appeared as an action on a failed build")
@@ -220,7 +224,7 @@ func TestTagHistoryWideUATActionAlignment(t *testing.T) {
 						t.Fatalf("publish action is misaligned: release=%+v stage=%+v header=%+v", release, stage, batch)
 					}
 				}
-				if tester.HasText("查看发布结果") || tester.HasText("构建日志") || tester.HasText("发布到 UAT") {
+				if tester.HasText("查看发布结果") || tester.HasText("构建日志") {
 					t.Fatal("wide Tag history retained an old action or label")
 				}
 				captureTagHistoryEvidence(t, tester, fmt.Sprintf("tags-wide-uat-%d-dark-%t.png", width, dark))
@@ -239,7 +243,7 @@ func TestTagHistoryManagementWithReleaseNoticeCopy(t *testing.T) {
 	if !tester.HasText("复制发版通知") || tester.HasText("发送发版通知") || !tester.HasText("3.11.82.beta-1") {
 		t.Fatal("Tag history should retain copy and individual Tags without a send action")
 	}
-	if err := tester.Click("选择批次"); err != nil {
+	if err := tester.Click("管理历史"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tester.Click("选择批次 batch"); err != nil {
@@ -309,7 +313,7 @@ func TestTagHistoryCopiesCompleteFilteredBatchNotice(t *testing.T) {
 	}
 }
 
-func TestTagHistoryActionsStayBelowList(t *testing.T) {
+func TestTagHistoryActionsFollowLastBatch(t *testing.T) {
 	for _, width := range []int{360, 640, 1100} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			s := tagLayoutFixture(t)
@@ -320,26 +324,54 @@ func TestTagHistoryActionsStayBelowList(t *testing.T) {
 			first := taskServicesBoundsWithin(t, tester, root, "Tag 批次 · running")
 			last := taskServicesBoundsWithin(t, tester, root, "Tag 批次 · batch")
 			list := taskServicesBoundsWithin(t, tester, root, "Tag 历史列表")
-			footer := taskServicesBoundsWithin(t, tester, root, "Tag 历史操作")
+			toolbar := taskServicesBoundsWithin(t, tester, list, "Tag 历史操作")
 			if _, found := tester.Find("Tag 历史更多操作"); found {
 				t.Fatal("task tab row still exposes the Tag history overflow")
 			}
-			if first.Y > tabs.Y+tabs.H+10 || first.Y+first.H > last.Y || footer.Y < list.Y+list.H {
-				t.Fatalf("Tag history actions should stay outside the list: tabs=%+v first=%+v last=%+v list=%+v actions=%+v", tabs, first, last, list, footer)
+			if tabs.Y+tabs.H > list.Y || first.Y < list.Y || first.Y+first.H > last.Y ||
+				!tagHistoryBoundsNear(toolbar.Y, last.Y+last.H+10) {
+				t.Fatalf("Tag history toolbar should follow the last batch: tabs=%+v toolbar=%+v list=%+v first=%+v last=%+v", tabs, toolbar, list, first, last)
 			}
-			refresh := taskServicesBoundsWithin(t, tester, footer, "刷新")
-			selectBatch := taskServicesBoundsWithin(t, tester, footer, "选择批次")
-			clear := taskServicesBoundsWithin(t, tester, footer, "清空该任务历史")
-			if !tagHistoryBoundsNear(refresh.Y, selectBatch.Y) || !tagHistoryBoundsNear(selectBatch.Y, clear.Y) ||
-				refresh.X+refresh.W > selectBatch.X || selectBatch.X+selectBatch.W > clear.X ||
-				!tagHistoryBoundsNear(clear.X+clear.W, last.X+last.W) {
-				t.Fatalf("Tag history actions should form a right-aligned row: refresh=%+v select=%+v clear=%+v card=%+v", refresh, selectBatch, clear, last)
+			refresh := taskServicesBoundsWithin(t, tester, toolbar, "刷新")
+			manage := taskServicesBoundsWithin(t, tester, toolbar, "管理历史")
+			if !tagHistoryBoundsNear(refresh.Y, manage.Y) || refresh.X+refresh.W > manage.X ||
+				!tagHistoryBoundsNear(manage.X+manage.W, last.X+last.W) || tester.HasText("清空该任务历史") {
+				t.Fatalf("browsing should expose refresh and manage below the last card at the right: refresh=%+v manage=%+v card=%+v", refresh, manage, last)
+			}
+			if err := tester.Click("管理历史"); err != nil {
+				t.Fatal(err)
+			}
+			bar := taskServicesBoundsWithin(t, tester, list, "Tag 历史操作")
+			for _, name := range []string{"全选", "删除所选", "清空该任务历史", "完成"} {
+				taskServicesBoundsWithin(t, tester, bar, name)
+			}
+			if err := tester.Click("完成"); err != nil || tester.HasText("清空该任务历史") {
+				t.Fatalf("leaving management must hide clear: %v", err)
 			}
 		})
 	}
+	t.Run("empty", func(t *testing.T) {
+		s := tagLayoutFixture(t)
+		s.snapshot.TagHistory = nil
+		tester := tagLayoutTester(s, 360, false)
+		list := taskServicesBoundsWithin(t, tester, ui.Rect{W: 360, H: 780}, "Tag 历史列表")
+		empty := taskServicesBoundsWithin(t, tester, list, "没有构建记录")
+		toolbar := taskServicesBoundsWithin(t, tester, list, "Tag 历史操作")
+		if toolbar.Y < empty.Y+empty.H {
+			t.Fatalf("Tag history toolbar overlaps the empty message: toolbar=%+v empty=%+v", toolbar, empty)
+		}
+		if err := tester.Click("刷新"); err != nil {
+			t.Fatal(err)
+		}
+		taskServicesBoundsWithin(t, tester, toolbar, "管理历史")
+		_ = tester.Click("管理历史")
+		if s.releaseUnit.state.tagHistory.Managing {
+			t.Fatal("management should not open without batches")
+		}
+	})
 }
 
-func TestTagHistoryFooterStaysVisibleWhileScrolling(t *testing.T) {
+func TestTagHistoryToolbarScrollsWithBatches(t *testing.T) {
 	s := tagLayoutFixture(t)
 	s.page, s.tab = "tasks", taskTagTab
 	first := s.snapshot.TagHistory[0]
@@ -352,19 +384,23 @@ func TestTagHistoryFooterStaysVisibleWhileScrolling(t *testing.T) {
 	tester := tagLayoutTester(s, 360, false)
 	root := ui.Rect{W: 360, H: 780}
 	list := taskServicesBoundsWithin(t, tester, root, "Tag 历史列表")
-	before := taskServicesBoundsWithin(t, tester, root, "Tag 历史操作")
-	refresh := taskServicesBoundsWithin(t, tester, before, "刷新")
-	tester.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, 10000)
-	after := taskServicesBoundsWithin(t, tester, root, "Tag 历史操作")
-	afterRefresh := taskServicesBoundsWithin(t, tester, after, "刷新")
-	finalBatch := taskServicesBoundsWithin(t, tester, list, "Tag 批次 · older-0")
-	if after != before || afterRefresh != refresh || finalBatch.Y+finalBatch.H > after.Y {
-		t.Fatalf("scrolling history moved or covered its controls: before=%+v after=%+v last=%+v", before, after, finalBatch)
+	if err := tester.Click("管理历史"); err == nil {
+		t.Fatal("Tag history toolbar is clickable above the end of the list")
 	}
-	captureDesktopTestFrame(t, tester, "tags-footer-after-scroll-360")
+	tester.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, 10000)
+	toolbar := taskServicesBoundsWithin(t, tester, list, "Tag 历史操作")
+	taskServicesBoundsWithin(t, tester, toolbar, "刷新")
+	finalBatch := taskServicesBoundsWithin(t, tester, list, "Tag 批次 · older-0")
+	if !tagHistoryBoundsNear(toolbar.Y, finalBatch.Y+finalBatch.H+10) {
+		t.Fatalf("scrolling should reveal the toolbar immediately below the final batch: toolbar=%+v last=%+v", toolbar, finalBatch)
+	}
+	captureDesktopTestFrame(t, tester, "tags-toolbar-after-scroll-360")
+	if err := tester.Click("管理历史"); err != nil {
+		t.Fatal(err)
+	}
 }
 
-func TestTagHistoryFooterRefreshAndClearConfirmation(t *testing.T) {
+func TestTagHistoryToolbarRefreshAndClearConfirmation(t *testing.T) {
 	s := tagLayoutFixture(t)
 	s.page, s.tab = "tasks", taskTagTab
 	backend := &tagLayoutCaptureBackend{actions: make(chan application.Action, 1)}
@@ -375,16 +411,19 @@ func TestTagHistoryFooterRefreshAndClearConfirmation(t *testing.T) {
 	}
 	probe := s.releaseUnit.state.tagGenbuAutoProbe
 	if probe == nil || !probe.refreshPending || !probe.forcePending || probe.forceIdentity == "" || probe.forceIdentity != s.taskTagGenbuIdentity() {
-		t.Fatal("footer refresh did not queue a refresh for the current task")
+		t.Fatal("toolbar refresh did not queue a refresh for the current task")
 	}
 	before := append([]application.TagRecord(nil), s.snapshot.TagHistory...)
+	if err := tester.Click("管理历史"); err != nil {
+		t.Fatal(err)
+	}
 	if err := tester.Click("清空该任务历史"); err != nil {
 		t.Fatal(err)
 	}
 	state := s.releaseUnit.state.tagHistory
 	if !state.DeleteOpen || !state.DeleteAll || !reflect.DeepEqual(state.DeleteIDs, []string{"failed", "running", "success"}) ||
 		!tester.HasText("清空该任务的本地 Tag 历史") || !tester.HasText("确认删除") {
-		t.Fatal("footer clear did not confirm the current task's complete history")
+		t.Fatal("clear did not confirm the current task's complete history")
 	}
 	if err := tester.Click("取消"); err != nil {
 		t.Fatal(err)
@@ -399,7 +438,7 @@ func TestTagHistoryFooterRefreshAndClearConfirmation(t *testing.T) {
 	}
 }
 
-func TestTagHistoryGroupHeaderUsesCreationTime(t *testing.T) {
+func TestTagHistoryGroupListsRecordsBeforeBatchInfo(t *testing.T) {
 	longName := strings.Repeat("长组名与完整需求标题", 10)
 	for _, width := range []int{360, 480, 1100} {
 		for _, dark := range []bool{false, true} {
@@ -409,18 +448,36 @@ func TestTagHistoryGroupHeaderUsesCreationTime(t *testing.T) {
 				s.snapshot.TagHistory[index].Updated = "2030-01-01 01:02:03"
 			}
 			tester := tagLayoutTester(s, width, dark)
-			for _, id := range []string{"running", "batch"} {
-				header, headerOK := tester.Find("Tag 批次标题 · " + id)
-				date, dateOK := tester.Find("Tag 构建时间 · " + id)
+			groups := filterTagHistory(s.taskTagHistoryRecords("task-a"), "", false)
+			for _, group := range groups {
+				id := group.Item.GroupID
+				info, infoOK := tester.Find("Tag 批次信息 · " + id)
+				date, dateOK := tester.Find("Tag 批次时间 · " + id)
 				summary, summaryOK := tester.Find("Tag 批次状态 · " + id)
-				if !headerOK || !dateOK || !summaryOK || date.W <= 0 || summary.W <= 0 || summary.X+summary.W > header.X+header.W+.5 || summary.Y < date.Y+date.H {
-					t.Fatalf("%d dark=%t: group hierarchy was clipped: header=%+v date=%+v summary=%+v", width, dark, header, date, summary)
+				if !infoOK || !dateOK || date.W <= 0 || date.X+date.W > info.X+info.W+.5 {
+					t.Fatalf("%d dark=%t: batch date clipped in %s: info=%+v date=%+v", width, dark, id, info, date)
+				}
+				if (len(group.Item.Operations) > 1) != summaryOK || summaryOK && (summary.W <= 0 || summary.X+summary.W > info.X+info.W+.5 || summary.Y < date.Y+date.H) {
+					t.Fatalf("%d dark=%t: wrong summary layout in %s: info=%+v date=%+v summary=%+v", width, dark, id, info, date, summary)
+				}
+				taskServicesBoundsWithin(t, tester, info, "复制发版通知 · "+id)
+				var previousBranchesEnd float32
+				for _, record := range group.Visible {
+					name, nameOK := tester.Find(record.ServiceName)
+					tag, tagOK := tester.Find(record.Tag)
+					if !nameOK || !tagOK || name.W <= 0 || tag.W <= 0 || !tagHistoryBoundsNear(name.Y, tag.Y) || name.X+name.W >= tag.X {
+						t.Fatalf("%d dark=%t: service and Tag did not share a row: name=%+v tag=%+v", width, dark, name, tag)
+					}
+					branches, branchesOK := tester.Find("合并分支 · " + record.ID)
+					if !branchesOK || name.Y < previousBranchesEnd || branches.Y < tag.Y+tag.H || branches.Y+branches.H >= info.Y {
+						t.Fatalf("%d dark=%t: service rows must appear in order before the batch footer: tag=%+v branches=%+v footer=%+v", width, dark, tag, branches, info)
+					}
+					previousBranchesEnd = branches.Y + branches.H
 				}
 			}
 			if tester.HasText(longName) || !tester.HasText("构建成功 1/2，失败 1 · UAT 成功 1/2，未核对 1") {
-				t.Fatal("group header should show batch outcomes in place of the repeated task title")
+				t.Fatal("multi-record batch should show its outcomes without repeating the task title")
 			}
-			groups := filterTagHistory(s.taskTagHistoryRecords("task-a"), "", false)
 			if groups[1].Item.CreatedAt != "2026-10-14 16:45:48" || groups[1].Item.UpdatedAt != "2030-01-01 01:02:03" {
 				t.Fatal("group creation time was replaced with last update/refresh time")
 			}
@@ -430,13 +487,13 @@ func TestTagHistoryGroupHeaderUsesCreationTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "构建于 " + time.Date(2026, 10, 15, 13, 48, 3, 0, location).Local().Format("2006-01-02 15:04")
+	want := "批次创建于 " + time.Date(2026, 10, 15, 13, 48, 3, 0, location).Local().Format("2006-01-02 15:04")
 	for _, input := range []string{"2026-10-15 13:48:03", "2026-10-15T05:48:03Z"} {
-		if got := tagHistoryBuildTimeLabel(input); got != want {
+		if got := tagHistoryBatchTimeLabel(input); got != want {
 			t.Fatalf("wrong local numeric creation label: %q", got)
 		}
 	}
-	if tagHistoryBuildTimeLabel("unknown") != "构建时间未知" {
+	if tagHistoryBatchTimeLabel("unknown") != "批次创建时间未知" {
 		t.Fatal("unknown creation time was replaced with a different timestamp")
 	}
 }
@@ -509,7 +566,7 @@ func TestTagHistoryGroupSelectionRequestAndStaleConfirmation(t *testing.T) {
 	backend := &tagLayoutCaptureBackend{actions: make(chan application.Action, 1)}
 	s.backend, s.backendGate = backend, make(chan struct{}, 1)
 	tester := tagLayoutTester(s, 900, false)
-	for _, click := range []string{"选择批次", "全选"} {
+	for _, click := range []string{"管理历史", "全选"} {
 		if err := tester.Click(click); err != nil {
 			t.Fatal(err)
 		}

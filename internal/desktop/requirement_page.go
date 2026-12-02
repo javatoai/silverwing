@@ -811,15 +811,9 @@ func requirementCardStatus(c *ui.Context, p palette, text string) {
 func (s *app) requirementDetail(c *ui.Context, p palette, item application.Requirement) {
 	reader := s.requirementReader("", item.URL)
 	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Gap(10).Padding(16).Background(p.surface).Border(1, p.line).Radius(14).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Start).Children(func() {
-			label(c, item.Title, 14, p.text).FontWeight(400).Grow(1).Wrap()
-			if s.profileNeedsTaskRoot() {
-				if iconButtonDisabled(c, "requirement-choose-task-directory", "folder", "选择任务目录", p, s.busy || s.backend == nil || s.settingsUnit.state.settingsPickerBusy).Clicked() {
-					s.pickProfileTaskRoot()
-				}
-			} else if primaryIconButton(c, "create-task-from-requirement", "plus", "基于需求创建任务", p).Clicked() {
-				s.openTaskCreateForm("基于需求创建任务", item.Title, item.URL)
-			}
+		ui.Row(c).FillWidth().MinWidth(0).Gap(8).Wrap().Justify(ui.End).AlignItems(ui.Start).Children(func() {
+			label(c, item.Title, 14, p.text).FontWeight(400).Grow(1).Basis(170).MinWidth(0).Wrap()
+			s.renderRequirementTaskActions(c.Key("requirement-task-actions-"+requirementKey(item)), p, item)
 			s.renderRequirementReaderActions(c, p, reader, func(menu *overflowMenuBuilder) {
 				if menu.Item("refresh", s.requirementRefreshLabel(item.URL)).Icon("refresh").Disabled(s.requirementRefreshing(item.URL)).Chosen() {
 					s.startRequirementRefresh(item.URL)

@@ -234,7 +234,7 @@ func (s *app) renderUATPodActionFooter(c *ui.Context, p palette, d *uatPodAction
 				return
 			}
 			disabled := !d.open || s.busy || d.previewRequest != nil || strings.TrimSpace(d.tag) == ""
-			if uatPrimaryButton(c, "uat-pod-action-release", uatReleaseLabel, disabled) {
+			if uatPrimaryButton(c, "uat-pod-action-release", firstNonEmpty(d.releaseLabel, uatReleaseLabel), disabled) {
 				s.previewUATPodAction(d)
 			}
 		}

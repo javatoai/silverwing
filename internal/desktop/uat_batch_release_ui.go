@@ -2,6 +2,9 @@ package desktop
 
 import (
 	"fmt"
+	"slices"
+
+	"silverwing-go/internal/application"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -22,6 +25,11 @@ func (s *app) renderUATBatchActions(c *ui.Context, p palette, history *tagHistor
 	}
 	targets, reason := s.tagBatchReleaseTargets(records, scope.groupID)
 	if reason == "" && len(targets) == 0 {
+		return ""
+	}
+	if len(targets) == 1 && slices.ContainsFunc(group.Visible, func(record application.TagRecord) bool {
+		return record.ID == targets[0].item.OperationID
+	}) {
 		return ""
 	}
 	disabledReason := reason

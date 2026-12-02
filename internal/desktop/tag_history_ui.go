@@ -20,8 +20,7 @@ func (s *app) replicaTags(c *ui.Context, p palette) {
 
 const (
 	tagHistoryActionHeight = 28
-	tagHistoryPublishLabel = "发布"
-	tagHistoryPublishWidth = 56
+	tagHistoryPublishWidth = 104
 )
 const tagHistoryWideContentWidth = 650
 
@@ -45,42 +44,6 @@ func (s *app) renderTaskTagHistory(c *ui.Context, p palette, t task) {
 		return reason == ""
 	})
 	ui.Column(c).Grow(1).MinHeight(0).Padding(8, 28, 28, 8).Gap(10).Children(func() {
-		if state.Managing {
-			allVisibleSelected := len(groups) > 0
-			for _, group := range groups {
-				if !state.Selected[group.Item.GroupID] {
-					allVisibleSelected = false
-				}
-			}
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Checkbox(c.Key("tag-history-select-visible"), &allVisibleSelected, "全选").Shrink(0).
-					Disabled(s.busy || len(groups) == 0).OnChange(func() {
-					if s.releaseUnit.state.tagHistory != state {
-						return
-					}
-					for _, group := range groups {
-						if allVisibleSelected {
-							state.Selected[group.Item.GroupID] = true
-						} else {
-							delete(state.Selected, group.Item.GroupID)
-						}
-					}
-				})
-				label(c, fmt.Sprintf("已选 %d 批", len(state.Selected)), 11, p.muted).Grow(1).Wrap()
-				ui.Row(c).Disabled(s.busy || len(state.Selected) == 0).Children(func() {
-					if action(c, "tag-history-delete-selected", "delete", "删除所选", p, false) {
-						s.beginTagHistoryDelete(false)
-					}
-				})
-				ui.Row(c).Disabled(s.busy).Children(func() {
-					if action(c, "tag-history-management-done", "check", "完成", p, false) {
-						state.Managing = false
-						state.Selected = map[string]bool{}
-						state.DeleteOpen = false
-					}
-				})
-			})
-		}
 		if s.integrationReady("genbu") && slices.ContainsFunc(records, s.tagServiceProbeEnabled) {
 			if message := strings.TrimSpace(*s.input(tagGenbuTaskErrorKey(t.id), "")); message != "" {
 				label(c, "Genbu 刷新失败："+message, 12, tagStatusErrorColor(s.dark)).Wrap()
@@ -97,26 +60,56 @@ func (s *app) renderTaskTagHistory(c *ui.Context, p palette, t task) {
 			for _, group := range groups {
 				s.renderTagHistoryGroup(c.Key("tag-group-"+group.Item.GroupID), p, state, group, reserveReleaseColumn)
 			}
+			s.renderTagHistoryActions(c, p, state, groups)
 		})
-		s.renderTagHistoryActions(c, p, state, len(groups) > 0)
 	})
 	s.renderTagHistoryDeleteDialog(c, p, state)
 }
 
-func (s *app) renderTagHistoryActions(c *ui.Context, p palette, state *tagHistoryViewState, hasGroups bool) {
+func (s *app) renderTagHistoryActions(c *ui.Context, p palette, state *tagHistoryViewState, groups []tagHistoryGroup) {
 	ui.Row(c.Key(tagHistoryActionsKey(state))).FillWidth().MinWidth(0).Shrink(0).Gap(8).Wrap().Justify(ui.End).
 		AlignItems(ui.Center).Label("Tag 历史操作").Children(func() {
+		if state.Managing {
+			allSelected := len(groups) > 0 && !slices.ContainsFunc(groups, func(group tagHistoryGroup) bool {
+				return !state.Selected[group.Item.GroupID]
+			})
+			ui.Checkbox(c.Key("tag-history-select-visible"), &allSelected, "全选").Shrink(0).
+				Disabled(s.busy || len(groups) == 0).OnChange(func() {
+				if s.releaseUnit.state.tagHistory != state {
+					return
+				}
+				for _, group := range groups {
+					if allSelected {
+						state.Selected[group.Item.GroupID] = true
+					} else {
+						delete(state.Selected, group.Item.GroupID)
+					}
+				}
+			})
+			label(c, fmt.Sprintf("已选 %d 批", len(state.Selected)), 11, p.muted).Grow(1).NoWrap()
+		}
 		if tagRecordAction(c, p, "refresh", "refresh", "刷新", s.busy).FocusRing(true).Clicked() {
 			s.requestTagHistoryRefresh()
 		}
-		if tagRecordAction(c, p, "select-groups", "check", "选择批次", s.busy || state.Managing || !hasGroups).FocusRing(true).Clicked() {
-			state.Managing = true
-			state.Selected = map[string]bool{}
+		if !state.Managing {
+			if tagRecordAction(c, p, "manage-history", "settings", "管理历史", s.busy || len(groups) == 0).FocusRing(true).Clicked() {
+				state.Managing = true
+				state.Selected = map[string]bool{}
+			}
+			return
+		}
+		if tagRecordAction(c, p, "delete-selected", "delete", "删除所选", s.busy || len(state.Selected) == 0).FocusRing(true).Clicked() {
+			s.beginTagHistoryDelete(false)
 		}
 		danger := p
 		danger.text = p.danger
-		if tagRecordAction(c, danger, "clear-history", "delete", "清空该任务历史", s.busy || !hasGroups).FocusRing(true).Clicked() {
+		if tagRecordAction(c, danger, "clear-history", "delete", "清空该任务历史", s.busy || len(groups) == 0).FocusRing(true).Clicked() {
 			s.beginTagHistoryDelete(true)
+		}
+		if tagRecordAction(c, p, "management-done", "check", "完成", s.busy).FocusRing(true).Clicked() {
+			state.Managing = false
+			state.Selected = map[string]bool{}
+			state.DeleteOpen = false
 		}
 	})
 }
@@ -127,23 +120,36 @@ func (s *app) renderTagHistoryGroup(c *ui.Context, p palette, state *tagHistoryV
 		card.ScrollIntoView()
 	}
 	card.Children(func() {
-		var uatUnavailable string
-		ui.Row(c).FillWidth().MinWidth(0).Gap(8).Wrap().Justify(ui.End).AlignItems(ui.Center).Label("Tag 批次标题 · " + group.Item.GroupID).Children(func() {
-			if state.Managing {
-				selected := state.Selected[group.Item.GroupID]
-				ui.Checkbox(c.Key("group-select"), &selected, "").Shrink(0).Disabled(s.busy).Label("选择批次 " + group.Item.GroupID).
-					Tooltip(fmt.Sprintf("选择整个批次（%d 条记录）", len(group.Item.Operations))).OnChange(func() {
-					if s.releaseUnit.state.tagHistory == state {
-						if selected {
-							state.Selected[group.Item.GroupID] = true
-						} else {
-							delete(state.Selected, group.Item.GroupID)
-						}
-					}
-				})
+		for i, record := range group.Visible {
+			if i > 0 {
+				ui.Divider(c)
 			}
-			ui.Column(c).Grow(1).Basis(150).MinWidth(0).Gap(2).Children(func() {
-				label(c, tagHistoryBuildTimeLabel(group.Item.CreatedAt), 12, p.text).FontWeight(600).Wrap().Label("Tag 构建时间 · " + group.Item.GroupID)
+			s.renderTagHistoryRecord(c.Key("tag-record-"+record.ID), p, state, record, reserveReleaseColumn)
+		}
+		ui.Divider(c)
+		s.renderTagHistoryBatchInfo(c, p, state, group)
+	})
+}
+
+func (s *app) renderTagHistoryBatchInfo(c *ui.Context, p palette, state *tagHistoryViewState, group tagHistoryGroup) {
+	var uatUnavailable string
+	ui.Row(c).FillWidth().MinWidth(0).Gap(8).Wrap().Justify(ui.End).AlignItems(ui.Center).Label("Tag 批次信息 · " + group.Item.GroupID).Children(func() {
+		if state.Managing {
+			selected := state.Selected[group.Item.GroupID]
+			ui.Checkbox(c.Key("group-select"), &selected, "").Shrink(0).Disabled(s.busy).Label("选择批次 " + group.Item.GroupID).
+				Tooltip(fmt.Sprintf("选择整个批次（%d 条记录）", len(group.Item.Operations))).OnChange(func() {
+				if s.releaseUnit.state.tagHistory == state {
+					if selected {
+						state.Selected[group.Item.GroupID] = true
+					} else {
+						delete(state.Selected, group.Item.GroupID)
+					}
+				}
+			})
+		}
+		ui.Column(c).Grow(1).Basis(150).MinWidth(0).Gap(2).Children(func() {
+			label(c, tagHistoryBatchTimeLabel(group.Item.CreatedAt), 11, p.muted).Wrap().Label("Tag 批次时间 · " + group.Item.GroupID)
+			if len(group.Item.Operations) > 1 {
 				summary := s.tagHistoryBatchSummary(group.Item.Operations)
 				color := p.muted
 				if summary.hasFailures() {
@@ -153,30 +159,24 @@ func (s *app) renderTagHistoryGroup(c *ui.Context, p palette, state *tagHistoryV
 					label(c, summary.text(), 11, color).FillWidth().MinWidth(0).Wrap().
 						Tooltip("按服务统计。同一服务的全部 Tag 均成功后计为成功。未核对包括探测未启用、Tag 尚未推送或未获取到状态。")
 				})
-			})
-			ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-				if tagRecordAction(c, p, "copy-announcement", "copy", "复制发版通知", s.busy).FocusRing(true).
-					Label("复制发版通知 · "+group.Item.GroupID).Tooltip("复制整个批次的发版通知").Clicked() && s.tagHistoryStateCurrent(state) {
-					text, feedback := s.tagReleaseNoticeCopy(state.TaskID, group)
-					s.copyTextToClipboard(c.Services(), text, feedback)
-				}
-				uatUnavailable = s.renderUATBatchActions(c, p, state, group)
-			})
-		})
-		if uatUnavailable != "" {
-			label(c, uatUnavailable, 11, p.muted).Wrap()
-		}
-		if progress := s.tagBatchProgress(group.Item.GroupID); progress.Total > 0 {
-			text := fmt.Sprintf("本次操作 %d 项 · 执行中 %d · 完成 %d · 失败 %d", progress.Total, progress.Running, progress.Completed, progress.Failed)
-			label(c, text, 11, p.muted).Wrap()
-		}
-		for i, record := range group.Visible {
-			if i > 0 {
-				ui.Divider(c)
 			}
-			s.renderTagHistoryRecord(c.Key("tag-record-"+record.ID), p, state, record, reserveReleaseColumn)
-		}
+		})
+		ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
+			if tagRecordAction(c, p, "copy-announcement", "copy", "复制发版通知", s.busy).FocusRing(true).
+				Label("复制发版通知 · "+group.Item.GroupID).Tooltip("复制整个批次的发版通知").Clicked() && s.tagHistoryStateCurrent(state) {
+				text, feedback := s.tagReleaseNoticeCopy(state.TaskID, group)
+				s.copyTextToClipboard(c.Services(), text, feedback)
+			}
+			uatUnavailable = s.renderUATBatchActions(c, p, state, group)
+		})
 	})
+	if uatUnavailable != "" {
+		label(c, uatUnavailable, 11, p.muted).Wrap()
+	}
+	if progress := s.tagBatchProgress(group.Item.GroupID); progress.Total > 0 {
+		text := fmt.Sprintf("本次操作 %d 项 · 执行中 %d · 完成 %d · 失败 %d", progress.Total, progress.Running, progress.Completed, progress.Failed)
+		label(c, text, 11, p.muted).Wrap()
+	}
 }
 
 func (s *app) tagServiceProbeEnabled(record application.TagRecord) bool {
@@ -211,7 +211,7 @@ func (s *app) renderTagHistoryRecord(c *ui.Context, p palette, state *tagHistory
 				}
 				identity.Children(func() {
 					label(c, name, 13, p.text).FontWeight(600).Shrink(1).MinWidth(0).SingleLine().Tooltip(name).Selectable()
-					label(c, text, 13, p.blue).FontWeight(600).Shrink(1).MinWidth(0).SingleLine().Tooltip(text).Selectable()
+					label(c, text, 13, p.blue).FontWeight(600).Shrink(0).MinWidth(0).MaxWidthPercent(60).SingleLine().Tooltip(text).Selectable()
 				})
 				branches := record.SourceBranch + " → " + record.TargetBranch
 				ui.Row(c).FillWidth().MinWidth(0).Gap(5).AlignItems(ui.Center).Label("合并分支 · " + record.ID).Tooltip(branches).Children(func() {
@@ -279,9 +279,10 @@ func (s *app) renderTagHistoryGenbuActions(c *ui.Context, p palette, state *tagH
 	ui.Row(c).Shrink(0).MinWidth(0).MaxWidthPercent(100).Gap(16).Wrap().Justify(ui.End).AlignItems(ui.Center).Children(func() {
 		renderTagGenbuStages(c.Key("stages"), p, s.dark, record)
 		if canRelease {
-			if tagPublishAction(c, p, "tag-uat-release-"+record.ID, tagHistoryPublishLabel, s.busy || s.taskServicesUnit.uatWriteRunning()).
-				Width(tagHistoryPublishWidth).Justify(ui.Center).Label(tagHistoryPublishLabel + " · " + record.Tag).
-				Tooltip(uatReleaseLabel + " · " + record.Tag).Clicked() {
+			text := tagUATReleaseLabel(record)
+			target := text + " · " + record.Tag
+			if tagPublishAction(c, p, "tag-uat-release-"+record.ID, text, s.busy || s.taskServicesUnit.uatWriteRunning()).
+				Width(tagHistoryPublishWidth).Justify(ui.Center).Label(target).Tooltip(target).Clicked() {
 				s.openTagUATPodAction(state, record)
 			}
 		} else if reserveReleaseColumn {
@@ -308,9 +309,9 @@ func (s *app) tagHistoryRecordCommandQueued(record application.TagRecord) bool {
 	return false
 }
 
-func tagHistoryBuildTimeLabel(value string) string {
+func tagHistoryBatchTimeLabel(value string) string {
 	if parsed, err := domain.ParseSilverWingTime(strings.TrimSpace(value)); err == nil {
-		return "构建于 " + parsed.Local().Format("2006-01-02 15:04")
+		return "批次创建于 " + parsed.Local().Format("2006-01-02 15:04")
 	}
-	return "构建时间未知"
+	return "批次创建时间未知"
 }

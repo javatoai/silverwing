@@ -179,7 +179,7 @@ func TestUATBatchReleaseChecksThenSubmitsOnceAndRetainsDetachedResult(t *testing
 	}
 }
 
-func TestUATBatchReleaseRequiresAllItemsAndSupportsOneRowBatch(t *testing.T) {
+func TestUATBatchReleaseRequiresAllItemsAndUsesInlineActionForOneRow(t *testing.T) {
 	s, tester := uatBatchDesktopFixture(t)
 	s.snapshot.TagHistory[1].GenbuStatus.Build = domain.GenbuBuilding
 	tester.Frame()
@@ -196,15 +196,23 @@ func TestUATBatchReleaseRequiresAllItemsAndSupportsOneRowBatch(t *testing.T) {
 		t.Fatal("batch with an ineligible item could proceed")
 	}
 	s.snapshot.TagHistory[1].BatchID = ""
+	tester.SetSize(360, 650)
 	tester.Frame()
 	if _, ok := tester.Find(uatBatchReleaseLabel + " · " + s.snapshot.TagHistory[1].ID); ok {
 		t.Fatal("a standalone non-batch record showed a batch action")
 	}
-	if err := tester.Click(header); err != nil {
+	if _, ok := tester.Find(header); ok {
+		t.Fatal("a single visible release target showed a redundant batch action")
+	}
+	record := s.snapshot.TagHistory[0]
+	inline := uatReleaseLabel + " · " + record.Tag
+	taskServicesBoundsWithin(t, tester, ui.Rect{W: 360, H: 650}, inline)
+	captureTagHistoryEvidence(t, tester, "tags-narrow-single-release.png")
+	if err := tester.Click(inline); err != nil {
 		t.Fatal(err)
 	}
-	if d := s.taskServicesUnit.uatBatchDialog; d == nil || len(d.targets) != 1 || d.targets[0].item.OperationID != s.snapshot.TagHistory[0].ID {
-		t.Fatal("one-member actual Tag batch could not be released")
+	if d := s.taskServicesUnit.uatDialog; d == nil || d.pinned != record.Tag || d.request.Payload["operationId"] != record.ID {
+		t.Fatal("the inline release did not retain the single batch target")
 	}
 }
 
@@ -246,18 +254,32 @@ func TestUATBatchReleaseOmitsServicesWithGenbuProbeDisabled(t *testing.T) {
 	if !tester.HasText("UAT 成功 0/2，未核对 1") {
 		t.Fatal("batch summary must count the disabled service as unchecked even when it has a cached success")
 	}
-	if _, found := tester.Find(tagHistoryPublishLabel + " · " + first.Tag); !found {
+	if _, found := tester.Find(uatReleaseLabel + " · " + first.Tag); !found {
 		t.Fatal("enabled service lost its release action")
 	}
-	if _, found := tester.Find(tagHistoryPublishLabel + " · " + second.Tag); found {
+	if _, found := tester.Find(uatReleaseAgainLabel + " · " + second.Tag); found {
 		t.Fatal("disabled service still shows a release action")
 	}
+	if tester.HasText(uatBatchReleaseLabel) {
+		t.Fatal("the only participating Tag is already available in its row")
+	}
 
+	filtered := ui.NewTester(func(c *ui.Context) {
+		p := setTheme(c, false)
+		state := s.ensureTagHistoryView()
+		groups := filterTagHistory(s.taskTagHistoryRecords(state.TaskID), second.ServiceName, false)
+		s.renderTagHistoryGroup(c, p, state, groups[0], false)
+		s.renderUATBatchDialog(c, p)
+	}, 360, 520)
 	reads := genbuPendingReads(t, s)
-	if err := tester.Click(uatBatchReleaseLabel + " · " + uatTestBatchID); err != nil {
+	filtered.Frame()
+	if filtered.HasText(first.Tag) {
+		t.Fatal("filter did not hide the only participating row")
+	}
+	if err := filtered.Click(uatBatchReleaseLabel + " · " + uatTestBatchID); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.Click(uatBatchReleaseLabel); err != nil {
+	if err := filtered.Click(uatBatchReleaseLabel); err != nil {
 		t.Fatal(err)
 	}
 	preview := genbuAwaitRead(t, reads)

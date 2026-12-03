@@ -40,14 +40,15 @@ type codexDesktopRead struct {
 // and status reads. A confirmed operation may need to start a new process
 // after it has already exited the old one, so it has its own deadline.
 type codexDesktopSidebar struct {
-	window  codexDesktopSidebarWindow
-	watch   context.Context
-	stop    context.CancelFunc
-	workers sync.WaitGroup
-	status  application.CodexDesktopStatus
-	read    *codexDesktopRead
-	action  string
-	failure string
+	window         codexDesktopSidebarWindow
+	watch          context.Context
+	stop           context.CancelFunc
+	workers        sync.WaitGroup
+	status         application.CodexDesktopStatus
+	read           *codexDesktopRead
+	action         string
+	failure        string
+	hoverDismissed bool
 }
 
 func (s *app) startCodexDesktopSidebar(window codexDesktopSidebarWindow, newTicker func(time.Duration) (<-chan time.Time, func())) {

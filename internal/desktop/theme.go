@@ -111,6 +111,10 @@ func label(c *ui.Context, text string, size float32, color ui.Color) ui.Element 
 }
 
 func action(c *ui.Context, key, name, text string, p palette, primary bool) bool {
+	return actionButton(c, key, name, text, p, primary).Clicked()
+}
+
+func actionButton(c *ui.Context, key, name, text string, p palette, primary bool) ui.Element {
 	accessibleName := text
 	if accessibleName == "" {
 		accessibleName = map[string]string{"moon": "切换深色主题", "sun": "切换浅色主题", "refresh": "刷新", "more": "任务操作", "copy": "复制", "plus": "添加"}[name]
@@ -140,7 +144,7 @@ func action(c *ui.Context, key, name, text string, p palette, primary bool) bool
 			label(c, text, 13, fg).NoWrap()
 		}
 	})
-	return b.Clicked()
+	return b
 }
 
 func pill(c *ui.Context, text string, p palette) {

@@ -64,7 +64,7 @@ func (s *app) renderCodexDesktopSidebar(c *ui.Context, p palette, compact bool) 
 		Height(44).Padding(0, 7).Gap(6).Radius(13).AlignItems(ui.Center).Justify(ui.Start).
 		Label(title).Tooltip(tooltip).Disabled(disabled).FocusRing(true).FocusRingColor(p.blue)
 	if state.status.State != "stopped" {
-		button.Role(ui.RoleMenuButton)
+		button.Role(ui.RoleMenuButton).Expanded(false)
 	}
 	if compact {
 		button.Height(48).Width(44).AlignSelf(ui.Center).Center().Padding(0)
@@ -101,6 +101,7 @@ func (s *app) renderCodexDesktopSidebar(c *ui.Context, p palette, compact bool) 
 		intent := codexDesktopReadActivate
 		if open {
 			intent = codexDesktopReadDismiss
+			state.hoverDismissed = button.Hovered()
 			s.setCodexDesktopMenu(false)
 		}
 		s.readCodexDesktopStatus(state, intent)
@@ -114,35 +115,72 @@ func (s *app) renderCodexDesktopSidebar(c *ui.Context, p palette, compact bool) 
 		s.setCodexDesktopMenu(false)
 		return
 	}
-	if running && state.status.Identity != "" && (s.overflowMenus == nil || s.overflowMenus.openKey == "") {
-		s.renderCodexDesktopHoverActions(c, p, state, button)
-	}
-	s.renderOverflowMenuPanel(c, p, button, codexDesktopMenuKey, "Codex 桌面端", ui.AnchorTopRight, ui.AnchorBottomLeft,
-		func(menu *overflowMenuBuilder) { s.renderCodexDesktopMenu(c, p, state, menu) })
+	s.renderCodexDesktopActionPanel(c, p, state, button)
 }
 
-func (s *app) renderCodexDesktopHoverActions(c *ui.Context, p palette, state *codexDesktopSidebar, trigger ui.Element) {
+func (s *app) renderCodexDesktopActionPanel(c *ui.Context, p palette, state *codexDesktopSidebar, trigger ui.Element) {
+	menu := s.overflowMenus
+	explicit := menu != nil && menu.openKey == codexDesktopMenuKey
+	running := state.status.State == "running" && state.status.Identity != ""
+	if !explicit && (!running || menu != nil && menu.openKey != "") {
+		return
+	}
+	if explicit {
+		menu.seen = true
+	}
 	ui.Overlay(c, func() {
-		panel := ui.Column(c.Key("codex-desktop-hover-actions")).AttachTo(trigger, ui.AnchorRight, ui.AnchorLeft).
+		panel := ui.Column(c.Key("codex-desktop-actions")).AttachTo(trigger, ui.AnchorRight, ui.AnchorLeft).
 			Padding(5).Gap(4).AlignItems(ui.Stretch).Background(p.surface).
 			Border(1, p.line).Radius(12).Shadow(0, 3, 12, 0, ui.RGBA(0, 0, 0, 0.14)).
-			Role(ui.RoleGroup).Label("Codex 操作")
-		// Keep the attached panel and trigger flush so the pointer can cross
-		// from one to the other without leaving the hover target.
-		if !trigger.Hovered() && !panel.Hovered() && !panel.FocusWithin() {
+			Role(ui.RoleGroup).Label("Codex 操作").FocusGroup(ui.Vertical)
+		hovered := trigger.Hovered() || panel.Hovered()
+		if !hovered {
+			state.hoverDismissed = false
+		}
+		focusInPanel := panel.FocusWithin()
+		if !explicit && (state.hoverDismissed || !hovered && !focusInPanel) {
 			panel.Hidden(true)
 			return
 		}
+		escape := (explicit || focusInPanel) && panel.OverlayShortcut(0, ui.KeyEscape)
+		if escape || explicit && panel.PressedOutside() {
+			if escape && focusInPanel {
+				trigger.Focus()
+			}
+			state.hoverDismissed = hovered
+			s.setCodexDesktopMenu(false)
+			panel.Hidden(true)
+			return
+		}
+		trigger.Expanded(true).Controls(panel)
+
+		var firstAction ui.Element
 		panel.Children(func() {
-			if action(c, "codex-desktop-hover-restart", "refresh", codexDesktopRestartLabel, p, false) {
+			if !running {
+				label(c, firstNonEmpty(state.status.Message, "无法确认 Codex 桌面端状态"), 12, p.muted).MaxWidth(245).Padding(4, 9).Wrap()
+				firstAction = actionButton(c, "codex-desktop-retry", "refresh", "重新检测", p, false).FocusRing(true)
+				if firstAction.Clicked() {
+					s.readCodexDesktopStatus(state, codexDesktopReadRetry)
+				}
+				return
+			}
+			firstAction = actionButton(c, "codex-desktop-restart", "refresh", codexDesktopRestartLabel, p, false).FocusRing(true)
+			if firstAction.Clicked() {
 				s.confirmCodexDesktopOperation(state, "restart", codexDesktopRestartLabel)
 			}
 			stop := p
 			stop.text = p.danger
-			if action(c, "codex-desktop-hover-stop", "close", codexDesktopStopLabel, stop, false) {
+			if actionButton(c, "codex-desktop-stop", "close", codexDesktopStopLabel, stop, false).FocusRing(true).Clicked() {
 				s.confirmCodexDesktopOperation(state, "close", codexDesktopStopLabel)
 			}
 		})
+		if explicit && menu.pendingFocusKey == codexDesktopMenuKey {
+			focused := firstAction.Focused()
+			firstAction.Focus()
+			if focused {
+				menu.pendingFocusKey = ""
+			}
+		}
 	})
 }
 
@@ -154,23 +192,6 @@ func (s *app) setCodexDesktopMenu(open bool) {
 		}
 	} else if state := s.overflowMenus; state != nil && state.openKey == codexDesktopMenuKey {
 		state.openKey, state.pendingFocusKey = "", ""
-	}
-}
-
-func (s *app) renderCodexDesktopMenu(c *ui.Context, p palette, state *codexDesktopSidebar, menu *overflowMenuBuilder) {
-	if state.status.State == "running" && state.status.Identity != "" {
-		if menu.Item("restart", codexDesktopRestartLabel).Icon("refresh").Chosen() {
-			s.confirmCodexDesktopOperation(state, "restart", codexDesktopRestartLabel)
-		}
-		if menu.Item("close", codexDesktopStopLabel).Icon("close").Dangerous().Chosen() {
-			s.confirmCodexDesktopOperation(state, "close", codexDesktopStopLabel)
-		}
-		return
-	}
-	label(c, firstNonEmpty(state.status.Message, "无法确认 Codex 桌面端状态"), 12, p.muted).
-		FillWidth().MinWidth(0).Padding(4, 9).Wrap()
-	if menu.Item("retry", "重新检测").Icon("refresh").Chosen() {
-		s.readCodexDesktopStatus(state, codexDesktopReadRetry)
 	}
 }
 

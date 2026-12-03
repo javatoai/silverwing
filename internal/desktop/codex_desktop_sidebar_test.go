@@ -226,6 +226,13 @@ func TestCodexDesktopSidebarPlacementAndConfirmation(t *testing.T) {
 				if !ok || !settingsFound || row.Y+row.H+4 != settings.Y {
 					t.Fatalf("Codex %+v is not directly above Settings %+v", row, settings)
 				}
+				v.Move(row.X+row.W/2, row.Y+row.H/2)
+				hoverRestart, hoverRestartFound := v.Find("重启 Codex")
+				hoverStop, hoverStopFound := v.Find("停止 Codex")
+				if !hoverRestartFound || !hoverStopFound || hoverRestart.X < row.X+row.W || hoverStop.X != hoverRestart.X || hoverStop.Y < hoverRestart.Y+hoverRestart.H {
+					t.Fatalf("unexpected right-side panel: restart=%+v stop=%+v", hoverRestart, hoverStop)
+				}
+				v.Move(400, 80)
 				for i := 0; i < 12 && !v.Focused("Codex 正在运行"); i++ {
 					v.Key(0, ui.KeyTab)
 				}
@@ -237,13 +244,20 @@ func TestCodexDesktopSidebarPlacementAndConfirmation(t *testing.T) {
 				v.Frame()
 				restart, exists := v.Find("重启 Codex")
 				closeButton, closeExists := v.Find("停止 Codex")
-				if !exists || !closeExists || restart.X < row.X+row.W || closeButton.Y+closeButton.H > row.Y {
-					t.Fatalf("Codex popup is not anchored above and right of button: row=%+v restart=%+v close=%+v", row, restart, closeButton)
+				if !exists || !closeExists || restart != hoverRestart || closeButton != hoverStop {
+					t.Fatalf("keyboard did not open the same panel as hover: restart=%+v stop=%+v", restart, closeButton)
 				}
 				captureDesktopTestFrame(t, v, fmt.Sprintf("codex-sidebar-menu-%t-dark-%t", compact, dark))
 				if !v.Focused("重启 Codex") {
 					t.Fatal("Codex menu did not focus its first item")
 				}
+				v.Key(0, ui.KeyEscape)
+				if v.HasText("重启 Codex") || v.HasText("停止 Codex") || !v.Focused("Codex 正在运行") {
+					t.Fatal("Escape did not close the panel and restore focus to its trigger")
+				}
+				v.Key(0, ui.KeyDown)
+				f.replyStatus(t, f.takeCall(t, "status"), status)
+				v.Frame()
 				v.Key(0, ui.KeyEnter)
 				if !v.Focused("取消") || !v.HasText("这会退出当前 Codex 桌面端，可能中断正在进行的任务。") {
 					t.Fatal("restart confirmation missing safe default or task warning")
@@ -262,6 +276,11 @@ func TestCodexDesktopSidebarPlacementAndConfirmation(t *testing.T) {
 				}
 				f.replyStatus(t, f.takeCall(t, "status"), status)
 				v.Frame()
+				clickedRestart, clickedRestartFound := v.Find("重启 Codex")
+				clickedStop, clickedStopFound := v.Find("停止 Codex")
+				if !clickedRestartFound || !clickedStopFound || clickedRestart != hoverRestart || clickedStop != hoverStop {
+					t.Fatalf("click did not open the same panel as hover: restart=%+v stop=%+v", clickedRestart, clickedStop)
+				}
 				if err := v.Click("停止 Codex"); err != nil {
 					t.Fatal(err)
 				}

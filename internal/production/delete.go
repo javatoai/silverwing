@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"time"
 )
 
 // BatchRecordToken binds a confirmation to all fields of the loaded record.
@@ -23,6 +24,26 @@ func BatchRecordToken(b Batch) (string, error) {
 // Delete removes only an ended batch's local JSON record. In particular it
 // never resolves a repository, contacts a remote, or cleans retained worktrees.
 func (s *Service) Delete(ctx context.Context, id, expectedToken string) error {
+	return s.deleteConfirmedRecord(ctx, id, expectedToken, true, func(current Batch) error {
+		if !current.Ended {
+			return errors.New("只能删除已结束的生产批次")
+		}
+		return nil
+	})
+}
+
+// ClearOldRelease discards the confirmed active history record in one locked
+// operation. A failed removal leaves the batch and its recovery data intact.
+func (s *Service) ClearOldRelease(ctx context.Context, id, serviceID, expectedToken string) error {
+	return s.deleteConfirmedRecord(ctx, id, expectedToken, false, func(current Batch) error {
+		if serviceID == "" || current.Target.ServiceID != serviceID || !current.IsOldRelease(time.Now()) {
+			return errors.New("旧发布批次已变化，请重新读取后确认")
+		}
+		return nil
+	})
+}
+
+func (s *Service) deleteConfirmedRecord(ctx context.Context, id, expectedToken string, missingOK bool, eligible func(Batch) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -31,14 +52,14 @@ func (s *Service) Delete(ctx context.Context, id, expectedToken string) error {
 	}
 	return s.withBatchRecordLock(id, func() error {
 		current, err := s.Store.Load(id)
-		if os.IsNotExist(err) {
+		if missingOK && os.IsNotExist(err) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if !current.Ended {
-			return errors.New("只能删除已结束的生产批次")
+		if err := eligible(current); err != nil {
+			return err
 		}
 		token, err := BatchRecordToken(current)
 		if err != nil {

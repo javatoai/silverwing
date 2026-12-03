@@ -203,10 +203,12 @@ func (s *app) finishProductionHistoryRequest(d *productionHistoryDialog, action 
 }
 
 func (s *app) renderProductionHistoryDialog(c *ui.Context, p palette) {
-	if s.releaseUnit.state.production == nil || s.releaseUnit.state.production.historyDialog == nil {
+	state := s.releaseUnit.state.production
+	if state == nil || state.historyDialog == nil {
 		return
 	}
-	d := s.releaseUnit.state.production.historyDialog
+	d := state.historyDialog
+	defer s.observeProductionTagRuntimeNavigation(state)
 	if !s.productionHistoryCurrent(d) {
 		s.closeProductionHistory(d)
 		return
@@ -377,8 +379,9 @@ func (s *app) renderProductionHistoryDetail(c *ui.Context, p palette, d *product
 			}
 			s.renderProductionHistoryTagRecords(c, p, d, b)
 		}, func() {
-			if !d.readOnly && len(b.Tags) > 0 && productionButton(c, "production-ended-refresh-build", "刷新构建状态", p, false, blocked) {
+			if !d.readOnly && len(b.Tags) > 0 && productionButton(c, "production-ended-refresh-build", "刷新状态", p, false, blocked) {
 				s.requestProductionHistoryDetail(d, b, "production.refresh-build")
+				s.productionTagRuntimeFor(b, true)
 			}
 		})
 		if len(b.RetainedWorktrees) > 0 {

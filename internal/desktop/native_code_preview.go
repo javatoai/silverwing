@@ -35,8 +35,8 @@ func renderNativeCodePreview(c *ui.Context, p palette, owner *nativeCodePreviewS
 	return renderNativeCodePreviewView(c, p, owner.bind(identity, filename, source), key)
 }
 
-func renderNativeCodePreviewView(c *ui.Context, p palette, view *codeeditor.State, key string) ui.Element {
+func renderNativeCodePreviewView(c *ui.Context, p palette, view *codeeditor.State, key string, theme ...*codeeditor.Theme) ui.Element {
 	return ui.Box(c.Key(key)).FillWidth().MinHeight(0).Padding(5).Background(p.surface).Border(1, p.line).Radius(8).Children(func() {
-		TextEditor(c, p, view).Grow(1).FillWidth()
+		TextEditor(c, p, view, theme...).Grow(1).FillWidth()
 	})
 }

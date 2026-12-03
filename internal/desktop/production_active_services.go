@@ -7,8 +7,6 @@ import (
 	"silverwing-go/internal/production"
 )
 
-const productionReleaseAgeLimit = 12 * time.Hour
-
 type productionActiveService struct {
 	Choice  productionServiceChoice
 	Phase   string
@@ -42,7 +40,7 @@ func (state *productionUIState) activeProductionServices(now time.Time) (entries
 			continue
 		}
 		// A batch is still visible exactly twelve hours after confirmation.
-		expiresAt := readyAt.Add(productionReleaseAgeLimit + time.Nanosecond)
+		expiresAt := readyAt.Add(production.ReleaseAgeLimit + time.Nanosecond)
 		if !now.Before(expiresAt) {
 			continue
 		}

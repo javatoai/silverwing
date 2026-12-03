@@ -51,6 +51,7 @@ func runFeatureClosers(closers ...func() error) error {
 
 func (s *app) stopDesktopFeatures() {
 	s.stopOptionalCLIProbes()
+	s.stopCodexDesktopSidebar()
 	s.stopTaskTerminals()
 	s.closeMarkdownLinkFile()
 	s.taskFilesUnit.stopTaskFiles()
@@ -75,6 +76,9 @@ func (s *app) closeDesktopFeatures(runErr error) error {
 		}
 	}()
 	closers := []func() error{
+		func() error {
+			return runFeatureCleanup(featureCleanupStep{"退出前 Codex 桌面操作未完成", codexDesktopOperationTimeout + 3*time.Second, s.closeCodexDesktopSidebar})
+		},
 		func() error {
 			return runFeatureCleanup(featureCleanupStep{"退出前项目资料同步收尾未完成", 10 * time.Second, s.closeProjectInstructions})
 		},

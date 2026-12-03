@@ -99,7 +99,16 @@ func (s *app) renderOverflowMenu(c *ui.Context, p palette, trigger ui.Element, o
 			state.pendingFocusKey = stateKey
 		}
 	}
-	open := !disabled && state.openKey == stateKey
+	s.renderOverflowMenuPanel(c, p, trigger, stateKey, title, at, self, build)
+}
+
+// The panel can also be opened by a trigger that waits for a fresh status.
+func (s *app) renderOverflowMenuPanel(c *ui.Context, p palette, trigger ui.Element, stateKey, title string, at, self ui.Anchor, build func(*overflowMenuBuilder)) {
+	state := s.overflowMenus
+	if state == nil {
+		return
+	}
+	open := state.openKey == stateKey
 	if open {
 		state.seen = true
 		trigger.Background(p.selected)

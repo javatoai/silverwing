@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"silverwing-go/internal/application"
 	"silverwing-go/internal/production"
 )
 
@@ -56,7 +57,8 @@ func TestProductionOldReleasePromptUsesContinueAsDefault(t *testing.T) {
 				t.Fatal("old release did not open a reminder")
 			}
 			tester := ui.NewTester(func(c *ui.Context) { s.renderConfirmationDialog(c, setTheme(c, false)) }, 960, 630)
-			if !tester.Focused("继续发布") || !tester.HasText(b.Target.ServiceName) || !tester.HasText(b.ReleaseBranch) || !tester.HasText(productionHistoryCreated(b)) {
+			if !tester.Focused("继续发布") || !tester.HasText("检测到旧发布，是否清空旧发布并开启新发布？") ||
+				!tester.HasText(b.Target.ServiceName) || !tester.HasText(b.ReleaseBranch) || !tester.HasText(productionHistoryCreated(b)) {
 				t.Fatalf("reminder missing context or safe focus: %v", tester.Texts())
 			}
 			tester.Key(0, key)
@@ -67,6 +69,7 @@ func TestProductionOldReleasePromptUsesContinueAsDefault(t *testing.T) {
 				t.Fatal("same release was prompted twice")
 			}
 			s.snapshot.Home = t.TempDir()
+			s.ensureProduction().loadedHome = s.snapshot.Home
 			if !s.maybePromptOldProductionRelease(v, b) {
 				t.Fatal("a reminder in another data directory was incorrectly suppressed")
 			}
@@ -75,7 +78,7 @@ func TestProductionOldReleasePromptUsesContinueAsDefault(t *testing.T) {
 	}
 }
 
-func TestProductionOldReleasePromptEndsOnlyCurrentBatch(t *testing.T) {
+func TestProductionOldReleasePromptClearsOnlyConfirmedBatch(t *testing.T) {
 	for _, stale := range []bool{false, true} {
 		name := "current"
 		if stale {
@@ -87,7 +90,7 @@ func TestProductionOldReleasePromptEndsOnlyCurrentBatch(t *testing.T) {
 				t.Fatal("old release did not open a reminder")
 			}
 			if stale {
-				s.releaseUnit.state.production.batches[0].ReleaseCreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+				s.releaseUnit.state.production.batches[0].Message = "构建状态更新"
 			}
 			s.win = nil
 			s.finishConfirmationDialog(s.confirmationDialog, 0)
@@ -97,14 +100,38 @@ func TestProductionOldReleasePromptEndsOnlyCurrentBatch(t *testing.T) {
 				}
 				return
 			}
-			if call := productionTestCall(t, backend); call.Kind != "production.end" || call.Payload["batchId"] != b.ID || call.Payload["confirmed"] != true {
-				t.Fatalf("unexpected end request: %+v", call)
+			token, err := production.BatchRecordToken(b)
+			if err != nil {
+				t.Fatal(err)
 			}
-			backend.replies <- productionTestAnswer{err: errors.New("fixture failed to end the release")}
+			if call := productionTestCall(t, backend); call.Kind != "production.clear-old" || call.ServiceID != b.Target.ServiceID ||
+				call.Payload["batchId"] != b.ID || call.Payload["recordToken"] != token || call.Payload["expectedHome"] != s.snapshot.Home ||
+				call.Payload["confirmed"] != true {
+				t.Fatalf("unexpected clear request: %+v", call)
+			}
+			backend.replies <- productionTestAnswer{err: errors.New("fixture failed to clear the release")}
 			productionTestUpdate(t, window)
 			if v.BatchID != b.ID || v.Busy || len(backend.calls) != 0 || v.Error == "" {
-				t.Fatalf("failed End did not retain the batch: %+v", v)
+				t.Fatalf("failed clear did not retain the batch: %+v", v)
 			}
 		})
+	}
+}
+
+func TestProductionOldReleaseClearRemovedService(t *testing.T) {
+	s, v, b, backend, window := oldProductionReleaseFixture(t)
+	s.ensureProduction().choices[0].Historical = true
+	if !s.maybePromptOldProductionRelease(v, b) || s.confirmationDialog.Buttons[0].label != "清空旧发布" {
+		t.Fatal("removed service must offer local clear without implying a new release")
+	}
+	s.win = nil
+	s.finishConfirmationDialog(s.confirmationDialog, 0)
+	if call := productionTestCall(t, backend); call.Kind != "production.clear-old" {
+		t.Fatalf("unexpected clear request: %+v", call)
+	}
+	backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{ClearedBatchID: b.ID}}}
+	productionTestUpdate(t, window)
+	if len(s.ensureProduction().batches) != 0 || len(backend.calls) != 0 {
+		t.Fatal("removed service was retained or attempted to start another release")
 	}
 }

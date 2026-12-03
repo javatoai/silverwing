@@ -171,8 +171,9 @@ func (b Batch) LastTagCommit() string {
 }
 
 type Report struct {
-	Batches     []Batch            `json:"batches"`
-	Preview     *Preview           `json:"preview,omitempty"`
-	Batch       *Batch             `json:"batch,omitempty"`
-	ReleasePlan *ReleaseBranchPlan `json:"releasePlan,omitempty"`
+	Batches        []Batch            `json:"batches"`
+	Preview        *Preview           `json:"preview,omitempty"`
+	Batch          *Batch             `json:"batch,omitempty"`
+	ReleasePlan    *ReleaseBranchPlan `json:"releasePlan,omitempty"`
+	ClearedBatchID string             `json:"clearedBatchId,omitempty"`
 }

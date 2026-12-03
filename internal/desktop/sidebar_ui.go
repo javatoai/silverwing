@@ -29,6 +29,9 @@ func (s *app) sidebar(c *ui.Context, p palette, compact bool) {
 			if n.page == groupStart {
 				ui.Spacer(c)
 			}
+			if n.page == "settings" {
+				s.renderCodexDesktopSidebar(c, p, compact)
+			}
 			active := s.page == n.page || n.page == "tasks" && (s.page == "archive" || s.page == "materials")
 			b := ui.ButtonBase(c.Key("nav-"+n.page)).Row().FillWidth().Height(44).Padding(0, 5).Gap(6).Radius(13).Label(n.name).Justify(ui.Start)
 			fg := p.text

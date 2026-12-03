@@ -76,7 +76,7 @@ func TestProductionCardsGroupStatusesAndRightAlignedActions(t *testing.T) {
 						t.Fatalf("primary action is not at card bottom right: %s %+v / %+v", button, action, card)
 					}
 				}
-				refresh := productionAlignmentRect(t, tester, "刷新构建状态")
+				refresh := productionAlignmentRect(t, tester, "刷新状态")
 				build := productionAlignmentRect(t, tester, "构建 Tag")
 				if refresh.Y != build.Y || refresh.H != build.H || build.X-refresh.X-refresh.W != 8 {
 					t.Fatalf("refresh must directly precede build in its footer: %+v %+v", refresh, build)
@@ -360,7 +360,7 @@ func TestProductionRecordRefreshKeepsExactBatchAndNoWrite(t *testing.T) {
 			}
 			tester := productionCardsTester(s, 1440, false)
 			footer := productionAlignmentRect(t, tester, cardTitle+"操作栏")
-			refresh := productionAlignmentRect(t, tester, "刷新构建状态")
+			refresh := productionAlignmentRect(t, tester, "刷新状态")
 			records := productionAlignmentRect(t, tester, "Tag 记录")
 			if refresh.Y < footer.Y || refresh.Y+refresh.H > footer.Y+footer.H || refresh.Y < records.Y+records.H {
 				t.Fatal("refresh is not in the current card footer")
@@ -368,12 +368,12 @@ func TestProductionRecordRefreshKeepsExactBatchAndNoWrite(t *testing.T) {
 			v.Busy = true
 			tester.Frame()
 			generation := v.Generation
-			if err := tester.Click("刷新构建状态"); err != nil || v.Generation != generation {
+			if err := tester.Click("刷新状态"); err != nil || v.Generation != generation {
 				t.Fatalf("busy refresh bypassed operation exclusion: %v", err)
 			}
 			v.Busy = false
 			tester.Frame()
-			if err := tester.Click("刷新构建状态"); err != nil {
+			if err := tester.Click("刷新状态"); err != nil {
 				t.Fatal(err)
 			}
 			if call := productionTestCall(t, backend); call.Kind != "production.refresh-build" || call.Payload["batchId"] != b.ID {
@@ -415,12 +415,12 @@ func TestProductionCardRefreshRejectsStaleContextAndHidesWithoutTags(t *testing.
 			}
 			tester := ui.NewTester(func(c *ui.Context) { s.renderProductionBuildRefresh(c, setTheme(c, false), v, b) }, 500, 120)
 			if change == "no-tags" {
-				if tester.HasText("刷新构建状态") {
+				if tester.HasText("刷新状态") {
 					t.Fatal("refresh is visible without a saved Tag")
 				}
 				return
 			}
-			if err := tester.Click("刷新构建状态"); err != nil {
+			if err := tester.Click("刷新状态"); err != nil {
 				t.Fatal(err)
 			}
 			if v.Busy || v.Generation != 0 || len(backend.calls) != 0 {

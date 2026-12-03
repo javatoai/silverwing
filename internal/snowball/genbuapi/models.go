@@ -113,6 +113,7 @@ type genbuPod struct {
 	RestartCount  int    `json:"restart_count"`
 	Phase         string `json:"phase"`
 	Ready         bool   `json:"ready"`
+	ReadyUnknown  bool   `json:"ready_unknown,omitempty"`
 	Reason        string `json:"reason,omitempty"`
 	CreatedTime   string `json:"created_time"`
 	operationID   string
@@ -124,6 +125,7 @@ type podSnapshot struct {
 	Service     string     `json:"service"`
 	Environment string     `json:"environment"`
 	Pods        []genbuPod `json:"pods"`
+	Incomplete  bool       `json:"incomplete,omitempty"`
 }
 
 type PipelineStep = pipelineStep

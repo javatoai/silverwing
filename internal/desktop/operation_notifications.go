@@ -35,6 +35,7 @@ func (s *app) renderOperationNotifications(c *ui.Context) {
 	s.renderRequirementRefreshProgressNotification(c)
 	s.renderRequirementListProgressNotification(c)
 	s.renderProductionProgressNotifications(c)
+	s.renderCodexDesktopNotifications(c)
 	if state := s.workspaceUnit.state.workspaceGit; state != nil && s.workspaceGitObservationCurrent(state.observation) {
 		empty := ""
 		s.operationNotifications.present(c, "workspace-git-refresh", &empty, &state.failure)

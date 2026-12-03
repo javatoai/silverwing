@@ -67,10 +67,15 @@ func (state *productionUIState) replaceBatches(records []production.Batch) {
 // A successful removal must not tombstone a different record recreated with
 // the same ID while its result was queued for the UI thread.
 func (state *productionUIState) productionDeleteRecordUnchanged(action application.Action) bool {
+	id, _ := action.Payload["batchId"].(string)
+	token, _ := action.Payload["recordToken"].(string)
+	return state.productionRecordUnchanged(id, token, true)
+}
+
+func (state *productionUIState) productionRecordUnchanged(id, token string, ended bool) bool {
 	for _, b := range state.batches {
-		if b.ID == action.Payload["batchId"] {
-			token, err := production.BatchRecordToken(b)
-			return b.Ended && err == nil && token == action.Payload["recordToken"]
+		if b.ID == id {
+			return productionMatchesConfirmedRecord(b, token, ended)
 		}
 	}
 	return true
@@ -79,21 +84,32 @@ func (state *productionUIState) productionDeleteRecordUnchanged(action applicati
 // Tombstones are process-local and scoped to loadedHome. They prevent an older
 // list/status response from restoring a record after its confirmed deletion.
 func (s *app) forgetProductionBatch(state *productionUIState, id string) {
+	s.forgetProductionBatches(state, id)
+}
+
+func productionMatchesConfirmedRecord(batch production.Batch, expectedToken string, ended bool) bool {
+	token, err := production.BatchRecordToken(batch)
+	return batch.Ended == ended && err == nil && token == expectedToken
+}
+
+func (s *app) forgetProductionBatches(state *productionUIState, ids ...string) {
 	if state.deletedBatches == nil {
 		state.deletedBatches = make(map[string]bool)
 	}
-	state.deletedBatches[id] = true
+	for _, id := range ids {
+		state.deletedBatches[id] = true
+		state.stopProductionProbe(id)
+	}
 	records := state.batches
 	state.replaceBatches(records)
-	state.stopProductionProbe(id)
-	if state.diffDialog != nil && state.diffDialog.BatchID == id {
+	if state.diffDialog != nil && state.deletedBatches[state.diffDialog.BatchID] {
 		s.closeProductionDiff()
 	}
 	for _, view := range state.views {
-		if view == nil || view.BatchID != id {
+		if view == nil || !state.deletedBatches[view.BatchID] {
 			continue
 		}
-		if view.request != nil && view.request.identity.BatchID == id {
+		if view.request != nil && view.request.identity.BatchID == view.BatchID {
 			view.request.cancel()
 			view.Busy, view.request = false, nil
 		}

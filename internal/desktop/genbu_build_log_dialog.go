@@ -173,7 +173,7 @@ func (s *app) renderGenbuBuildLogDialog(c *ui.Context, p palette, d *genbuBuildL
 				position.Y = view.LineTop(view.Buffer.LineCount() - 1)
 				view.SetScrollPosition(position)
 			}
-			renderNativeCodePreviewView(c, p, view, "genbu-log-content").Grow(1).
+			renderNativeCodePreviewView(c, p, view, "genbu-log-content", genbuBuildLogTheme(p)).Grow(1).
 				OnShortcut(0, ui.KeyEscape, closeDialog)
 		} else if d.loaded {
 			label(c, "该 Tag 暂无构建日志。", 12, p.muted).Wrap()
@@ -208,6 +208,7 @@ func (d *genbuBuildLogDialogState) observeLogInput(event ui.InputEvent) bool {
 func (d *genbuBuildLogDialogState) updateLogPreview() bool {
 	if d.preview.view == nil {
 		view := d.preview.bind(d.action.Kind+"\x00"+d.tag, "构建日志内容", d.text)
+		view.Buffer.SetLanguage(genbuBuildLogLanguage)
 		view.NoScrollPastEnd = true
 		view.OnInput = d.observeLogInput
 		return true

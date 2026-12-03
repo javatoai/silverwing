@@ -35,6 +35,23 @@ func (a *App) productionAction(ctx context.Context, action Action) (ActionResult
 	if action.Kind == "production.build-log" {
 		return a.productionBuildLogAction(ctx, action, client)
 	}
+	if action.Kind == "production.clear-history" {
+		return a.productionClearHistory(ctx, action)
+	}
+	if action.Kind == "production.clear-old" {
+		if !boolPayload(action, "confirmed") {
+			return ActionResult{}, errors.New("请先确认清空旧发布")
+		}
+		if textPayload(action, "expectedHome") != a.Paths.Home {
+			return ActionResult{}, errors.New("数据目录已切换，请重新确认清空旧发布")
+		}
+		id := textPayload(action, "batchId")
+		service := production.New(a.Paths, nil, nil, nil)
+		if err := service.ClearOldRelease(ctx, id, action.ServiceID, textPayload(action, "recordToken")); err != nil {
+			return ActionResult{}, err
+		}
+		return ActionResult{Message: "已清空旧发布的本地记录", Data: production.Report{ClearedBatchID: id}}, nil
+	}
 	if action.Kind == "production.delete" {
 		if !boolPayload(action, "confirmed") {
 			return ActionResult{}, errors.New("请先确认删除本地批次记录")

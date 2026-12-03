@@ -75,6 +75,7 @@ type app struct {
 	desktopPreferences         *desktopPreferencesState
 	readingSession             *desktopReadingSession
 	overflowMenus              *overflowMenuState
+	codexDesktop               *codexDesktopSidebar
 	page                       string
 	dark                       bool
 	tab                        int

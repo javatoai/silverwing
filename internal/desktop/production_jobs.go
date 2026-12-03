@@ -112,6 +112,7 @@ type productionUIState struct {
 	batches              []production.Batch
 	batchRevision        uint64
 	deletedBatches       map[string]bool
+	historyClear         *productionWorker
 	entryRead            *productionWorker
 	entryPending         bool
 	entryError           string
@@ -125,6 +126,7 @@ type productionUIState struct {
 	diffDialog           *productionDiffDialog
 	worktreesDialog      *productionWorktreesDialog
 	historyDialog        *productionHistoryDialog
+	tagRuntime           *productionTagRuntime
 	disclosures          productionDetailDisclosures
 	scopeJSON, scopeMemo string
 }
@@ -168,6 +170,7 @@ func (s *app) observeProductionBuildNavigation() {
 	if state == nil {
 		return
 	}
+	s.observeProductionTagRuntimeNavigation(state)
 	visible := state.views[state.selected]
 	for _, view := range state.views {
 		if view != nil && view.request != nil && view.request.buildContinuation && (s.page != "production" || view != visible) {
@@ -193,6 +196,7 @@ func (s *app) enterProductionPage() {
 		state.mu.Unlock()
 		state.views, state.batches, state.selected = map[string]*productionView{}, nil, ""
 		state.deletedBatches = nil
+		state.historyClear = nil
 		state.entryRead, state.entryPending, state.entryError = nil, false, ""
 	}
 	if state.configScope != productionConfigScope(s.settingsUnit.state.configJSON) {
@@ -554,6 +558,11 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 				window.Invalidate()
 				return
 			}
+			if action.Kind == "production.clear-old" {
+				s.finishProductionOldReleaseClear(state, v, worker, action, follow, report, result.Message, err)
+				window.Invalidate()
+				return
+			}
 			if v.Generation != generation || v.request != worker {
 				return
 			}
@@ -595,9 +604,6 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 					}
 					if s.currentProductionScope() == scope {
 						s.lastMessage = result.Message
-						if follow == "end-start" && stillSelectedBatch {
-							s.inspectProductionOnSelection(v)
-						}
 					}
 					window.Invalidate()
 					return
@@ -851,6 +857,7 @@ func (s *app) suspendProductionUI() {
 		return
 	}
 	s.closeProductionDiff()
+	state.clearProductionTagRuntime()
 	state.worktreesDialog, state.historyDialog = nil, nil
 	state.mu.Lock()
 	for id, timer := range state.timers {

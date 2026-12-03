@@ -22,8 +22,9 @@ func TestGenbuBuildLogFollowAndReadingPosition(t *testing.T) {
 		t.Fatal("build log should follow its last line by default")
 	}
 	d.loaded, d.text, d.logError = true, genbuBuildLogViewSample(0, 160), ""
+	dark := false
 	tester := ui.NewTester(func(c *ui.Context) {
-		s.renderGenbuReadDialogs(c, setTheme(c, false))
+		s.renderGenbuReadDialogs(c, setTheme(c, dark))
 	}, 980, 650)
 	tester.Frame()
 	view := d.preview.view
@@ -31,6 +32,10 @@ func TestGenbuBuildLogFollowAndReadingPosition(t *testing.T) {
 		t.Fatal("build log preview is missing")
 	}
 	buffer := view.Buffer
+	if language := buffer.Language(); language == nil || language.Name != genbuBuildLogLanguage.Name || language.Highlighter == nil {
+		t.Fatal("the read-only log editor did not enable background highlighting")
+	}
+	lightInfo := view.Theme.Tokens[buildLogInfo].Color
 	assertLastLineVisible := func() {
 		t.Helper()
 		// The synthetic output ends in CRLF, so the final editor row is empty.
@@ -106,13 +111,17 @@ func TestGenbuBuildLogFollowAndReadingPosition(t *testing.T) {
 	tester.Frame()
 	readingLine := buffer.Line(view.LineAt(view.ScrollY()))
 
-	d.text = genbuBuildLogViewSample(7, 187)
+	d.text = genbuBuildLogViewSample(7, 187) + "[INFO] BUILD SUCCESS\r\n"
+	dark = true
 	tester.Frame()
 	if d.preview.view != view || d.preview.view.Buffer != buffer {
 		t.Fatal("refresh discarded the live editor or its buffer")
 	}
 	if got := buffer.OriginalText(); got != d.text {
 		t.Fatal("rolling refresh changed or omitted build output")
+	}
+	if view.Theme.Tokens[buildLogInfo].Color == lightInfo || view.Theme.Tokens[buildLogSuccess].Color != colors(true).green {
+		t.Fatal("build log colors did not update with the theme")
 	}
 	if got := buffer.Line(view.LineAt(view.ScrollY())); got != readingLine {
 		t.Fatalf("rolling refresh moved the reading position from %q to %q", readingLine, got)
@@ -139,7 +148,7 @@ func TestGenbuBuildLogFollowAndReadingPosition(t *testing.T) {
 func genbuBuildLogViewSample(start, end int) string {
 	var log strings.Builder
 	for line := start; line < end; line++ {
-		fmt.Fprintf(&log, "build step %04d\r\n", line)
+		fmt.Fprintf(&log, "[INFO] build step %04d\r\n", line)
 	}
 	return log.String()
 }

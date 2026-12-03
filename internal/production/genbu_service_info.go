@@ -13,20 +13,22 @@ import (
 
 // RuntimePod describes an observed instance, not a desired replica or a release.
 type RuntimePod struct {
-	GroupName   string `json:"group_name"`
-	Namespace   string `json:"namespace"`
-	Name        string `json:"pod_name"`
-	Version     string `json:"app_version"`
-	Restarts    int    `json:"restart_count"`
-	Phase       string `json:"phase"`
-	Ready       bool   `json:"ready"`
-	CreatedTime string `json:"created_time"`
+	GroupName    string `json:"group_name"`
+	Namespace    string `json:"namespace"`
+	Name         string `json:"pod_name"`
+	Version      string `json:"app_version"`
+	Restarts     int    `json:"restart_count"`
+	Phase        string `json:"phase"`
+	Ready        bool   `json:"ready"`
+	ReadyUnknown bool   `json:"ready_unknown,omitempty"`
+	CreatedTime  string `json:"created_time"`
 }
 
 type ServicePods struct {
 	Service     string       `json:"service"`
 	Environment string       `json:"environment"`
 	Pods        []RuntimePod `json:"pods"`
+	Incomplete  bool         `json:"incomplete,omitempty"`
 }
 
 func serviceEnvironment(env string) (string, error) {
@@ -45,7 +47,7 @@ func (g NativeGenbu) Pods(ctx context.Context, cfg domain.AppConfig, env, servic
 	if err != nil {
 		return ServicePods{}, err
 	}
-	result := ServicePods{Service: wire.Service, Environment: genbuResponseEnvironment(wire.Environment), Pods: []RuntimePod{}}
+	result := ServicePods{Service: wire.Service, Environment: genbuResponseEnvironment(wire.Environment), Pods: []RuntimePod{}, Incomplete: wire.Incomplete}
 	seen := make(map[string]bool, len(wire.Pods))
 	for _, pod := range wire.Pods {
 		if !genbuIdentifier(pod.Name) || !genbuIdentifier(pod.Namespace) {
@@ -55,7 +57,7 @@ func (g NativeGenbu) Pods(ctx context.Context, cfg domain.AppConfig, env, servic
 		if !seen[key] {
 			result.Pods = append(result.Pods, RuntimePod{
 				GroupName: pod.GroupName, Namespace: pod.Namespace, Name: pod.Name, Version: pod.AppVersion,
-				Restarts: pod.RestartCount, Phase: pod.Phase, Ready: pod.Ready, CreatedTime: pod.CreatedTime,
+				Restarts: pod.RestartCount, Phase: pod.Phase, Ready: pod.Ready, ReadyUnknown: pod.ReadyUnknown, CreatedTime: pod.CreatedTime,
 			})
 			seen[key] = true
 		}

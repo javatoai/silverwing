@@ -40,6 +40,7 @@ type TaskServicePodsResult struct {
 	Environment      string                  `json:"environment"`
 	FetchedAt        string                  `json:"fetchedAt"`
 	Pods             []production.RuntimePod `json:"pods"`
+	Incomplete       bool                    `json:"incomplete,omitempty"`
 }
 
 type TaskServiceConfigResult struct {
@@ -116,7 +117,7 @@ func (a *App) taskServicesActionWithReader(ctx context.Context, action Action, r
 		if err != nil {
 			return ActionResult{}, err
 		}
-		result.Data = TaskServicePodsResult{ServiceID: service.ID, GenbuServiceName: service.GenbuServiceName, Environment: env, FetchedAt: stamp(), Pods: pods.Pods}
+		result.Data = TaskServicePodsResult{ServiceID: service.ID, GenbuServiceName: service.GenbuServiceName, Environment: env, FetchedAt: stamp(), Pods: pods.Pods, Incomplete: pods.Incomplete}
 	} else {
 		text, readErr := reader.ViewServiceConfig(ctx, cfg, env, service.GenbuServiceName, namespace)
 		if readErr != nil {

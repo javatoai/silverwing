@@ -62,9 +62,10 @@ func (s *app) renderProductionBatchTagRecords(c *ui.Context, p palette, key stri
 	if len(b.Tags) == 0 {
 		return
 	}
+	runtime := s.productionTagRuntimeFor(b, false)
 	ui.Column(c.Key(key + "-tag-records-" + b.ID)).FillWidth().MaxWidth(600).AlignSelf(ui.Start).MinWidth(0).Gap(12).Label("Tag 记录").Children(func() {
 		for _, tag := range slices.Backward(b.Tags) {
-			s.renderProductionTagRecord(c, p, key, b, tag, currentBatch)
+			s.renderProductionTagRecord(c, p, key, b, tag, currentBatch, runtime.status(tag.Name))
 		}
 	})
 }
@@ -73,12 +74,13 @@ func (s *app) renderProductionBuildRefresh(c *ui.Context, p palette, v *producti
 	if len(b.Tags) == 0 || v == nil {
 		return
 	}
-	if productionButton(c, "production-refresh-build", "刷新构建状态", p, false, v.Busy) && s.productionDisplayedBatchCurrent(v, b) {
+	if productionButton(c, "production-refresh-build", "刷新状态", p, false, v.Busy) && s.productionDisplayedBatchCurrent(v, b) {
 		s.productionRequestFor(v, application.Action{Kind: "production.refresh-build", Payload: map[string]any{"batchId": b.ID}}, "")
+		s.productionTagRuntimeFor(b, true)
 	}
 }
 
-func (s *app) renderProductionTagRecord(c *ui.Context, p palette, key string, b production.Batch, tag production.Tag, currentBatch func() *production.Batch) {
+func (s *app) renderProductionTagRecord(c *ui.Context, p palette, key string, b production.Batch, tag production.Tag, currentBatch func() *production.Batch, runtimeStatus productionCardStatus) {
 	text := productionTagRecordText(b, tag)
 	showGenbu := !s.productionGenbuProbeDisabled(b.Target.ServiceID)
 	ui.Column(c.Key(key + "-tag-record-" + b.ID + "-" + tag.Name)).FillWidth().MinWidth(0).Gap(8).Children(func() {
@@ -97,6 +99,17 @@ func (s *app) renderProductionTagRecord(c *ui.Context, p palette, key string, b 
 				if showGenbu {
 					ui.Row(c).Shrink(0).AlignItems(ui.Center).Label("Tag 构建状态 " + tag.Name).Children(func() {
 						compactState(c, productionTagBuildLabel(tag.Status.Build), p)
+					})
+					background, foreground := p.soft, p.muted
+					switch runtimeStatus.State {
+					case "complete":
+						background, foreground = p.greenBg, p.green
+					case "warning":
+						background, foreground = p.amberBg, p.amber
+					}
+					ui.Box(c).Shrink(0).Padding(2, 7).Radius(20).Border(1, p.line).Background(background).
+						Label("Tag 生产状态 " + tag.Name).Tooltip(runtimeStatus.Tooltip).Children(func() {
+						label(c, runtimeStatus.Text, 11, foreground).NoWrap()
 					})
 				}
 				if tagRecordAction(c, p, key+"-copy-tag-"+tag.Name, "copy", "复制", false).Label("复制 Tag 记录 "+tag.Name).Tooltip("复制 "+text).Clicked() && productionTagRecordCurrent(currentBatch(), b, tag) {

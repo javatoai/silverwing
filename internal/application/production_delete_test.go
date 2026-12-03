@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"silverwing-go/internal/production"
 )
@@ -75,5 +76,46 @@ func TestProductionDeleteActionOnlyRemovesConfirmedLocalHistory(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProductionClearOldActionBindsConfirmationToHomeAndService(t *testing.T) {
+	app, err := NewTagCLI(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	useVerifiedGenbuFixture(t, app)
+	service := production.New(app.Paths, nil, nil, nil)
+	batch := production.Batch{ID: strings.Repeat("a", 32), Version: "1.0.2", ReleaseBranch: "release/1.0.2", InitialSHA: "ready",
+		ReleaseCreatedAt: time.Now().UTC().Add(-13 * time.Hour).Format(time.RFC3339Nano),
+		Target:           production.Target{Selection: production.Selection{ServiceID: "service"}}}
+	if err := service.Store.Save(&batch); err != nil {
+		t.Fatal(err)
+	}
+	token, err := production.BatchRecordToken(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := Action{Kind: "production.clear-old", ServiceID: "service", Payload: map[string]any{
+		"batchId": batch.ID, "recordToken": token, "expectedHome": app.Paths.Home,
+	}}
+	ctx := context.Background()
+	if _, err := app.Dispatch(ctx, action); err == nil {
+		t.Fatal("unconfirmed clear succeeded")
+	}
+	action.Payload["confirmed"], action.Payload["expectedHome"] = true, t.TempDir()
+	if _, err := app.Dispatch(ctx, action); err == nil {
+		t.Fatal("another data directory authorized a clear")
+	}
+	action.Payload["expectedHome"] = app.Paths.Home
+	action.ServiceID = "other"
+	if _, err := app.Dispatch(ctx, action); err == nil {
+		t.Fatal("another service authorized a clear")
+	}
+	action.ServiceID = "service"
+	result, err := app.Dispatch(ctx, action)
+	report, ok := result.Data.(production.Report)
+	if err != nil || !ok || report.ClearedBatchID != batch.ID {
+		t.Fatalf("missing confirmed clear result: %+v %v", result, err)
 	}
 }

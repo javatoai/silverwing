@@ -32,6 +32,7 @@ type App struct {
 	Documents                    *documents.Service
 	Integrations                 *integrations.Service
 	Platform                     *platform.Service
+	codexDesktop                 codexDesktopService
 	diffSessionsMu               sync.Mutex
 	diffSessions                 *workspace.WorkspaceGitDiffSessionManager
 	startupMigrationDiagnostics  []string

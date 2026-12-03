@@ -106,6 +106,7 @@ func (s *app) renderProductionPage(c *ui.Context, p palette) {
 	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Padding(20).Gap(16).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
 			label(c, "生产发布", 22, p.text).FontWeight(650).Grow(1)
+			s.renderProductionHistoryClear(c, p, state)
 		})
 		ui.Row(c).Grow(1).MinHeight(0).Gap(16).AlignItems(ui.Stretch).Children(func() {
 			s.renderProductionServiceNavigation(c, p, state)

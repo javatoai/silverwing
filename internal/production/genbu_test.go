@@ -100,15 +100,42 @@ func TestNativeGenbuPodsAndVersions(t *testing.T) {
 	ctx := context.Background()
 	cfg := domain.DefaultAppConfig()
 	pods, err := client.Pods(ctx, cfg, "prod", "PC")
-	if err != nil || pods.Environment != "prod" || pods.Service != "mp-pay-center" || len(pods.Pods) != 2 {
+	if err != nil || pods.Incomplete || pods.Environment != "prod" || pods.Service != "mp-pay-center" || len(pods.Pods) != 2 {
 		t.Fatalf("Pods() = %+v, %v", pods, err)
 	}
-	if !pods.Pods[0].Ready || pods.Pods[0].Restarts != 2 || pods.Pods[1].Ready || pods.Pods[1].Phase != "Pending" {
+	if !pods.Pods[0].Ready || pods.Pods[0].Restarts != 2 || pods.Pods[1].Ready || pods.Pods[1].ReadyUnknown || pods.Pods[1].Phase != "Pending" {
 		t.Errorf("unexpected pod data: %+v", pods.Pods)
 	}
 	versions, err := client.Versions(ctx, cfg, "PC")
 	if err != nil || !reflect.DeepEqual(versions, []string{"2.0.1", "2.0.2"}) {
 		t.Errorf("Versions() = %v, %v", versions, err)
+	}
+}
+
+func TestNativeGenbuPodsPreservesUnknownCoverageAndReadiness(t *testing.T) {
+	client := newNativeGenbu(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case genbuapi.PodGroupPath:
+			writeGenbuResponse(w, map[string]any{"response": map[string]any{"groups": []map[string]any{
+				{"group_id": 1, "namespace": "mp", "match_labels": "app=test"},
+				{"group_id": 2, "namespace": "mp"},
+			}}})
+		case genbuapi.PodPath:
+			writeGenbuResponse(w, map[string]any{"response": []map[string]any{
+				{"pod_name": "active", "app_version": "1.0", "ready": true, "restart_count": 0},
+				{"pod_name": "new", "app_version": "2.0", "restart_count": 0},
+			}})
+		default:
+			t.Errorf("unexpected request: %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	pods, err := client.Pods(context.Background(), domain.DefaultAppConfig(), "prod", "PC")
+	if err != nil || !pods.Incomplete || len(pods.Pods) != 2 {
+		t.Fatalf("Pods() = %+v, %v", pods, err)
+	}
+	if !pods.Pods[0].Ready || pods.Pods[0].ReadyUnknown || !pods.Pods[1].ReadyUnknown {
+		t.Errorf("lost observed pod readiness: %+v", pods.Pods)
 	}
 }
 

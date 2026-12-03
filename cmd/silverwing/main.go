@@ -15,6 +15,13 @@ import (
 )
 
 func main() {
+	if handled, err := runCodexDesktopHelper(os.Args[1:]); handled {
+		if err != nil {
+			log.Print(err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(os.Args[1:]); err != nil {
 		log.Print(err)
 		profilelaunch.ShowStartupError(err)

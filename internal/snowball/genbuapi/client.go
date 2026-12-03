@@ -255,12 +255,13 @@ func (client *genbuClient) queryPods(service, environment, token string) (podSna
 		return podSnapshot{}, err
 	}
 
-	pods := make([]genbuPod, 0)
+	snapshot := podSnapshot{Service: resolved.Name, Environment: environment, Pods: []genbuPod{}}
 	for _, group := range groups {
 		if group.scopeMismatch {
 			return podSnapshot{}, fmt.Errorf("Genbu 返回了与查询环境或服务不符的 Pod Group")
 		}
 		if group.MatchLabels == "" || group.Namespace == "" {
+			snapshot.Incomplete = true
 			continue
 		}
 		items, err := client.queryPodsForGroup(group, environment, token, resolved.AppID)
@@ -272,9 +273,9 @@ func (client *genbuClient) queryPods(service, environment, token string) (podSna
 				return podSnapshot{}, fmt.Errorf("Genbu 返回了与查询环境或服务不符的 Pod")
 			}
 		}
-		pods = append(pods, items...)
+		snapshot.Pods = append(snapshot.Pods, items...)
 	}
-	return podSnapshot{Service: resolved.Name, Environment: environment, Pods: pods}, nil
+	return snapshot, nil
 }
 
 type podGroup struct {
@@ -363,10 +364,7 @@ func (client *genbuClient) queryPodsForGroup(group podGroup, environment, token,
 				reason = candidate
 			}
 		}
-		ready := false
-		if value, ok := record["ready"].(bool); ok {
-			ready = value
-		}
+		ready, readyKnown := record["ready"].(bool)
 		operationID, missingPodID := uatPodOperationID(record)
 		pods = append(pods, genbuPod{
 			GroupName:     group.Name,
@@ -377,6 +375,7 @@ func (client *genbuClient) queryPodsForGroup(group podGroup, environment, token,
 			RestartCount:  restartCount,
 			Phase:         strings.TrimSpace(valueString(record, "phase", "status")),
 			Ready:         ready,
+			ReadyUnknown:  !readyKnown,
 			Reason:        reason,
 			CreatedTime:   strings.TrimSpace(valueString(record, "created_time", "createdTime")),
 			operationID:   operationID,

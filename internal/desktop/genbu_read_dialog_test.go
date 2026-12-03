@@ -100,7 +100,7 @@ func TestGenbuReadProductionLogFindCopyAndTail(t *testing.T) {
 		t.Fatalf("valid tail was not normalized before the unavailable-backend result: %+v", d)
 	}
 	d.logError = ""
-	d.loaded, d.text = true, "building application\nfinished\n"
+	d.loaded, d.text = true, "[INFO] building application\r\n[INFO] BUILD SUCCESS\r\n"
 	tester := ui.NewTester(func(c *ui.Context) {
 		s.renderGenbuReadDialogs(c, setTheme(c, false))
 	}, 980, 650)

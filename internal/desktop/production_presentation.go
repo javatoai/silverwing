@@ -175,6 +175,8 @@ func productionActivity(kind string) string {
 		return "正在读取发布批次…"
 	case "production.end":
 		return "正在结束当前批次…"
+	case "production.clear-old":
+		return "正在清空旧发布…"
 	case "production.delete":
 		return "正在删除本地批次记录…"
 	case "production.accept-remote":

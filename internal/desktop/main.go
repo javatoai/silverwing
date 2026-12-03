@@ -152,6 +152,7 @@ func Run(backend application.Backend, opts Options) error {
 		})
 		if opts.CapturePath == "" {
 			s.startTaskRequirementCommentSync()
+			s.startCodexDesktopSidebar(s.win, nil)
 		}
 		go s.loadInitialSnapshot()
 		if opts.CapturePath != "" {

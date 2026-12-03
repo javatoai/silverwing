@@ -127,6 +127,8 @@ func (a *App) Dispatch(ctx context.Context, action Action) (ActionResult, error)
 		return a.developerToolAction(ctx, action)
 	case "codex.run":
 		return a.openCodex(ctx, action)
+	case "codex.desktop.status", "codex.desktop.start", "codex.desktop.restart", "codex.desktop.close":
+		return a.codexDesktopAction(ctx, action)
 	case "instructions.read", "instructions.draft", "instructions.save", "instructions.images.import":
 		return a.instructionAction(ctx, action)
 	}

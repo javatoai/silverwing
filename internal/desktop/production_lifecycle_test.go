@@ -100,7 +100,7 @@ func TestProductionEndRequiresConfirmedEndedRecord(t *testing.T) {
 	for _, name := range []string{"save-failed", "record-missing", "different-batch", "still-active"} {
 		t.Run(name, func(t *testing.T) {
 			s, v, b, backend, window := productionRequestFixture(t)
-			s.productionRequest(application.Action{Kind: "production.end", Payload: map[string]any{"batchId": b.ID, "confirmed": true}}, "end-start")
+			s.productionRequest(application.Action{Kind: "production.end", Payload: map[string]any{"batchId": b.ID, "confirmed": true}}, "")
 			productionTestCall(t, backend)
 			ended := b
 			ended.Ended, ended.Phase = true, "ENDED"
@@ -293,7 +293,7 @@ func TestProductionDisabledGenbuProbeKeepsOnlyLocalHistory(t *testing.T) {
 	s.viewProductionHistory(d, ended)
 	tester.Frame()
 	if !tester.HasText("生产 Tag 记录") || !tester.HasText(ended.Tags[0].Name) ||
-		tester.HasText("构建成功") || tester.HasText("构建日志") || tester.HasText("刷新构建状态") {
+		tester.HasText("构建成功") || tester.HasText("构建日志") || tester.HasText("刷新状态") {
 		t.Fatal("local Tag details or Genbu visibility were incorrect")
 	}
 	s.requestProductionHistoryDetail(d, ended, "production.refresh-build")
@@ -347,44 +347,66 @@ func TestProductionEntryChoosesLatestReleaseForSelectionWhenListArrives(t *testi
 	}
 }
 
-func TestProductionOldEndStartsNextReleaseOnlyInItsOwnView(t *testing.T) {
-	for _, name := range []string{"new-release", "another-active", "switched"} {
+func TestProductionOldClearStartsNextReleaseOnlyInItsOwnView(t *testing.T) {
+	for _, name := range []string{"new-release", "another-active", "switched", "unconfirmed-result", "newer-record"} {
 		t.Run(name, func(t *testing.T) {
-			s, v, b, backend, window := productionRequestFixture(t)
+			s, v, b, backend, window := oldProductionReleaseFixture(t)
 			state := s.ensureProduction()
-			s.productionRequest(application.Action{Kind: "production.end", Payload: map[string]any{"batchId": b.ID, "confirmed": true}}, "end-start")
-			productionTestCall(t, backend)
+			history := b
+			history.ID, history.Ended = strings.Repeat("d", 32), true
+			state.batches = append(state.batches, history)
+			if !s.maybePromptOldProductionRelease(v, b) {
+				t.Fatal("missing old release confirmation")
+			}
+			s.win = nil
+			s.finishConfirmationDialog(s.confirmationDialog, 0)
+			if call := productionTestCall(t, backend); call.Kind != "production.clear-old" || call.Payload["batchId"] != b.ID {
+				t.Fatalf("unexpected clear request: %+v", call)
+			}
 			if name == "switched" {
 				state.selected = "another-service"
 			}
-			b.Ended = true
-			backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{Batch: &b}}}
+			clearedID := b.ID
+			if name == "unconfirmed-result" {
+				clearedID = history.ID
+			}
+			if name == "newer-record" {
+				state.batches[0].Message = "newer record with same ID"
+			}
+			backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{ClearedBatchID: clearedID}}}
 			productionTestUpdate(t, window)
-			if !state.batches[0].Ended {
-				t.Fatal("the confirmed end was not retained in history")
+			if name == "unconfirmed-result" || name == "newer-record" {
+				if v.Busy || v.Error == "" || v.BatchID != b.ID || len(state.batches) != 2 || len(backend.calls) != 0 {
+					t.Fatal("an unconfirmed removal discarded history or started a new release")
+				}
+				return
+			}
+			if len(state.batches) != 1 || state.batches[0].ID != history.ID || v.BatchID != "" {
+				t.Fatal("clear did not remove exactly the confirmed local batch")
 			}
 			if name == "switched" {
 				if len(backend.calls) != 0 || v.Busy {
-					t.Fatal("a background end should update only the old batch")
+					t.Fatal("a background clear should update only the old batch")
 				}
 				return
 			}
 			if call := productionTestCall(t, backend); call.Kind != "production.list" {
 				t.Fatalf("expected a fresh read of local batches: %+v", call)
 			}
-			records := []production.Batch{b}
+			records := []production.Batch{history}
 			var expected any
 			kind := "production.inspect"
 			if name == "another-active" {
 				next := b
 				next.ID, next.Ended = strings.Repeat("e", 32), false
+				next.ReleaseCreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 				records, expected = append(records, next), next.ID
 				kind = "production.release-branches"
 			}
 			backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{Batches: records}}}
 			productionTestUpdate(t, window)
 			if call := productionTestCall(t, backend); call.Kind != kind || call.Payload["batchId"] != expected {
-				t.Fatalf("end did not route to the expected release read: %+v", call)
+				t.Fatalf("clear did not route to the expected release read: %+v", call)
 			}
 		})
 	}

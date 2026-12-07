@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,7 +17,7 @@ func TestTypingNewFindMatchKeepsInsertionInsteadOfReplacingTypedText(t *testing.
 			if err := state.SetMode(mode); err != nil {
 				t.Fatal(err)
 			}
-			view := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, state, EditorOptions{}).Fill() }, 700, 400)
+			view := ui.NewTester(func() { MarkdownEditor(state, EditorOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 700, 400)
 			view.Key(ui.Cmd, ui.KeyF)
 			if err := view.Click("查找正文"); err != nil {
 				t.Fatal(err)
@@ -48,7 +49,7 @@ func TestEditingBeforeSettledFindDoesNotReselectMatch(t *testing.T) {
 			if err := state.SetMode(mode); err != nil {
 				t.Fatal(err)
 			}
-			view := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, state, EditorOptions{}).Fill() }, 700, 400)
+			view := ui.NewTester(func() { MarkdownEditor(state, EditorOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 700, 400)
 			view.Key(ui.Cmd, ui.KeyF)
 			if err := view.Click("查找正文"); err != nil {
 				t.Fatal(err)

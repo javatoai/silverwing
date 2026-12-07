@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -115,96 +116,96 @@ func (s *app) applyServiceModuleCommandsDraft(module *serviceModuleDraft, draft 
 	return nil
 }
 
-func (s *app) renderServiceModuleCommandsPopup(c *ui.Context, p palette, popup *serviceModulePopup) {
+func (s *app) renderServiceModuleCommandsPopup(p palette, popup *serviceModulePopup) {
 	draft := &popup.commands
 	if draft.selected >= 0 && draft.selected < len(draft.commands) {
-		s.renderServiceModuleCommandForm(c, p, popup)
+		s.renderServiceModuleCommandForm(p, popup)
 		return
 	}
-	var add bool
-	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-		add = action(c, popup.key+"-add-command", "plus", "添加命令", p, false)
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+		action(popup.key+"-add-command", "plus", "添加命令", p, false).OnClick(s.serviceAction(func() {
+			draft.commands = append(draft.commands, serviceCommandValues{
+				ID: newDesktopEditorID("command"), Name: "Maven 命令", Program: "mvn", IconKey: "maven",
+				Directory: ".", TimeoutText: "1800", Enabled: true,
+			})
+			draft.selected, popup.err = len(draft.commands)-1, ""
+		}))
 	})
-	if add {
-		draft.commands = append(draft.commands, serviceCommandValues{
-			ID: newDesktopEditorID("command"), Name: "Maven 命令", Program: "mvn", IconKey: "maven",
-			Directory: ".", TimeoutText: "1800", Enabled: true,
-		})
-		draft.selected, popup.err = len(draft.commands)-1, ""
-		c.Invalidate()
-		return
-	}
 	if len(draft.commands) == 0 {
-		label(c, "暂无快捷命令", 12, p.muted)
+		label("暂无快捷命令", 12, p.muted)
 	}
 	for index, command := range draft.commands {
 		name := firstNonEmpty(command.Name, "未命名命令")
 		key := fmt.Sprintf("%s-command-row-%d-%s", popup.key, index, command.ID)
-		row := ui.ButtonBase(c.Key(key)).Row().FillWidth().MinWidth(0).Height(40).Padding(0, 10).
-			Gap(8).AlignItems(ui.Center).Radius(8).Border(1, p.line).Label(name).Tooltip(name)
-		if row.Hovered() {
-			row.Background(p.soft)
-		}
 		status, color := "已停用", p.muted
 		if command.Enabled {
 			status, color = "已启用", p.green
 		}
-		row.Children(func() {
-			label(c, name, 13, p.text).Grow(1).MinWidth(0).SingleLine()
-			label(c, status, 11, color).Shrink(0).NoWrap()
-			icon(c, "chevron-right", 15, p.muted)
-		})
-		if row.Clicked() {
+		ui.ButtonBase().Key(key).Style(
+			style.Direction(style.Horizontal), style.Width(style.Fill), style.MinWidth(0), style.Height(40),
+			style.Padding(0, 10), style.Gap(8), style.Align(style.Center), style.Radius(8),
+			style.BorderWidth(1), style.BorderColor(p.line), style.Hover(style.Background(p.soft)),
+		).Label(name).Tooltip(name).OnClick(s.serviceAction(func() {
 			draft.selected, popup.err = index, ""
-			c.Invalidate()
-		}
+		})).Children(func() {
+			label(name, 13, p.text).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+			label(status, 11, color).Style(style.NoShrink(true), style.NoWrap(true))
+			icon("chevron-right", 15, p.muted)
+		})
 	}
 }
 
-func (s *app) renderServiceModuleCommandForm(c *ui.Context, p palette, popup *serviceModulePopup) {
+func (s *app) renderServiceModuleCommandForm(p palette, popup *serviceModulePopup) {
 	draft := &popup.commands
 	index := draft.selected
 	command := &draft.commands[index]
 	key := fmt.Sprintf("%s-command-form-%d-%s", popup.key, index, command.ID)
-	var back, remove bool
-	ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
-		back = action(c, key+"-back", "chevron-left", "返回列表", p, false)
-		remove = action(c, key+"-remove", "delete", "删除快捷命令", p, false)
-	})
-	if back || remove {
-		if remove {
+	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8)).Children(func() {
+		action(key+"-back", "chevron-left", "返回列表", p, false).OnClick(s.serviceAction(func() {
+			draft.selected, popup.err = -1, ""
+		}))
+		action(key+"-remove", "delete", "删除快捷命令", p, false).OnClick(s.serviceAction(func() {
 			draft.commands = slices.Delete(draft.commands, index, index+1)
-		}
-		draft.selected, popup.err = -1, ""
-		c.Invalidate()
-		return
-	}
-	serviceModuleCommandField(c, p, key+"-name", "命令名称", &command.Name)
-	serviceModuleCommandField(c, p, key+"-executable", "可执行程序", &command.Program)
-	ui.Column(c).Gap(4).Children(func() {
-		label(c, "图标", 10, p.muted)
+			draft.selected, popup.err = -1, ""
+		}))
+	})
+	s.serviceModuleCommandField(p, key+"-name", "命令名称", &command.Name)
+	program := s.serviceModuleCommandField(p, key+"-executable", "可执行程序", &command.Program)
+	ui.Column().Style(style.Gap(4)).Children(func() {
+		label("图标", 10, p.muted)
 		icons := []string{"build", "maven", "maven-clean", "maven-install", "maven-deploy", "play", "terminal", "package", "upload", "refresh", "code", "database", "settings"}
-		selected := firstNonEmpty(command.IconKey, "build")
-		if ui.Select(c.Key(key+"-icon"), &selected, icons).FillWidth().MinWidth(0).Height(36).Label("图标").Changed() {
-			command.IconKey = selected
-		}
+		initial := firstNonEmpty(command.IconKey, "build")
+		selected := ui.NewSignal(initial)
+		ui.Watch(selected.Get, func(value, previous string) {
+			if value != initial || previous != "" {
+				command.IconKey = value
+			}
+		})
+		ui.Select(selected, icons).Key(key+"-icon").Style(style.Width(style.Fill), style.MinWidth(0), style.Height(36)).Label("图标")
 	})
 	const argsLabel = "参数（每行一个；不经过 Shell）"
-	label(c, argsLabel, 10, p.muted)
-	ui.TextArea(c.Key(key+"-arguments"), &command.ArgsText).Label(argsLabel).FillWidth().Height(76).Padding(9).Background(p.surface).Border(1, p.line).Radius(7)
-	serviceModuleCommandField(c, p, key+"-directory", "工作目录", &command.Directory)
-	serviceModuleCommandField(c, p, key+"-timeout", "超时（秒）", &command.TimeoutText)
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		label(c, "启用", 11, p.text).Grow(1)
-		ui.Switch(c.Key(key+"-enabled"), &command.Enabled).Label("启用")
+	label(argsLabel, 10, p.muted)
+	arguments := serviceDraftSignal(s, &command.ArgsText)
+	ui.TextArea(arguments).Key(key+"-arguments").Label(argsLabel).Style(style.Width(style.Fill), style.Height(76),
+		style.Padding(9), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(7))
+	s.serviceModuleCommandField(p, key+"-directory", "工作目录", &command.Directory)
+	s.serviceModuleCommandField(p, key+"-timeout", "超时（秒）", &command.TimeoutText)
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		label("启用", 11, p.text).Style(style.Grow(1))
+		ui.Switch(serviceDraftSignal(s, &command.Enabled), "").Key(key + "-enabled").Label("启用")
 	})
-	preview := strings.Join(append([]string{command.Program}, nonBlankLines(command.ArgsText)...), " ")
-	label(c, "预览："+preview, 10, p.muted).SingleLine().Tooltip(preview)
+	preview := func() string {
+		return strings.Join(append([]string{program.Get()}, nonBlankLines(arguments.Get())...), " ")
+	}
+	ui.Text(func() string { return "预览：" + preview() }).
+		Style(style.FontSize(10), style.TextColor(p.muted), style.SingleLine(true)).Tooltip(preview)
 }
 
-func serviceModuleCommandField(c *ui.Context, p palette, key, title string, value *string) {
-	ui.Column(c).Gap(4).Children(func() {
-		label(c, title, 10, p.muted)
-		ui.TextInput(c.Key(key), value).FillWidth().Height(36).Label(title).Placeholder(title)
+func (s *app) serviceModuleCommandField(p palette, key, title string, value *string) *ui.Signal[string] {
+	field := serviceDraftSignal(s, value)
+	ui.Column().Style(style.Gap(4)).Children(func() {
+		label(title, 10, p.muted)
+		ui.TextInput(field).Placeholder(title).Key(key).Style(style.Width(style.Fill), style.Height(36)).Label(title)
 	})
+	return field
 }

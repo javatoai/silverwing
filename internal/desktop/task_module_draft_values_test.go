@@ -14,6 +14,17 @@ func taskModuleStableValues() taskModuleDraftValues {
 	}
 }
 
+func TestTaskModuleDraftBaseSelectionUsesVerifiedSoleRemote(t *testing.T) {
+	draft := taskModuleStableValues()
+	draft.BaseRef = "origin/feature/team"
+	if ref, remote := draft.baseSelection("team"); ref != "team/feature/team" || remote != "team" {
+		t.Fatalf("base selection = %s (%s)", ref, remote)
+	}
+	if ref, remote := draft.baseSelection(""); ref != "origin/feature/team" || remote != "origin" {
+		t.Fatalf("unverified remote changed base selection = %s (%s)", ref, remote)
+	}
+}
+
 func TestTaskModuleDraftValuesRemoteAndRefChanges(t *testing.T) {
 	for _, test := range []struct {
 		name, remote, ref, wantRemote, wantRef string

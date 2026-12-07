@@ -58,6 +58,7 @@ func TestProductionHeaderHistoryCountMatchesDrawer(t *testing.T) {
 	for _, branch := range []string{"release/2.3.41", "release/2.3.42", "release/2.3.43"} {
 		state.batches = append(state.batches, productionHistoryRecord(b, branch, branch, now))
 	}
+	s.publishProductionPresentation()
 	tester.Frame()
 	if err := tester.Click("历史批次：3"); err != nil {
 		t.Fatal(err)
@@ -80,6 +81,7 @@ func TestProductionHeaderHistoryCountMatchesDrawer(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.settingsUnit.state.configJSON = string(data)
+	s.publishProductionPresentation()
 	tester.Frame()
 	if err := tester.Click("历史批次：4"); err != nil {
 		t.Fatal(err)
@@ -134,7 +136,6 @@ func TestProductionHistoryListLocalReadFailureRetryAndScope(t *testing.T) {
 func TestProductionHistoryClosingLoadingDrawerRetiresItsListResult(t *testing.T) {
 	s, v, b, backend, window := productionRequestFixture(t)
 	v.Message, v.BuildChecked = "kept result", true
-	before := *v
 	now := time.Now()
 	retired := productionHistoryRecord(b, "retired-read", "release/retired-read", now)
 	fresh := productionHistoryRecord(b, "current-read", "release/current-read", now)
@@ -142,6 +143,7 @@ func TestProductionHistoryClosingLoadingDrawerRetiresItsListResult(t *testing.T)
 	state := s.releaseUnit.state.production
 	state.batches = append(state.batches, cached)
 	tester := productionIterationTester(s, 960, false)
+	before := *v
 	open := func() *productionHistoryDialog {
 		t.Helper()
 		if err := tester.Click("历史批次：1"); err != nil {
@@ -181,8 +183,10 @@ func TestProductionHistoryClosingLoadingDrawerRetiresItsListResult(t *testing.T)
 	}
 	backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{Batches: []production.Batch{b, fresh}}}}
 	productionTestUpdate(t, window)
+	tester.Frame()
 	list = s.productionHistoryRecords(newDrawer)
-	if !newDrawer.Open || newDrawer.Loading || newDrawer.Error != "" || len(list) != 1 || list[0].ID != fresh.ID || !reflect.DeepEqual(*v, before) {
+	if !newDrawer.Open || newDrawer.Loading || newDrawer.Error != "" || len(list) != 1 || list[0].ID != fresh.ID ||
+		!tester.HasText(fresh.ReleaseBranch) || tester.HasText(retired.ReleaseBranch) || !reflect.DeepEqual(*v, before) {
 		t.Fatal("the reopened drawer did not show its own result and preserve the release view")
 	}
 }
@@ -204,6 +208,7 @@ func TestProductionHistoryDrawerNavigationPreservesCurrentView(t *testing.T) {
 			v.BuildChecked, v.Generation, v.ActiveStep = active, 12, 4
 			v.Error, v.Message = "kept error", "kept result"
 			v.Steps = map[int]productionStepView{4: {State: "complete", Message: "kept step"}}
+			tester := productionIterationTester(s, 960, false)
 			before := *v
 			before.Steps = maps.Clone(v.Steps)
 			assertPreserved := func() {
@@ -212,7 +217,6 @@ func TestProductionHistoryDrawerNavigationPreservesCurrentView(t *testing.T) {
 					t.Fatalf("drawer navigation changed the release view: got %+v, want %+v", *v, before)
 				}
 			}
-			tester := productionIterationTester(s, 960, false)
 			if err := tester.Click("历史批次：2"); err != nil {
 				t.Fatal(err)
 			}
@@ -280,6 +284,7 @@ func TestProductionHistoryRowDeletionKeepsDialogAndExactTarget(t *testing.T) {
 			confirm := func(action string) {
 				t.Helper()
 				s.win = &mygo.Window{}
+				s.publishProductionPresentation()
 				tester.Frame()
 				if err := tester.Click("更多批次操作 · " + old.ReleaseBranch); err != nil {
 					t.Fatal(err)
@@ -350,7 +355,7 @@ func TestProductionHistoryDeleteNestedEscapeAndNoClickThrough(t *testing.T) {
 	}
 	openDelete()
 	// The row must not navigate underneath confirmation.
-	tester.ClickAt(row.X+row.W-3, row.Y+row.H/2)
+	tester.ClickAt(ui.Point{X: row.X + row.W - 3, Y: row.Y + row.H/2})
 	if v.BatchID != b.ID || d.SelectedBatchID != "" || !d.Open {
 		t.Fatal("click passed through confirmation")
 	}
@@ -467,22 +472,29 @@ func TestProductionHistoryDrawerLayoutsAndMergedEmptyState(t *testing.T) {
 					s.releaseUnit.state.production.batches = append(s.releaseUnit.state.production.batches, old)
 				}
 				s.openProductionHistory(v)
+				s.publishProductionPresentation()
 				tester.Frame()
 				d := s.releaseUnit.state.production.historyDialog
 				panel, ok := tester.Find("历史批次抽屉")
-				close, closeOK := tester.Find("关闭")
+				closeButton, closeOK := tester.AccessByRole(ui.RoleButton, "关闭")
+				close := closeButton.Bounds
 				list, listOK := tester.Find("历史批次列表")
 				if !ok || !closeOK || !listOK || panel.X <= 0 || panel.X+panel.W != float32(width) || panel.Y != 0 || panel.H != 900 || close.Y+close.H > list.Y || list.Y+list.H > 900 {
 					t.Fatalf("drawer is not right-aligned and full-height with a fixed header: panel=%+v list=%+v close=%+v", panel, list, close)
 				}
 				captureProductionSummary(t, tester, fmt.Sprintf("history-list-%d-dark-%t", width, dark))
-				tester.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, 10000)
-				closeAfter, _ := tester.Find("关闭")
-				if closeAfter != close {
-					t.Fatal("list scroll moved the close button")
+				tester.Scroll(ui.Point{X: list.X + list.W/2, Y: list.Y + list.H/2}, 0, 10000)
+				closeAfter, found := tester.AccessByRole(ui.RoleButton, "关闭")
+				if !found || closeAfter.Bounds != close {
+					t.Fatalf("list scroll moved the close button: before=%+v after=%+v", close, closeAfter.Bounds)
+				}
+				scrolled := d.ListScroll.Y()
+				if scrolled <= 0 {
+					t.Fatal("history list did not scroll")
 				}
 				s.win = &mygo.Window{}
 				s.confirmProductionDeleteRecord(v, s.productionHistoryRecords(d)[0], d)
+				s.publishProductionPresentation()
 				tester.Frame()
 				if !tester.Focused("取消") {
 					t.Fatal("nested confirmation did not focus cancel")
@@ -493,11 +505,18 @@ func TestProductionHistoryDrawerLayoutsAndMergedEmptyState(t *testing.T) {
 					t.Fatal("nested Esc dismissed list")
 				}
 				s.viewProductionHistory(d, s.productionHistoryRecords(d)[0])
+				s.publishProductionPresentation()
 				tester.Frame()
 				if !tester.HasText("返回历史批次") || !tester.HasText("暂无已合并分支") {
 					t.Fatal("ended detail omitted merge empty state")
 				}
 				captureProductionSummary(t, tester, fmt.Sprintf("history-ended-%d-dark-%t", width, dark))
+				if err := tester.Click("返回历史批次"); err != nil {
+					t.Fatal(err)
+				}
+				if d.ListScroll.Y() != scrolled {
+					t.Fatalf("returning to the list changed the scroll position from %.1f to %.1f", scrolled, d.ListScroll.Y())
+				}
 			})
 		}
 	}
@@ -514,9 +533,9 @@ func TestProductionHistoryNarrowRowsShowBuildAndAcceptKeyboard(t *testing.T) {
 	s.openProductionHistory(v)
 	// Render just this overlay so duplicate branch/status text in the page
 	// header cannot be mistaken for the row under test.
-	tester := ui.NewTester(func(c *ui.Context) {
-		s.renderProductionHistoryDialog(c, setTheme(c, false))
-	}, 640, 900)
+	tester := ui.NewTesterWith(func() {
+		s.renderProductionHistoryDialog(setTheme(false))
+	}, float32(640), float32(900), ui.TesterOptions{Now: time.Now()})
 	row, found := tester.Find(old.ReleaseBranch)
 	more, menuFound := tester.Find("更多批次操作 · " + old.ReleaseBranch)
 	panel, panelFound := tester.Find("历史批次抽屉")

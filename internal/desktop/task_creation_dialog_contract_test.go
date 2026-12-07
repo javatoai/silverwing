@@ -24,7 +24,8 @@ func TestTaskCreationDialogFixedGeometry(t *testing.T) {
 					form.config.Services = append(form.config.Services, service)
 				}
 
-				tester.SetSize(size[0], size[1])
+				tester.Resize(float32(size[0]), float32(size[1]))
+				tester.Publish()
 				tester.Frame()
 				panel, panelFound := tester.Find("创建任务表单")
 				footer, _ := tester.Find("检查并创建任务")
@@ -37,6 +38,7 @@ func TestTaskCreationDialogFixedGeometry(t *testing.T) {
 				}
 				assertStable := func() {
 					t.Helper()
+					tester.Publish()
 					tester.Frame()
 					actual, _ := tester.Find("创建任务表单")
 					actualFooter, foundFooter := tester.Find("检查并创建任务")
@@ -61,22 +63,23 @@ func TestTaskCreationDialogFixedGeometry(t *testing.T) {
 				form.aiError = strings.Repeat("合成长提示自然滚动。", 80)
 				assertStable()
 				beforeRight, _ := tester.Find("任务服务与模块")
-				tester.Scroll(left.X+left.W/2, left.Y+left.H/2, 0, 10000)
+				tester.Scroll(ui.Point{X: left.X + left.W/2, Y: left.Y + left.H/2}, 0, 10000)
 				assertStable()
 				afterRight, _ := tester.Find("任务服务与模块")
 				if beforeRight != afterRight {
 					t.Fatal("left scrolling moved the independent right pane")
 				}
 				beforeLeft, _ := tester.Find("任务基本信息")
-				beforeListScroll := form.serviceListScroll.Y
-				tester.Scroll(serviceViewport.X+serviceViewport.W*.75, serviceViewport.Y+serviceViewport.H*.65, 0, 10000)
+				beforeListScroll := form.serviceListScroll.Y()
+				tester.Scroll(ui.Point{X: serviceViewport.X + serviceViewport.W*.75, Y: serviceViewport.Y + serviceViewport.H*.65}, 0, 10000)
 				assertStable()
 				afterLeft, _ := tester.Find("任务基本信息")
-				if beforeLeft != afterLeft || form.serviceListScroll.Y <= beforeListScroll {
-					t.Fatalf("right service scrolling should move only its list: leftBefore=%+v leftAfter=%+v scrollBefore=%v scrollAfter=%+v", beforeLeft, afterLeft, beforeListScroll, form.serviceListScroll.Y)
+				if beforeLeft != afterLeft || form.serviceListScroll.Y() <= beforeListScroll {
+					t.Fatalf("right service scrolling should move only its list: leftBefore=%+v leftAfter=%+v scrollBefore=%v scrollAfter=%+v", beforeLeft, afterLeft, beforeListScroll, form.serviceListScroll.Y())
 				}
 				form.aiError = ""
-				tester.Scroll(left.X+left.W/2, left.Y+left.H/2, 0, -10000)
+				tester.Scroll(ui.Point{X: left.X + left.W/2, Y: left.Y + left.H/2}, 0, -10000)
+				tester.Publish()
 				tester.Frame()
 				captureTaskCreationLeft(t, tester, fmt.Sprintf("fixed-dialog-%dx%d-dark-%t", size[0], size[1], dark))
 			})
@@ -94,7 +97,8 @@ func TestTaskCreationProgressFollowsTaskFields(t *testing.T) {
 			form.creationProgress.mode = "preflight"
 			form.creationProgress.finished = true
 			form.inlineError, form.creationProgress.failure = preflightError, preflightError
-			tester.SetSize(size[0], size[1])
+			tester.Resize(float32(size[0]), float32(size[1]))
+			tester.Publish()
 			tester.Frame()
 			fields, fieldsFound := tester.Find("任务基本信息")
 			branch, branchFound := tester.Find("任务分支输入")
@@ -133,9 +137,10 @@ func TestTaskCreationDialogDismissesDirectly(t *testing.T) {
 				}
 			case "close":
 				s.requestTaskCreationDismiss()
+				tester.Publish()
 				tester.Frame()
 			case "backdrop":
-				tester.ClickAt(2, 2)
+				tester.ClickAt(ui.Point{X: 2, Y: 2})
 			case "escape":
 				tester.Key(0, ui.KeyEscape)
 			}
@@ -152,6 +157,7 @@ func TestTaskCreationDialogDismissesDirectly(t *testing.T) {
 				s.taskCreationActionError(action, errors.New("late-error"))
 			}
 			s.finishTaskCreationPreflight(request, application.ActionResult{}, nil)
+			tester.Publish()
 			tester.Frame()
 			if s.taskUnit.state.taskCreation != fresh || fresh.token == old.token || fresh.draft.TaskName != "全新需求标题" || s.lastMessage != "new-form-feedback" || !s.dialogOpen || tester.HasText("放弃创建任务") {
 				t.Fatal("retired callbacks reopened or polluted the new form")
@@ -171,8 +177,10 @@ func TestTaskCreationDialogClosePreservesOtherLifecycles(t *testing.T) {
 	operationCtx, operationCancel := context.WithCancel(context.Background())
 	defer operationCancel()
 	s.cancelOperation = operationCancel
+	tester.Publish()
 	tester.Frame()
 	tester.Key(0, ui.KeyEscape)
+	tester.Publish()
 	tester.Frame()
 	if s.taskUnit.state.taskCreation != form || !s.dialogOpen || !s.busy || s.operationKind != "task.create" || operationCtx.Err() != nil || !tester.HasText("中断创建") {
 		t.Fatal("Escape must keep the busy creation form open and expose its explicit interrupt action")
@@ -180,6 +188,7 @@ func TestTaskCreationDialogClosePreservesOtherLifecycles(t *testing.T) {
 	if err := tester.Click("中断创建"); err != nil {
 		t.Fatal(err)
 	}
+	tester.Publish()
 	tester.Frame()
 	if s.taskUnit.state.taskCreation != form || !s.dialogOpen || !s.busy || !s.operationCancelling || operationCtx.Err() == nil {
 		t.Fatal("interrupt must cancel the operation while keeping the form open until its result arrives")

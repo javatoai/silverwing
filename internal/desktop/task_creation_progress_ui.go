@@ -10,6 +10,7 @@ import (
 	"silverwing-go/internal/workspace"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -28,7 +29,8 @@ type taskCreationProgressState struct {
 	cleanupFailure bool
 
 	services []*taskCreationProgressService
-	scroll   ui.ScrollState
+	scroll   *ui.ScrollState
+	revision *ui.Signal[uint64]
 	lastSeq  uint64
 }
 
@@ -58,6 +60,12 @@ type taskCreationProgressModule struct {
 type taskCreationModulePhase struct {
 	phase   workspace.TaskCreationProgressPhase
 	message string
+}
+
+func (progress *taskCreationProgressState) publish() {
+	if progress.revision != nil {
+		progress.revision.Update(func(value uint64) uint64 { return value + 1 })
+	}
 }
 
 type taskCreationProgressRequest struct {
@@ -158,7 +166,7 @@ func (s *app) taskCreationProgressCallback(request *taskCreationProgressRequest)
 		if request.window == nil || request.window.IsDestroyed() || request.ctx.Err() != nil && !taskCreationProgressAfterCancellation(event) {
 			return
 		}
-		request.window.Update(func() { s.applyTaskCreationProgress(request, event) })
+		s.postDesktop(request.window, func() { s.applyTaskCreationProgress(request, event) })
 	}
 }
 
@@ -199,6 +207,7 @@ func (s *app) applyTaskCreationProgressEvent(request *taskCreationProgressReques
 		return
 	}
 	progress := request.progress
+	defer progress.publish()
 	progress.lastSeq = event.Sequence
 	if event.ServiceID == "" && event.ModuleID == "" {
 		progress.applyTaskPhase(event)
@@ -298,6 +307,7 @@ func (s *app) failTaskCreationProgress(state *taskCreationState, cause error) {
 		return
 	}
 	progress := state.creationProgress
+	defer progress.publish()
 	progress.finished = true
 	progress.cancelling = false
 	if cause == context.Canceled && !taskCreationProgressHasCleanupFailure(progress) {
@@ -311,114 +321,176 @@ func (s *app) failTaskCreationProgress(state *taskCreationState, cause error) {
 	progress.failure = strings.TrimSpace(cause.Error())
 }
 
-func (s *app) renderTaskCreationProgress(c *ui.Context, p palette, progress *taskCreationProgressState) {
+func (s *app) renderTaskCreationProgress(p palette, progress *taskCreationProgressState) {
+	size := ui.Current().Size()
 	if progress == nil {
 		return
 	}
 	preflight := progress.mode == "preflight"
-	cancelling := progress.cancelling || !preflight && s.operationCancelling
 	state := s.taskUnit.state.taskCreation
-	canLocate := state != nil && state.creationProgress == progress && state.phase == "editing" && !state.pendingPreflight && !s.busy
-	total, done := 0, 0
-	for _, service := range progress.services {
-		total += len(service.modules)
-		done += completedTaskCreationModules(service.modules, preflight)
+	if progress.scroll == nil {
+		progress.scroll = ui.NewScrollState()
 	}
-	_, windowHeight := c.Size()
-	progressHeight := min(float32(280), max(float32(210), windowHeight*0.32))
-	ui.Column(c.Key("task-create-progress")).FillWidth().Height(progressHeight).Shrink(0).MinWidth(0).
-		Padding(8, 10).Gap(5).Background(p.soft).Border(1, p.line).Radius(9).Label("任务创建进度").Children(func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+	if progress.revision == nil {
+		progress.revision = ui.NewSignal(uint64(0))
+	}
+	observe := func() {
+		_ = progress.revision.Get()
+		if state != nil && state.view != nil {
+			_ = state.view.revision.Get()
+		}
+	}
+	counts := func() (int, int) {
+		observe()
+		total, done := 0, 0
+		for _, service := range progress.services {
+			total += len(service.modules)
+			done += completedTaskCreationModules(service.modules, preflight)
+		}
+		return total, done
+	}
+	cancelling := func() bool {
+		observe()
+		return progress.cancelling || !preflight && s.operationCancelling
+	}
+	message := func() string {
+		observe()
+		if progress.failure != "" {
+			return taskCreationProgressFailureSummary(progress)
+		}
+		return strings.TrimSpace(progress.message)
+	}
+	progressMaxHeight := func() style.Length { return style.Px(min(280, max(210, size.Get().Height*0.32))) }
+	ui.Column().Key("task-create-progress").Style(style.Width(style.Fill), style.MaxHeight(progressMaxHeight), style.NoShrink(true), style.MinWidth(0), style.Padding(8, 10), style.Gap(5), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(9)).Label("任务创建进度").Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 			title := "创建进度"
 			if preflight {
 				title = "预检进度"
 			}
-			label(c, title, 12, p.text).FontWeight(600).Grow(1).MinWidth(0).SingleLine()
-			if total > 0 {
-				label(c, fmt.Sprintf("已完成 %d/%d 个模块", done, total), 10, p.muted).Shrink(0).SingleLine()
-			}
+			label(title, 12, p.text).Style(style.FontWeight(600), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+			taskCreationText(func() string {
+				total, done := counts()
+				if total > 0 {
+					return fmt.Sprintf("已完成 %d/%d 个模块", done, total)
+				}
+				return ""
+			}, 10, p.muted).Style(style.NoShrink(true), style.SingleLine(true))
 		})
-		phaseText := taskCreationProgressPhaseText(progress.phase)
-		phaseColor := p.blue
-		if progress.failure != "" {
-			phaseText = "创建未完成"
-			if preflight {
-				phaseText = "预检未完成"
+		phase := func() (string, style.Color) {
+			observe()
+			switch {
+			case taskCreationProgressHasCleanupFailure(progress):
+				return "创建未完成，清理结果需检查", p.amber
+			case progress.failure != "":
+				if preflight {
+					return "预检未完成", p.amber
+				}
+				return "创建未完成", p.amber
+			case progress.interrupted:
+				return "已中断", p.muted
+			case progress.finished:
+				if preflight {
+					return "预检已完成", p.green
+				}
+				return "创建流程已完成", p.green
+			case cancelling() && progress.phase != workspace.TaskCreationPhaseRollback:
+				return "正在中断", p.blue
+			default:
+				return taskCreationProgressPhaseText(progress.phase), p.blue
 			}
-			phaseColor = p.amber
-			if taskCreationProgressHasCleanupFailure(progress) {
-				phaseText = "创建未完成，清理结果需检查"
-			}
-		} else if progress.interrupted {
-			phaseText = "已中断"
-			phaseColor = p.muted
-		} else if progress.finished {
-			phaseText = "创建流程已完成"
-			if preflight {
-				phaseText = "预检已完成"
-			}
-			phaseColor = p.green
-		} else if cancelling && progress.phase != workspace.TaskCreationPhaseRollback {
-			phaseText = "正在中断"
 		}
-		message := strings.TrimSpace(progress.message)
-		if progress.failure != "" {
-			message = taskCreationProgressFailureSummary(progress)
-		}
-		label(c, phaseText, 10, phaseColor).FillWidth().SingleLine()
-		if progress.failure == "" && message != "" {
-			label(c, message, 9, p.muted).FillWidth().SingleLine().Tooltip(message)
-		}
-		ui.Scroll(c.Key("task-create-progress-list")).TrackScroll(&progress.scroll).FillWidth().Grow(1).MinHeight(0).Gap(3).Label("创建服务工作区进度").Children(func() {
-			if progress.failure != "" && message != "" {
-				label(c, message, 11, p.amber).FillWidth().MinWidth(0).Wrap().Selectable()
-			}
-			for _, service := range progress.services {
-				ui.Column(c.Key("task-create-progress-service-"+service.id)).FillWidth().Padding(6, 7).Gap(2).Background(p.surface).Border(1, p.line).Radius(7).Label("服务进度：" + service.name).Children(func() {
-					ui.Row(c.Key("task-create-progress-service-header-" + service.id)).FillWidth().MinWidth(0).Height(20).Gap(6).AlignItems(ui.Center).Children(func() {
-						label(c, service.name, 10, p.text).Grow(1).MinWidth(0).SingleLine().Tooltip(service.name)
-						switch service.status {
-						case workspace.TaskCreationProgressFailed:
-							label(c, "失败", 9, p.amber).Shrink(0).SingleLine().Tooltip(service.message)
-						case workspace.TaskCreationProgressCancelled:
-							label(c, "已中断", 9, p.muted).Shrink(0).SingleLine().Tooltip(service.message)
+		ui.Text(func() string { text, _ := phase(); return text }).Style(style.FontSize(10),
+			style.TextColor(func() style.Color { _, color := phase(); return color }), style.Width(style.Fill), style.SingleLine(true))
+		ui.Show(func() bool { return message() != "" && progress.failure == "" }, func() {
+			taskCreationText(message, 9, p.muted).Style(style.Width(style.Fill), style.SingleLine(true)).Tooltip(message)
+		})
+		ui.ScrollView().Key("task-create-progress-list").TrackScroll(progress.scroll).Style(style.Width(style.Fill), style.Shrink(1), style.MinHeight(0), style.Gap(3)).Label("创建服务工作区进度").Children(func() {
+			ui.Show(func() bool { return message() != "" && progress.failure != "" }, func() {
+				taskCreationText(message, 11, p.amber).Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true)).Selectable()
+			})
+			ui.For(func() []*taskCreationProgressService {
+				observe()
+				return progress.services
+			}, func(service *taskCreationProgressService) string { return service.id }, func(service *taskCreationProgressService) {
+				ui.Column().Key("task-create-progress-service-"+service.id).Style(style.Width(style.Fill), style.Padding(6, 7), style.Gap(2), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(7)).Label("服务进度：" + service.name).Children(func() {
+					ui.Row().Key("task-create-progress-service-header-"+service.id).Style(style.Width(style.Fill), style.MinWidth(0), style.Height(20), style.Gap(6), style.Align(style.Center)).Children(func() {
+						label(service.name, 10, p.text).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true)).Tooltip(service.name)
+						serviceStatus := func() string {
+							observe()
+							switch service.status {
+							case workspace.TaskCreationProgressFailed:
+								return "失败"
+							case workspace.TaskCreationProgressCancelled:
+								return "已中断"
+							default:
+								return ""
+							}
 						}
-						label(c, fmt.Sprintf("%d/%d", completedTaskCreationModules(service.modules, preflight), len(service.modules)), 9, p.muted).Shrink(0).SingleLine()
+						ui.Show(func() bool { return serviceStatus() != "" }, func() {
+							ui.Text(serviceStatus).Style(style.FontSize(9), style.NoShrink(true), style.SingleLine(true),
+								style.TextColor(func() style.Color {
+									observe()
+									if service.status == workspace.TaskCreationProgressFailed {
+										return p.amber
+									}
+									return p.muted
+								})).Tooltip(func() string { observe(); return service.message })
+						})
+						taskCreationText(func() string {
+							observe()
+							return fmt.Sprintf("%d/%d", completedTaskCreationModules(service.modules, preflight), len(service.modules))
+						}, 9, p.muted).Style(style.NoShrink(true), style.SingleLine(true))
 					})
-					for _, module := range service.modules {
+					ui.For(func() []*taskCreationProgressModule {
+						observe()
+						return service.modules
+					}, func(module *taskCreationProgressModule) string { return module.id }, func(module *taskCreationProgressModule) {
 						name := module.name
 						if name == "" {
 							name = module.id
 						}
-						status, color := taskCreationProgressModuleStatus(module, progress, cancelling, p)
-						locate := module.failure != "" && canLocate && state.services[service.id] && state.moduleData[service.id][module.id] != nil
-						row := ui.Row(c.Key("task-create-progress-module-"+service.id+"-"+module.id)).FillWidth().MinWidth(0).MinHeight(19).
-							Gap(6).Padding(0, 8).AlignItems(ui.Center).Label("模块进度：" + service.id + "/" + module.id)
+						row := ui.Row().Key("task-create-progress-module-"+service.id+"-"+module.id).Style(style.Width(style.Fill), style.MinWidth(0), style.MinHeight(19), style.Gap(6), style.Padding(0, 8), style.Align(style.Center)).Label("模块进度：" + service.id + "/" + module.id)
 						row.Children(func() {
-							label(c, name, 9, p.muted).Grow(1).MinWidth(0).SingleLine().Tooltip(name)
-							tooltip := module.message
-							if len(module.active) > 0 && module.failure == "" {
-								tooltip = module.active[len(module.active)-1].message
+							label(name, 9, p.muted).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true)).Tooltip(name)
+							status := func() (string, style.Color) {
+								return taskCreationProgressModuleStatus(module, progress, cancelling(), p)
 							}
-							if module.failure != "" || module.cleanupFail {
-								tooltip = ""
-							}
-							label(c, status, 9, color).Shrink(0).SingleLine().Tooltip(tooltip)
-							if locate && ui.Button(c.Key("task-create-progress-locate-"+service.id+"-"+module.id), "定位到模块").
-								Label("定位到模块："+service.name+" · "+name).Height(24).Padding(0, 8).Clicked() {
-								s.focusTaskCreationWorkspaceModule(state, service.id, module.id)
-								c.Invalidate()
-							}
+							ui.Text(func() string { text, _ := status(); return text }).Style(style.FontSize(9),
+								style.TextColor(func() style.Color { _, color := status(); return color }), style.NoShrink(true), style.SingleLine(true),
+							).Tooltip(func() string {
+								observe()
+								if module.failure != "" || module.cleanupFail {
+									return ""
+								}
+								if len(module.active) > 0 {
+									return module.active[len(module.active)-1].message
+								}
+								return module.message
+							})
+							ui.Show(func() bool {
+								observe()
+								return module.failure != "" && state != nil && state.creationProgress == progress &&
+									state.phase == "editing" && !state.pendingPreflight && !s.busy &&
+									state.services[service.id] && state.moduleData[service.id][module.id] != nil
+							}, func() {
+								ui.Button("定位到模块").Key("task-create-progress-locate-"+service.id+"-"+module.id).
+									Label("定位到模块："+service.name+" · "+name).Style(style.Height(24), style.Padding(0, 8)).OnClick(func() {
+									s.focusTaskCreationWorkspaceModule(state, service.id, module.id)
+									s.taskCreationViewChanged()
+								})
+							})
 						})
-						if module.failure != "" {
-							label(c, module.failure, 11, p.amber).FillWidth().MinWidth(0).Wrap().Selectable()
-						}
-						if module.cleanupFail && module.cleanup != "" {
-							label(c, module.cleanup, 11, p.amber).FillWidth().MinWidth(0).Wrap().Selectable()
-						}
-					}
+						taskCreationDescription(func() string { observe(); return module.failure }, 11, p.amber)
+						taskCreationDescription(func() string {
+							observe()
+							if module.cleanupFail {
+								return module.cleanup
+							}
+							return ""
+						}, 11, p.amber)
+					})
 				})
-			}
+			})
 		})
 	})
 }
@@ -465,7 +537,7 @@ func taskCreationProgressHasCleanupFailure(progress *taskCreationProgressState) 
 	return false
 }
 
-func taskCreationProgressModuleStatus(module *taskCreationProgressModule, progress *taskCreationProgressState, cancelling bool, p palette) (string, ui.Color) {
+func taskCreationProgressModuleStatus(module *taskCreationProgressModule, progress *taskCreationProgressState, cancelling bool, p palette) (string, style.Color) {
 	switch {
 	case module.cleanupFail:
 		return "清理需检查", p.amber

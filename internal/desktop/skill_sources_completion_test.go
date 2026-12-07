@@ -183,7 +183,7 @@ func TestSkillSourceBranchesLateReplyKeepsNewChoicesAndDraft(t *testing.T) {
 func TestSkillSourceBranchComboKeepsTypedRefAndCanChooseDefault(t *testing.T) {
 	s := skillSourceCompletionForm(t, "v1.2.3")
 	s.settingsUnit.state.settingsBranchChoices = []string{"main", "release/team"}
-	v := ui.NewTester(func(c *ui.Context) { s.renderSourceBranchRef(c, setTheme(c, false), &s.form.fields[2]) }, 650, 360)
+	v := ui.NewTester(func() { s.renderSourceBranchRef(setTheme(false), &s.form.fields[2]) }, 650, 360)
 	if err := v.Click("来源分支、标签或提交"); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestSkillSourceStalePreviewButtonCannotStartRead(t *testing.T) {
 		"source": map[string]any{"id": "fixture", "name": "fixture source", "repositoryUrl": "https://example.invalid/skills", "ref": "new-main"},
 		"status": map[string]any{"sourceFingerprint": "old", "error": "fixture refresh failed", "skills": []map[string]any{{"name": "fixture skill", "ownership": "MANAGED"}}},
 	}}
-	v := ui.NewTester(func(c *ui.Context) { s.settingsSkills(c, setTheme(c, false)) }, 1000, 700)
+	v := ui.NewTester(func() { s.settingsSkills(setTheme(false)) }, 1000, 700)
 	if !v.HasText("fixture refresh failed") || !v.HasText("来源未知") {
 		t.Fatal("stale source and unknown historical origin were not explained")
 	}
@@ -278,7 +278,7 @@ func TestLocalSkillListShowsRecordedOriginAndUnknownHistory(t *testing.T) {
 		{"name": "recorded", "directoryName": "recorded", "ownership": "MANAGED", "installedOrigin": map[string]any{"repositoryUrl": "https://original.invalid/skills", "ref": "release/installed"}},
 		{"name": "legacy", "directoryName": "legacy", "ownership": "EXTERNAL"},
 	}}
-	v := ui.NewTester(func(c *ui.Context) { s.renderSkillsBrowserList(c, setTheme(c, false), state) }, 650, 400)
+	v := ui.NewTester(func() { s.renderSkillsBrowserList(setTheme(false), state) }, 650, 400)
 	if !v.HasText("https://original.invalid/skills") || !v.HasText("release/installed") || !v.HasText("来源未知") {
 		t.Fatal("local skill provenance was hidden or guessed")
 	}

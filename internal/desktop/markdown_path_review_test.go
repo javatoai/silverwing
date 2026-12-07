@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"errors"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"path/filepath"
 	"silverwing-go/internal/application"
@@ -160,11 +161,9 @@ func reviewMarkdownPathFixture(t *testing.T, source string, nested bool) (*app, 
 	s.materialsUnit.state.documentPath, s.materialsUnit.state.documentReadPending = content.Path, true
 	action := application.Action{Kind: "document.read", TaskID: "task", Path: content.Path, Payload: map[string]any{"markdownEditContext": taskMaterialsMarkdownEditContext, "draftTaskPath": backend.taskPath, "draftMaterialsRoot": backend.root, "desktopRenameTaskCreatedAt": ""}}
 	s.applyMaterialsActionResult(action, application.ActionResult{Path: content.Path, Text: content.Text, Data: content})
-	v := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.beginOverflowMenuFrame()
-		ui.Column(c).Fill().Children(func() { s.materials(c, p) })
-		s.endOverflowMenuFrame()
+	v := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.materials(p) })
 	}, 1000, 850)
 	v.SetLocale("zh-Hans")
 	t.Cleanup(s.closeMarkdownEditor)

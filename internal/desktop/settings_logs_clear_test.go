@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/platform"
@@ -125,10 +126,11 @@ func TestSettingsLogsClearToolbarLayout(t *testing.T) {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d-dark-%t", width, dark), func(t *testing.T) {
 				s, backend, action := settingsLogsClearFixture(t)
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Column(c).Fill().Padding(12).Children(func() { s.settingsLogs(c, p) })
-				}, width, 480)
+				tester := ui.NewTester(func() {
+					p := setTheme(dark)
+					s.mountSettingsView()
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() { s.settingsLogs(p) })
+				}, float32(width), 480)
 				clear, ok := tester.Find("清空全部日志")
 				if !ok || clear.X < 0 || clear.X+clear.W > float32(width) || clear.H < 30 {
 					t.Fatalf("clear button clipped: %+v", clear)
@@ -148,6 +150,7 @@ func TestSettingsLogsClearToolbarLayout(t *testing.T) {
 					}
 				}
 				s.busy, s.operationKind = true, "logs.clear"
+				s.publishSettingsView()
 				tester.Frame()
 				if err := tester.Click("正在清空…"); err != nil {
 					t.Fatal(err)
@@ -159,7 +162,16 @@ func TestSettingsLogsClearToolbarLayout(t *testing.T) {
 				default:
 				}
 				s.busy = false
+				s.settingsUnit.state.settingsLogEntries = []map[string]any{{
+					"timestamp": "2026-10-15 19:01:00", "event": "fixture.refreshed", "message": "Updated fixture error",
+				}}
+				s.publishSettingsView()
+				tester.Frame()
+				if !tester.HasText("Updated fixture error") || tester.HasText("Original fixture error") {
+					t.Fatal("refresh with the same row count retained the old log")
+				}
 				s.settingsUnit.state.settingsLogEntries = nil
+				s.publishSettingsView()
 				tester.Frame()
 				if !tester.HasText("暂无错误记录。") {
 					t.Fatal("empty logs did not render")

@@ -27,6 +27,7 @@ func (s *app) openMarkdownLocalImageViewer(owner *markdownEditorState, sourcePat
 	s.materialsUnit.state.markdownBitmapViewer = viewer
 	owner.closeBitmapViewer = func() { s.closeMarkdownBitmapViewerForOwner(owner) }
 	s.requestMarkdownLocalImageViewer(viewer)
+	s.refreshDesktop()
 }
 
 func (s *app) requestMarkdownLocalImageViewer(viewer *markdownBitmapViewerState) {
@@ -35,6 +36,7 @@ func (s *app) requestMarkdownLocalImageViewer(viewer *markdownBitmapViewerState)
 	}
 	ctx, generation := beginMarkdownLocalImageViewerRequest(viewer)
 	mediaState := viewer.media
+	defer mediaState.publish()
 	win := s.win
 	if win == nil || win.IsDestroyed() {
 		viewer.cancel()
@@ -50,10 +52,11 @@ func (s *app) requestMarkdownLocalImageViewer(viewer *markdownBitmapViewerState)
 		if ctx.Err() != nil {
 			return
 		}
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			if !markdownLocalImageViewerResultCurrent(s, viewer, generation) {
 				return
 			}
+			defer mediaState.publish()
 			if viewer.cancel != nil {
 				viewer.cancel()
 			}

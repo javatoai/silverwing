@@ -3,89 +3,111 @@ package desktop
 import (
 	"fmt"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/workspace"
 )
 
-func (s *app) renderTaskCreationBranchReuseDialog(c *ui.Context, p palette, state *taskCreationState) {
-	if state == nil || state.phase != "confirm" || state.preview == nil || len(state.preview.conflicts) == 0 {
+func (s *app) renderTaskCreationBranchReuseDialog(p palette, state *taskCreationState) {
+	if state == nil {
 		return
 	}
-	preview := state.preview
-	conflicts := preview.conflicts
-	token := state.token
-	open := true
-	dialog := ui.DialogBase(c.Key("task-create-branch-reuse-confirmation-"+token), &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .4))
-		width, height := c.Size()
-		dialogWidth := min(float32(760), max(float32(320), width-32))
-		dialogHeight := min(float32(720), max(float32(300), height-32))
-		panel.Width(dialogWidth).Height(dialogHeight).MaxHeight(dialogHeight).Padding(18).Gap(12).Background(p.surface).Border(1, p.line).Radius(16).Label("确认复用已有分支")
-		panel.Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					label(c, "确认复用已有分支", 17, p.text).FontWeight(600)
-					label(c, fmtTaskCreationReuseCount(len(conflicts)), 11, p.muted)
+	size := ui.Current().Size()
+	previewFor := func() *taskCreationPreview {
+		if state.view != nil {
+			_ = state.view.revision.Get()
+		}
+		if state.phase == "confirm" && state.preview != nil && len(state.preview.conflicts) > 0 {
+			return state.preview
+		}
+		return nil
+	}
+	ui.DynamicOn(previewFor, func(preview *taskCreationPreview) {
+		if preview == nil {
+			return
+		}
+		conflicts, token := preview.conflicts, state.token
+		current := func() bool {
+			return s.taskUnit.state.taskCreation == state && state.phase == "confirm" && state.preview == preview
+		}
+		open := ui.NewSignal(true)
+		ack := ui.NewSignal(preview.sharedAck)
+		locked, occupied := taskCreationBranchReuseGates(conflicts)
+		height := func() style.Length { return style.Px(min(720, max(300, size.Get().Height-32))) }
+		ui.DialogBase(open, func(backdrop, panel ui.Element) {
+			backdrop.Style(style.Background(style.RGBA(0, 0, 0, .4)))
+			panel.Key("task-create-branch-reuse-confirmation-"+token).Label("确认复用已有分支").Style(
+				style.Width(func() style.Length { return style.Px(min(760, max(320, size.Get().Width-32))) }),
+				style.Height(height), style.MaxHeight(height), style.Padding(18), style.Gap(12), style.Background(p.surface),
+				style.BorderWidth(1), style.BorderColor(p.line), style.Radius(16),
+			)
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+					label("确认复用已有分支", 17, p.text).Style(style.FontWeight(600))
+					label(fmtTaskCreationReuseCount(len(conflicts)), 11, p.muted)
 				})
-				pill(c, fmt.Sprintf("%d 项", len(conflicts)), p)
+				pill(fmt.Sprintf("%d 项", len(conflicts)), p)
 			})
-			label(c, "创建后会在新任务工作区中复用这些本地或远程分支；提交时仍会再次校验分支状态。", 11, p.muted).FillWidth().Wrap().Shrink(0)
-			ui.Scroll(c.Key("task-create-branch-reuse-conflicts-" + token)).FillWidth().Grow(1).MinHeight(0).Gap(7).Label("分支复用冲突列表").Children(func() {
+			label("创建后会在新任务工作区中复用这些本地或远程分支；提交时仍会再次校验分支状态。", 11, p.muted).
+				Style(style.Width(style.Fill), style.Wrap(true), style.NoShrink(true))
+			ui.ScrollView().Key("task-create-branch-reuse-conflicts-"+token).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
+				style.Gap(7),
+			).Label("分支复用冲突列表").Children(func() {
 				for index, conflict := range conflicts {
-					conflict := conflict
-					ui.Row(c.Key(fmt.Sprintf("task-create-branch-reuse-conflict-%s-%d", token, index))).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Column(c).Grow(1).MinWidth(0).Children(func() { renderBranchReuseConflictSummary(c, p, conflict) })
-						if action(c, fmt.Sprintf("task-create-conflict-locate-%s-%d", token, index), "search", "定位配置", p, false) {
-							if s.taskUnit.state.taskCreation == state && state.phase == "confirm" && state.preview == preview {
-								open = false
+					ui.Row().Key(fmt.Sprintf("task-create-branch-reuse-conflict-%s-%d", token, index)).
+						Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() { renderBranchReuseConflictSummary(p, conflict) })
+						action(fmt.Sprintf("task-create-conflict-locate-%s-%d", token, index), "search", "定位配置", p, false).OnClick(func() {
+							if current() {
 								s.returnTaskCreationToEditing(state)
 								s.focusTaskCreationConflict(conflict)
+								open.Set(false)
+								s.taskCreationViewChanged()
 							}
-						}
+						})
 					})
 				}
 			})
-			locked, occupied := taskCreationBranchReuseGates(conflicts)
 			if occupied {
-				s.settingsChoice(c, p, "task-create-shared-ack", "我了解已检出的分支会在多个 Worktree 间共享", preview.sharedAck, func() {
-					if s.taskUnit.state.taskCreation == state && state.phase == "confirm" && state.preview == preview {
-						preview.sharedAck = !preview.sharedAck
+				s.settingsBoundChoice(p, "task-create-shared-ack", "我了解已检出的分支会在多个 Worktree 间共享", ack.Get, func() {
+					if current() {
+						preview.sharedAck = true
+						ack.Set(true)
 					}
 				})
 			}
 			if locked {
-				label(c, "锁定的 Worktree 不能自动清理或强制复用；请先解锁并重新预检。", 11, p.amber).FillWidth().Wrap().Shrink(0)
+				label("锁定的 Worktree 不能自动清理或强制复用；请先解锁并重新预检。", 11, p.amber).Style(style.Width(style.Fill), style.Wrap(true), style.NoShrink(true))
 			}
-			ui.Divider(c).Shrink(0)
-			ui.Row(c).FillWidth().Gap(8).Shrink(0).Wrap().Justify(ui.End).Children(func() {
-				back := ui.ButtonBase(c.Key("task-create-reuse-back-"+token)).Row().Height(34).Padding(0, 16).Radius(18).Label("返回修改").AutoFocus()
-				back.Border(1, p.line).Children(func() { label(c, "返回修改", 12, p.text) })
-				if back.Clicked() {
-					if s.taskUnit.state.taskCreation == state && state.phase == "confirm" && state.preview == preview {
-						open = false
-						s.returnTaskCreationToEditing(state)
-					}
-				}
+			ui.Divider().Style(style.NoShrink(true))
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.NoShrink(true), style.Wrap(true), style.Justify(style.End)).Children(func() {
+				action("task-create-reuse-back-"+token, "", "返回修改", p, false).AutoFocus().OnClick(func() { open.Set(false) })
 				confirm := "确认复用并创建"
-				button := ui.ButtonBase(c.Key("task-create-reuse-confirm-"+token)).Row().Height(34).Padding(0, 16).Radius(18).Label(confirm)
-				button.Background(p.blue).Disabled(locked || occupied && !preview.sharedAck || s.busy)
-				button.Children(func() { label(c, confirm, 12, ui.Hex("#FFFFFF")) })
-				if button.Clicked() {
-					if s.taskUnit.state.taskCreation == state && state.phase == "confirm" && state.preview == preview {
-						open = false
-						keys := make([]workspace.BranchReuseKey, 0, len(conflicts))
-						for _, conflict := range conflicts {
-							keys = append(keys, conflict.Key)
-						}
-						s.submitTaskCreation(keys)
+				action("task-create-reuse-confirm-"+token, "", confirm, p, true).Disabled(func() bool {
+					if state.view != nil {
+						_ = state.view.revision.Get()
 					}
-				}
+					return locked || occupied && !ack.Get() || s.busy
+				}).OnClick(func() {
+					if !current() || locked || occupied && !ack.Peek() || s.busy {
+						return
+					}
+					keys := make([]workspace.BranchReuseKey, 0, len(conflicts))
+					for _, conflict := range conflicts {
+						keys = append(keys, conflict.Key)
+					}
+					s.submitTaskCreation(keys)
+					s.taskCreationViewChanged()
+				})
 			})
 		})
+		ui.Watch(open.Get, func(show, _ bool) {
+			if !show && current() {
+				s.returnTaskCreationToEditing(state)
+				s.taskCreationViewChanged()
+			}
+		})
 	})
-	if dialog.Dismissed() && s.taskUnit.state.taskCreation == state && state.phase == "confirm" && state.preview == preview {
-		s.returnTaskCreationToEditing(state)
-	}
 }
 
 func fmtTaskCreationReuseCount(count int) string {

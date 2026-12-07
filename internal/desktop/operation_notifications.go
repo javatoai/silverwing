@@ -15,12 +15,12 @@ type operationNotificationState struct {
 	prefix string
 }
 
-func (s *app) renderOperationNotifications(c *ui.Context) {
+func (s *app) renderOperationNotifications() {
 	loading := ""
 	if s.loading {
 		loading = "正在读取工作空间…"
 	}
-	s.operationNotifications.progress(c, "loading-progress", loading, "", "", nil)
+	s.operationNotifications.progress("loading-progress", loading, "", "", nil)
 	progress, action := "", ""
 	var cancel func()
 	if s.busy {
@@ -31,38 +31,38 @@ func (s *app) renderOperationNotifications(c *ui.Context) {
 			action, cancel = "取消", s.cancelOperation
 		}
 	}
-	s.operationNotifications.progress(c, "operation-progress", progress, s.operationKind, action, cancel)
-	s.renderRequirementRefreshProgressNotification(c)
-	s.renderRequirementListProgressNotification(c)
-	s.renderProductionProgressNotifications(c)
-	s.renderCodexDesktopNotifications(c)
+	s.operationNotifications.progress("operation-progress", progress, s.operationKind, action, cancel)
+	s.renderRequirementRefreshProgressNotification()
+	s.renderRequirementListProgressNotification()
+	s.renderProductionProgressNotifications()
+	s.renderCodexDesktopNotifications()
 	if state := s.workspaceUnit.state.workspaceGit; state != nil && s.workspaceGitObservationCurrent(state.observation) {
 		empty := ""
-		s.operationNotifications.present(c, "workspace-git-refresh", &empty, &state.failure)
+		s.operationNotifications.present("workspace-git-refresh", &empty, &state.failure)
 	} else {
 		empty, failure := "", ""
-		s.operationNotifications.present(c, "workspace-git-refresh", &empty, &failure)
+		s.operationNotifications.present("workspace-git-refresh", &empty, &failure)
 	}
-	s.operationNotifications.present(c, "operation", &s.lastMessage, &s.lastError)
+	s.operationNotifications.present("operation", &s.lastMessage, &s.lastError)
 	emptyWarningError := ""
-	s.operationNotifications.presentWithKind(c, "task-create-warning", &s.taskUnit.state.taskCreationWarning, &emptyWarningError, "warning")
-	s.renderTaskCodexFirstMessageNotifications(c)
-	s.renderTaskRequirementCommentSyncNotifications(c)
+	s.operationNotifications.presentWithKind("task-create-warning", &s.taskUnit.state.taskCreationWarning, &emptyWarningError, "warning")
+	s.renderTaskCodexFirstMessageNotifications()
+	s.renderTaskRequirementCommentSyncNotifications()
 	if state := s.settingsUnit.state.pageLocalRead; state != nil {
 		empty := ""
 		entry := state.entry
-		s.operationNotifications.present(c, "local-read", &empty, &state.failure, func() {
+		s.operationNotifications.present("local-read", &empty, &state.failure, func() {
 			if state.entry == entry {
 				s.retryPageLocalRead()
 			}
 		})
 	}
-	s.presentSettingsOutputNotification(c)
-	s.renderSystemOpenProgressNotifications(c)
-	s.renderSystemOpenResultNotification(c)
+	s.presentSettingsOutputNotification()
+	s.renderSystemOpenProgressNotifications()
+	s.renderSystemOpenResultNotification()
 }
 
-func (s *app) renderRequirementRefreshProgressNotification(c *ui.Context) {
+func (s *app) renderRequirementRefreshProgressNotification() {
 	title := ""
 	if jobs := s.requirementUnit.state.requirementRefreshJobs; jobs != nil {
 		identity := s.currentRequirementListIdentity()
@@ -73,7 +73,7 @@ func (s *app) renderRequirementRefreshProgressNotification(c *ui.Context) {
 			}
 		}
 	}
-	s.operationNotifications.progress(c, "requirement-refresh-progress", title, "", "", nil)
+	s.operationNotifications.progress("requirement-refresh-progress", title, "", "", nil)
 }
 
 func operationProgressTitle(kind, title string) string {
@@ -90,7 +90,8 @@ func operationProgressTitle(kind, title string) string {
 	return title
 }
 
-func (s *operationNotificationState) progress(c *ui.Context, scope, title, identity, action string, cancel func()) {
+func (s *operationNotificationState) progress(scope, title, identity, action string, cancel func()) {
+	c := ui.Current()
 	if s.shown == nil {
 		s.shown = make(map[string]string)
 	}
@@ -110,7 +111,7 @@ func (s *operationNotificationState) progress(c *ui.Context, scope, title, ident
 	c.AddToast(ui.Toast{ID: id, Title: title, Type: "info", Timeout: -1, Action: action, OnAction: cancel})
 }
 
-func (s *app) renderSystemOpenProgressNotifications(c *ui.Context) {
+func (s *app) renderSystemOpenProgressNotifications() {
 	requests := map[string]*systemOpenJob{}
 	if jobs := s.systemOpenJobs; jobs != nil {
 		jobs.mu.Lock()
@@ -156,7 +157,7 @@ func (s *app) renderSystemOpenProgressNotifications(c *ui.Context) {
 		if request.ctx.Err() != nil {
 			title, action = "正在等待系统操作结束…", ""
 		}
-		s.operationNotifications.progress(c, scope, title, fmt.Sprintf("%p", request), action, func() {
+		s.operationNotifications.progress(scope, title, fmt.Sprintf("%p", request), action, func() {
 			jobs := s.systemOpenJobs
 			if jobs == nil {
 				return
@@ -171,7 +172,7 @@ func (s *app) renderSystemOpenProgressNotifications(c *ui.Context) {
 	}
 	for scope := range s.operationNotifications.shown {
 		if strings.HasPrefix(scope, "system-progress-") && !active[scope] {
-			s.operationNotifications.progress(c, scope, "", "", "", nil)
+			s.operationNotifications.progress(scope, "", "", "", nil)
 		}
 	}
 }
@@ -211,7 +212,8 @@ func readCompleteNotification(message string) bool {
 	return strings.HasSuffix(strings.TrimRight(strings.TrimSpace(message), "。.!！…"), "已读取")
 }
 
-func (s *app) presentSettingsOutputNotification(c *ui.Context) {
+func (s *app) presentSettingsOutputNotification() {
+	c := ui.Current()
 	const scope, id = "settings-output", "silverwing-notification-settings-output"
 	output := s.settingsUnit.state.settingsOutput
 	title, kind := settingsOutputNotificationSummary(output)
@@ -244,18 +246,19 @@ func (s *app) presentSettingsOutputNotification(c *ui.Context) {
 	}})
 }
 
-func (s *operationNotificationState) present(c *ui.Context, scope string, message, failure *string, retry ...func()) {
-	s.presentWithKind(c, scope, message, failure, "success", retry...)
+func (s *operationNotificationState) present(scope string, message, failure *string, retry ...func()) {
+	s.presentWithKind(scope, message, failure, "success", retry...)
 }
-func (s *operationNotificationState) presentWithKind(c *ui.Context, scope string, message, failure *string, messageKind string, retry ...func()) {
+func (s *operationNotificationState) presentWithKind(scope string, message, failure *string, messageKind string, retry ...func()) {
 	var onRetry func()
 	if len(retry) > 0 {
 		onRetry = retry[0]
 	}
-	s.presentWithErrorAction(c, scope, message, failure, messageKind, "重试", onRetry)
+	s.presentWithErrorAction(scope, message, failure, messageKind, "重试", onRetry)
 }
 
-func (s *operationNotificationState) presentWithErrorAction(c *ui.Context, scope string, message, failure *string, messageKind, errorAction string, onErrorAction func()) {
+func (s *operationNotificationState) presentWithErrorAction(scope string, message, failure *string, messageKind, errorAction string, onErrorAction func()) {
+	c := ui.Current()
 	if s.shown == nil {
 		s.shown = make(map[string]string)
 	}

@@ -42,9 +42,9 @@ func TestStructuredRenderedLinkDragKeepsRootInput(t *testing.T) {
 				t.Fatal("missing rendered label")
 			}
 			x, y := box.X+box.W*.15, box.Y+box.H/2
-			view.Press(x, y)
-			view.Move(box.X+box.W*.85, y)
-			view.Release(box.X+box.W*.85, y)
+			view.Press(ui.Point{X: x, Y: y}, 0)
+			view.MoveTo(ui.Point{X: box.X + box.W*.85, Y: y})
+			view.Release(ui.Point{X: box.X + box.W*.85, Y: y})
 			a, z := s.Selection()
 			if a == z || opened != 0 || s.dragging || s.linkPress || s.Buffer() != buffer {
 				t.Fatalf("drag lost root ownership: selection=%d:%d opened=%d", a, z, opened)
@@ -56,7 +56,7 @@ func TestStructuredRenderedLinkDragKeepsRootInput(t *testing.T) {
 			if got := view.Clipboard(); got != buffer.Snapshot().OriginalSlice(min(a, z), max(a, z)) {
 				t.Fatalf("drag copy = %q selection=%d:%d", got, a, z)
 			}
-			if err := view.ClickWith(ui.Ctrl, "LinkText"); err != nil {
+			if err := clickEditorWith(view, ui.Ctrl, "LinkText"); err != nil {
 				t.Fatal(err)
 			}
 			if opened != 1 || buffer.OriginalText() != source {
@@ -72,11 +72,11 @@ func TestStructuredLinkControlDragNeverActivates(t *testing.T) {
 		s, view := liveTester("A [LinkText](https://example.com) Z", 0, EditorOptions{RenderedLinks: true, Options: &Options{OnLink: func(string) { opened++ }}})
 		box, _ := view.Find("LinkText")
 		x, y := box.X+box.W*.2-s.rect.X, box.Y+box.H/2-s.rect.Y
-		if !s.input(ui.InputEvent{Kind: ui.InputPointerDown, X: x, Y: y, Button: 0, Mods: mods}) {
+		if !s.input(editorInputEvent{Kind: editorPointerDown, X: x, Y: y, Button: 0, Mods: mods}) {
 			t.Fatal("modified press did not capture subsequent native moves/releases")
 		}
-		s.input(ui.InputEvent{Kind: ui.InputPointerMove, X: x + box.W*.6, Y: y, Button: 0, Mods: mods})
-		s.input(ui.InputEvent{Kind: ui.InputPointerUp, X: x + box.W*.6, Y: y, Button: 0, Mods: mods})
+		s.input(editorInputEvent{Kind: editorPointerMove, X: x + box.W*.6, Y: y, Button: 0, Mods: mods})
+		s.input(editorInputEvent{Kind: editorPointerUp, X: x + box.W*.6, Y: y, Button: 0, Mods: mods})
 		view.Frame()
 		a, z := s.Selection()
 		if a == z || opened != 0 {
@@ -115,7 +115,7 @@ func TestStructuredOmittedCellsUseClickedColumnAndTab(t *testing.T) {
 		if box.W == 0 {
 			t.Fatal("missing virtual third cell geometry")
 		}
-		view.ClickAt(box.X+box.W/2, box.Y+box.H/2)
+		view.ClickAt(ui.Point{X: box.X + box.W/2, Y: box.Y + box.H/2})
 		view.Type("chosen")
 		if structuredCellText(s, 0, 1, 0) != "x" || structuredCellText(s, 0, 1, 1) != "" || structuredCellText(s, 0, 1, 2) != "chosen" {
 			t.Fatalf("clicked omitted column lost its identity: %q", s.Buffer().OriginalText())

@@ -15,6 +15,7 @@ import (
 	"silverwing-go/internal/media"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -52,21 +53,25 @@ type nativeMediaState struct {
 	searchResult    int
 	materialsHit    *documents.SearchHit
 	pdfSelection    pdfTextSelection
-	pdfPageBounds   map[int]ui.Rect
+	pdfPageElements map[int]ui.Element
 	selecting       bool
 	showPDFText     bool
 	pageInput       string
 	viewerWidth     float32
 	viewerHeight    float32
 	previewError    string
+	viewChanges     *ui.Signal[uint64]
+	pageDraft       *ui.Signal[string]
+	searchDraft     *ui.Signal[string]
 
-	pdfPages                  ui.ListState
-	pdfPageScroll             ui.ScrollState
+	pdfPages                  *ui.ListElement[int, int]
+	pdfPageScroll             *ui.ScrollState
 	pdfPageBitmaps            map[int]pdfPageBitmap
 	pdfRenders                *pdfRenderQueue
 	pdfPageErrors             map[int]string
 	pdfRestoreIndex           int
 	pdfRestoreOffset          int
+	pdfRestoreID              uint64
 	pdfRestoreAnchor          bool
 	pdfRestoreOffsetWait      bool
 	pdfRestoreScrollRequested bool
@@ -77,6 +82,7 @@ type nativeMediaState struct {
 	pdfRenderTraces           map[string]pdfPageRenderJobTrace
 
 	imageExpanded           bool
+	imageDialog             *ui.Signal[bool]
 	imageExpandedBitmap     *ui.Bitmap
 	imageExpandedLoading    bool
 	imageExpandedError      string
@@ -102,6 +108,30 @@ type pdfTextMatch struct {
 	text       string
 }
 
+func (m *nativeMediaState) changes() *ui.Signal[uint64] {
+	if m.viewChanges == nil {
+		m.viewChanges = ui.NewSignal(uint64(0))
+	}
+	return m.viewChanges
+}
+
+// Model mutations are committed on the window thread. Bindings and rendering
+// jobs observe the values they need without replacing the mounted viewer.
+func (m *nativeMediaState) publish() {
+	if m.imageDialog != nil {
+		m.imageDialog.Set(m.imageExpanded)
+	}
+	if m.pageDraft != nil {
+		m.pageDraft.Set(m.pageInput)
+	}
+	if m.searchDraft != nil {
+		m.searchDraft.Set(m.search)
+	}
+	if m.viewChanges != nil {
+		m.viewChanges.Update(func(value uint64) uint64 { return value + 1 })
+	}
+}
+
 func (m *nativeMediaState) task(run func(context.Context)) bool {
 	if m == nil {
 		return false
@@ -122,13 +152,14 @@ func (m *nativeMediaState) task(run func(context.Context)) bool {
 }
 
 func (s *app) openNativeMedia(path, kind string) {
+	defer s.refreshDesktop()
+	s.materialsUnit.closeNativeMedia()
 	if path == "" {
 		s.materialsUnit.state.nativeMedia = &nativeMediaState{path: s.materialsUnit.state.documentPath, kind: kind, previewError: "后端未返回经过校验的文件路径，无法打开媒体预览。"}
 		return
 	}
 	// Every accepted document.read is a new disk snapshot, including an
 	// explicit reread or window-activation refresh of the same path.
-	s.materialsUnit.closeNativeMedia()
 	ctx, cancel := context.WithCancel(context.Background())
 	zoom := 100
 	if kind == "pdf" {
@@ -168,14 +199,17 @@ func (s *app) openNativeMedia(path, kind string) {
 			return
 		}
 		m.pdf, m.image = pdfDoc, imageDoc
+		var pdfInfo media.DocumentInfo
+		var imageInfo media.ImageInfo
 		if pdfDoc != nil {
-			m.pdfInfo = pdfDoc.Info()
+			pdfInfo = pdfDoc.Info()
 		}
 		if imageDoc != nil {
-			m.imageInfo = imageDoc.Info()
+			imageInfo = imageDoc.Info()
 		}
 		m.mu.Unlock()
 		s.updateNativeMedia(m, func() {
+			m.pdfInfo, m.imageInfo = pdfInfo, imageInfo
 			m.openLoading = false
 			if pdfDoc != nil {
 				s.initializePDFReadingPosition(m)
@@ -225,14 +259,13 @@ func (s *materialsController) closeNativeMedia() {
 		m.renderCancel = nil
 	}
 	m.mu.Unlock()
+	m.imageExpanded = false
+	m.publish()
 	go func() {
 		m.wg.Wait()
 		m.mu.Lock()
 		pdfDoc, imageDoc := m.pdf, m.image
 		m.pdf, m.image = nil, nil
-		m.bitmap = nil
-		m.imageExpandedBitmap = nil
-		m.pdfPageBitmaps = nil
 		m.mu.Unlock()
 		if pdfDoc != nil {
 			_ = pdfDoc.Close()
@@ -248,243 +281,352 @@ func (s *app) updateNativeMedia(m *nativeMediaState, update func()) bool {
 	if win == nil || win.IsDestroyed() {
 		return false
 	}
-	win.Update(func() {
+	s.postDesktop(win, func() {
 		if s.materialsUnit.state.nativeMedia != m || m.closed {
 			return
 		}
 		update()
+		m.publish()
 	})
 	return true
 }
 
-func (s *app) renderNativeMediaControls(c *ui.Context, p palette) {
-	m := s.materialsUnit.state.nativeMedia
-	if m == nil {
-		ui.Row(c).Height(38).Padding(0, 14).Children(func() {
-			label(c, "正在准备本地预览…", 12, p.muted)
-		})
-		return
-	}
-	ui.Row(c).Height(42).Shrink(0).Padding(0, 12).Gap(6).Background(p.surface).Border(1, p.line).BorderWidth(0, 0, 1, 0).AlignItems(ui.Center).Children(func() {
-		if m.kind == "pdf" {
-			s.renderPDFControls(c, p, m)
+func (s *app) nativeMediaOwner() *nativeMediaState {
+	_ = s.desktopState().changes.Get()
+	return s.materialsUnit.state.nativeMedia
+}
+
+func (s *app) renderNativeMediaControls(p palette) {
+	ui.DynamicOn(s.nativeMediaOwner, func(m *nativeMediaState) {
+		if m == nil {
+			ui.Row().Style(style.Height(38), style.Padding(0, 14)).Children(func() {
+				label("正在准备本地预览…", 12, p.muted)
+			})
 			return
 		}
-		s.renderImageControls(c, p, m)
+		ui.Row().Style(style.Height(42), style.NoShrink(true), style.Padding(0, 12), style.Gap(6),
+			style.Background(p.surface), style.BorderWidth(0, 0, 1, 0), style.BorderColor(p.line), style.Align(style.Center),
+		).Children(func() {
+			if m.kind == "pdf" {
+				s.renderPDFControls(p, m)
+			} else {
+				s.renderImageControls(p, m)
+			}
+		})
 	})
 }
 
-func (s *app) renderPDFControls(c *ui.Context, p palette, m *nativeMediaState) {
-	pageCount := m.pdfInfo.PageCount
-	if miniButton(c, p, "pdf-prev", "chevron-left", "上一页", false).Clicked() && pageCount > 0 && m.page > 0 {
-		s.navigatePDFPage(m, m.page-1)
+func (s *app) renderPDFControls(p palette, m *nativeMediaState) {
+	changes := m.changes()
+	if m.pageDraft == nil {
+		m.pageDraft = ui.NewSignal(m.pageInput)
 	}
-	if pageCount > 0 {
-		label(c, fmt.Sprintf("第 %d / %d 页", m.page+1, pageCount), 12, p.text).NoWrap()
-	} else {
-		label(c, "PDF", 12, p.text)
-	}
-	if miniButton(c, p, "pdf-next", "chevron", "下一页", false).Clicked() && m.page+1 < pageCount {
-		s.navigatePDFPage(m, m.page+1)
-	}
-	if action(c, "pdf-go", "arrow", "跳转", p, false) {
-		var requested int
-		if _, err := fmt.Sscanf(m.pageInput, "%d", &requested); err == nil && requested >= 1 && requested <= pageCount {
-			s.navigatePDFPage(m, requested-1)
+	ui.Watch(m.pageDraft.Get, func(value, _ string) { m.pageInput = value })
+	jump := func() {
+		var page int
+		if _, err := fmt.Sscanf(m.pageInput, "%d", &page); err == nil && page >= 1 && page <= m.pdfInfo.PageCount {
+			s.navigatePDFPage(m, page-1)
 		}
 	}
-	ui.TextInput(c.Key("pdf-page-input"), &m.pageInput).Width(48).Height(28).Placeholder("页")
-	ui.Box(c).Width(1).Height(20).Background(p.line)
-	if miniButton(c, p, "pdf-zoom-out", "minus", "缩小", false).Clicked() {
-		s.changePDFZoom(m, m.zoom-25)
-	}
-	label(c, fmt.Sprintf("%d%%", m.zoom), 11, p.muted).Width(42).NoWrap()
-	if miniButton(c, p, "pdf-zoom-in", "plus", "放大", false).Clicked() {
-		s.changePDFZoom(m, m.zoom+25)
-	}
-	if action(c, "pdf-fit", "expand", "适合宽度", p, false) {
-		s.changePDFZoom(m, 100)
-	}
-	ui.Spacer(c)
-	miniButton(c, p, "pdf-outline", "list", "文档目录", false).Menu(func(menu *ui.Menu) {
+	miniButton(p, "pdf-prev", "chevron-left", "上一页", false).OnClick(func() {
+		if m.pdfInfo.PageCount > 0 && m.page > 0 {
+			s.navigatePDFPage(m, m.page-1)
+		}
+	})
+	ui.Text(func() string {
+		_ = changes.Get()
+		if m.pdfInfo.PageCount > 0 {
+			return fmt.Sprintf("第 %d / %d 页", m.page+1, m.pdfInfo.PageCount)
+		}
+		return "PDF"
+	}).Style(style.FontSize(12), style.TextColor(p.text), style.NoWrap(true))
+	miniButton(p, "pdf-next", "chevron", "下一页", false).OnClick(func() {
+		if m.page+1 < m.pdfInfo.PageCount {
+			s.navigatePDFPage(m, m.page+1)
+		}
+	})
+	actionButton("pdf-go", "arrow", "跳转", p, false).OnClick(jump)
+	ui.TextInput(m.pageDraft).Placeholder("页").OnSubmit(jump).Key("pdf-page-input").
+		Style(style.Width(48), style.Height(28))
+	ui.Box().Style(style.Width(1), style.Height(20), style.Background(p.line))
+	miniButton(p, "pdf-zoom-out", "minus", "缩小", false).OnClick(func() { s.changePDFZoom(m, m.zoom-25) })
+	ui.Text(func() string {
+		_ = changes.Get()
+		return fmt.Sprintf("%d%%", m.zoom)
+	}).Style(style.FontSize(11), style.TextColor(p.muted), style.Width(42), style.NoWrap(true))
+	miniButton(p, "pdf-zoom-in", "plus", "放大", false).OnClick(func() { s.changePDFZoom(m, m.zoom+25) })
+	actionButton("pdf-fit", "expand", "适合宽度", p, false).OnClick(func() { s.changePDFZoom(m, 100) })
+	ui.Spacer()
+	miniButton(p, "pdf-outline", "list", "文档目录", false).Menu(func(menu *ui.Menu) {
 		if len(m.pdfInfo.Outline) == 0 {
-			menu.Item("此 PDF 没有目录")
+			menu.Item("此 PDF 没有目录").Disabled(true)
 			return
 		}
 		for _, entry := range m.pdfInfo.Outline {
 			name := strings.Repeat("　", maxInt(entry.Depth, 0)) + entry.Title
-			if menu.Item(name).Chosen() {
-				s.navigatePDFPage(m, entry.PageIndex)
-			}
+			menu.Item(name).OnClick(func() { s.navigatePDFPage(m, entry.PageIndex) })
 		}
 	})
-	if action(c, "pdf-text-toggle", "file", map[bool]string{true: "隐藏文本", false: "查找文本"}[m.showPDFText], p, m.showPDFText) {
-		m.showPDFText = !m.showPDFText
-		if m.showPDFText {
-			s.openDocumentFind(c)
-			s.requestPDFTextIndex(m)
+	ui.DynamicOn(func() bool {
+		_ = changes.Get()
+		return m.showPDFText
+	}, func(shown bool) {
+		title := "查找文本"
+		if shown {
+			title = "隐藏文本"
 		}
-	}
+		actionButton("pdf-text-toggle", "file", title, p, shown).OnClick(func() {
+			m.showPDFText = !m.showPDFText
+			if m.showPDFText {
+				s.openDocumentFind()
+				s.requestPDFTextIndex(m)
+			}
+			m.publish()
+			s.refreshDesktop()
+		})
+	})
 }
 
-func (s *app) renderImageControls(c *ui.Context, p palette, m *nativeMediaState) {
-	images := s.imageDocuments()
-	selected := -1
-	for i, path := range images {
-		if path == m.path {
-			selected = i
-			break
+func (s *app) renderImageControls(p palette, m *nativeMediaState) {
+	changes := m.changes()
+	position := func() ([]string, int) {
+		images := s.imageDocuments()
+		for i, path := range images {
+			if path == m.path {
+				return images, i
+			}
+		}
+		return images, -1
+	}
+	move := func(step int) {
+		images, i := position()
+		if next := i + step; i >= 0 && next >= 0 && next < len(images) {
+			s.selectDocument(images[next])
+			s.refreshDesktop()
 		}
 	}
-	if miniButton(c, p, "image-prev", "chevron-left", "上一张图片", false).Clicked() && selected > 0 {
-		s.selectDocument(images[selected-1])
-	}
-	if selected >= 0 {
-		label(c, fmt.Sprintf("%d / %d", selected+1, len(images)), 11, p.muted).NoWrap()
-	}
-	if miniButton(c, p, "image-next", "chevron", "下一张图片", false).Clicked() && selected >= 0 && selected+1 < len(images) {
-		s.selectDocument(images[selected+1])
-	}
-	ui.Box(c).Width(1).Height(20).Background(p.line)
-	if action(c, "image-fit", "expand", "适合窗口", p, m.fit) {
-		m.fit = true
-	}
-	if action(c, "image-actual", "image", "原始大小", p, !m.fit && m.zoom == 100) {
-		m.fit = false
-		m.zoom = 100
-	}
-	if miniButton(c, p, "image-zoom-out", "minus", "缩小", false).Clicked() {
+	miniButton(p, "image-prev", "chevron-left", "上一张图片", false).OnClick(func() { move(-1) })
+	type imagePosition struct{ index, count int }
+	ui.DynamicOn(func() imagePosition {
+		_ = s.desktopState().changes.Get()
+		images, index := position()
+		return imagePosition{index, len(images)}
+	}, func(pos imagePosition) {
+		if pos.index >= 0 {
+			label(fmt.Sprintf("%d / %d", pos.index+1, pos.count), 11, p.muted).Style(style.NoWrap(true))
+		}
+	})
+	miniButton(p, "image-next", "chevron", "下一张图片", false).OnClick(func() { move(1) })
+	ui.Box().Style(style.Width(1), style.Height(20), style.Background(p.line))
+	ui.DynamicOn(func() bool {
+		_ = changes.Get()
+		return m.fit
+	}, func(fit bool) {
+		actionButton("image-fit", "expand", "适合窗口", p, fit).OnClick(func() {
+			m.fit = true
+			m.publish()
+		})
+	})
+	ui.DynamicOn(func() bool {
+		_ = changes.Get()
+		return !m.fit && m.zoom == 100
+	}, func(actual bool) {
+		actionButton("image-actual", "image", "原始大小", p, actual).OnClick(func() {
+			m.fit, m.zoom = false, 100
+			m.publish()
+		})
+	})
+	scale := func(step int) {
 		if m.fit {
-			m.fit = false
-			m.zoom = 100
+			m.fit, m.zoom = false, 100
 		}
-		m.zoom = maxInt(m.zoom-10, 10)
+		m.zoom = clampInt(m.zoom+step, 10, 400)
+		m.publish()
 	}
-	if miniButton(c, p, "image-zoom-in", "plus", "放大", false).Clicked() {
+	miniButton(p, "image-zoom-out", "minus", "缩小", false).OnClick(func() { scale(-10) })
+	miniButton(p, "image-zoom-in", "plus", "放大", false).OnClick(func() { scale(10) })
+	ui.Text(func() string {
+		_ = changes.Get()
+		zoom := m.zoom
 		if m.fit {
-			m.fit = false
-			m.zoom = 100
+			zoom = s.fitImageZoom(m)
 		}
-		m.zoom = minInt(m.zoom+10, 400)
-	}
-	zoom := m.zoom
-	if m.fit {
-		zoom = s.fitImageZoom(m)
-	}
-	label(c, fmt.Sprintf("%d%%", zoom), 11, p.muted).Width(42).NoWrap()
-	if action(c, "image-expand", "expand", "放大查看图片", p, false) {
-		s.openNativeImageViewer(m)
-	}
-	ui.Spacer(c)
-	label(c, fmt.Sprintf("%d × %d · %s", m.imageInfo.Width, m.imageInfo.Height, strings.ToUpper(m.imageInfo.Format)), 11, p.muted).NoWrap()
+		return fmt.Sprintf("%d%%", zoom)
+	}).Style(style.FontSize(11), style.TextColor(p.muted), style.Width(42), style.NoWrap(true))
+	actionButton("image-expand", "expand", "放大查看图片", p, false).OnClick(func() { s.openNativeImageViewer(m) })
+	ui.Spacer()
+	ui.Text(func() string {
+		_ = changes.Get()
+		return fmt.Sprintf("%d × %d · %s", m.imageInfo.Width, m.imageInfo.Height, strings.ToUpper(m.imageInfo.Format))
+	}).Style(style.FontSize(11), style.TextColor(p.muted), style.NoWrap(true))
 }
 
-func (s *app) renderNativeMedia(c *ui.Context, p palette, viewport ui.Rect) {
-	m := s.materialsUnit.state.nativeMedia
-	if m == nil {
-		label(c, "正在准备本地预览…", 13, p.muted)
-		return
-	}
-	if m.previewError != "" {
-		s.renderMaterialsPreviewFallback(c, p, "无法预览此文件："+m.previewError)
-		return
-	}
-	if m.openLoading {
-		label(c, "正在读取并解码文件…", 13, p.muted)
-		return
-	}
-	width, height := viewport.W, viewport.H
-	if width <= 0 || height <= 0 {
-		fallbackWidth, fallbackHeight := c.Size()
-		if width <= 0 {
-			width = fallbackWidth
+func (s *app) renderNativeMedia(p palette, viewport ui.Rect) {
+	ui.DynamicOn(s.nativeMediaOwner, func(m *nativeMediaState) {
+		if m == nil {
+			label("正在准备本地预览…", 13, p.muted)
+			return
 		}
-		if height <= 0 {
-			height = fallbackHeight
+		s.mountNativeMedia(p, m, viewport)
+	})
+}
+
+func (s *app) mountNativeMedia(p palette, m *nativeMediaState, viewport ui.Rect) {
+	changes := m.changes()
+	box := ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0))
+	window, measured := ui.Current().Size(), box.Size()
+	size := func() ui.Size {
+		area := measured.Get()
+		if area.Width <= 0 {
+			area.Width = viewport.W
+			if area.Width <= 0 {
+				area.Width = window.Get().Width
+			}
 		}
+		if area.Height <= 0 {
+			area.Height = viewport.H
+			if area.Height <= 0 {
+				area.Height = window.Get().Height
+			}
+		}
+		return area
 	}
-	m.viewerWidth, m.viewerHeight = width, height
-	if m.kind == "pdf" {
-		s.renderContinuousPDF(c, p, m, width, height)
-		return
+	ui.Watch(size, func(area, _ ui.Size) {
+		m.viewerWidth, m.viewerHeight = area.Width, area.Height
+		m.publish()
+	})
+	type mediaPhase struct {
+		opening, closed bool
+		error           string
 	}
-	// Reconcile the current zoom and viewport even when a bitmap is present.
-	// Display zooms at or above 100% can reuse the original-resolution bitmap.
-	s.requestNativeMediaRender(m, width, height)
-	if m.bitmap == nil || m.bitmapKey != m.wantedRenderKey {
-		ui.Column(c).FillWidth().Height(220).Center().Gap(9).Children(func() {
-			label(c, "正在生成页面图像…", 13, p.muted)
+	box.Children(func() {
+		ui.DynamicOn(func() mediaPhase {
+			_ = changes.Get()
+			return mediaPhase{m.openLoading, m.closed, m.previewError}
+		}, func(phase mediaPhase) {
+			if phase.closed {
+				return
+			}
+			if phase.error != "" {
+				s.renderMaterialsPreviewFallback(p, "无法预览此文件："+phase.error)
+				return
+			}
+			if phase.opening {
+				label("正在读取并解码文件…", 13, p.muted)
+				return
+			}
 			if m.kind == "pdf" {
-				label(c, fmt.Sprintf("PDF 第 %d 页", m.page+1), 11, p.muted)
+				s.renderContinuousPDF(p, m, m.viewerWidth, m.viewerHeight)
+				return
 			}
-		})
-		return
-	}
-	if width <= 0 {
-		width = 1000
-	}
-	if height <= 0 {
-		height = 700
-	}
-	s.renderImageCanvas(c, p, m, width, height)
-	s.renderNativeImageViewer(c, p, m)
-}
-
-func (s *app) renderImageCanvas(c *ui.Context, p palette, m *nativeMediaState, width, height float32) {
-	scale := float32(m.zoom) / 100
-	if m.fit {
-		scale = float32(s.fitImageZoom(m)) / 100
-	}
-	if scale <= 0 {
-		scale = 1
-	}
-	displayW := float32(m.imageInfo.Width) * scale
-	displayH := float32(m.imageInfo.Height) * scale
-	if displayW < 1 || displayH < 1 {
-		label(c, "图片尺寸无效。", 12, p.amber)
-		return
-	}
-	ui.ScrollBoth(c).FillWidth().Grow(1).MinHeight(0).Focusable().Label("资料图片画布").HandleInput(func(event ui.InputEvent) bool {
-		return s.handleNativeImageCanvasInput(m, event)
-	}).Children(func() {
-		ui.Box(c).Width(maxFloat32(displayW, width)).Height(maxFloat32(displayH, height)).Center().Children(func() {
-			ui.Image(c, m.bitmap).Width(displayW).Height(displayH)
+			type inlineRender struct {
+				width, height  float32
+				requestedWidth int
+			}
+			ui.Watch(func() inlineRender {
+				_ = changes.Get()
+				return inlineRender{m.viewerWidth, m.viewerHeight, s.nativeImageRenderWidth(m)}
+			}, func(value, _ inlineRender) {
+				s.requestNativeMediaRender(m, value.width, value.height)
+				m.publish()
+			})
+			ui.Show(func() bool {
+				_ = changes.Get()
+				return m.bitmap != nil && m.bitmapKey == m.wantedRenderKey
+			}, func() {
+				s.renderImageCanvas(p, m, m.viewerWidth, m.viewerHeight)
+			}, func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(220), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					label("正在生成页面图像…", 13, p.muted)
+				})
+			})
+			s.renderNativeImageViewer(p, m)
 		})
 	})
 }
 
-func (s *app) handleNativeImageCanvasInput(m *nativeMediaState, event ui.InputEvent) bool {
-	if m == nil {
+func (s *app) renderImageCanvas(p palette, m *nativeMediaState, width, height float32) {
+	changes := m.changes()
+	display := func() (float32, float32) {
+		_ = changes.Get()
+		scale := float32(m.zoom) / 100
+		if m.fit {
+			scale = float32(s.fitImageZoom(m)) / 100
+		}
+		if scale <= 0 {
+			scale = 1
+		}
+		return float32(m.imageInfo.Width) * scale, float32(m.imageInfo.Height) * scale
+	}
+	ui.Show(func() bool {
+		w, h := display()
+		return w >= 1 && h >= 1
+	}, func() {
+		ui.ScrollView().Style(style.Overflow(style.ScrollBoth), style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).
+			Focusable().Label("资料图片画布").
+			OnScroll(func(event ui.ScrollEvent) bool { return s.handleNativeImageCanvasWheel(m, event) }).
+			OnKey(func(event ui.KeyEvent) bool { return s.handleNativeImageCanvasKey(m, event) }).
+			Children(func() {
+				ui.Box().Style(
+					style.Width(func() style.Length {
+						w, _ := display()
+						return style.Px(maxFloat32(w, positiveMediaExtent(m.viewerWidth, width)))
+					}),
+					style.Height(func() style.Length {
+						_, h := display()
+						return style.Px(maxFloat32(h, positiveMediaExtent(m.viewerHeight, height)))
+					}),
+					style.Align(style.Center), style.Justify(style.Center),
+				).Children(func() {
+					ui.Image(func() ui.ImageSource { _ = changes.Get(); return m.bitmap }).Style(
+						style.Width(func() style.Length { w, _ := display(); return style.Px(w) }),
+						style.Height(func() style.Length { _, h := display(); return style.Px(h) }),
+					)
+				})
+			})
+	}, func() { label("图片尺寸无效。", 12, p.amber) })
+}
+
+func positiveMediaExtent(measured, fallback float32) float32 {
+	if measured > 0 {
+		return measured
+	}
+	return fallback
+}
+
+func (s *app) handleNativeImageCanvasWheel(m *nativeMediaState, event ui.ScrollEvent) bool {
+	if m == nil || event.DY == 0 || event.Mods&ui.Shift != 0 {
 		return false
 	}
-	if event.Kind == ui.InputScroll && event.DY != 0 && event.Mods&ui.Shift == 0 {
-		// Continue from the displayed fit scale rather than the stale manual
-		// percentage; use the same wheel direction as the expanded viewer.
-		if m.fit {
-			m.zoom = s.fitImageZoom(m)
-		}
-		m.fit = false
-		if event.DY < 0 {
-			m.zoom = minInt(m.zoom+10, 400)
-		} else {
-			m.zoom = maxInt(m.zoom-10, minInt(10, s.fitImageZoom(m)))
-		}
-		return true
+	if m.fit {
+		m.zoom = s.fitImageZoom(m)
 	}
-	if event.Kind == ui.InputKeyDown && event.Mods&ui.Cmd != 0 {
-		switch event.Key {
-		case ui.KeyMinus:
-			m.fit = false
-			m.zoom = maxInt(m.zoom-10, 10)
-		case ui.KeyEqual:
-			m.fit = false
-			m.zoom = minInt(m.zoom+10, 400)
-		case ui.Key0:
-			m.fit = true
-		}
-		return true
+	m.fit = false
+	if event.DY < 0 {
+		m.zoom = minInt(m.zoom+10, 400)
+	} else {
+		m.zoom = maxInt(m.zoom-10, minInt(10, s.fitImageZoom(m)))
 	}
-	return false
+	m.publish()
+	return true
+}
+
+func (s *app) handleNativeImageCanvasKey(m *nativeMediaState, event ui.KeyEvent) bool {
+	if m == nil || event.Mods&ui.Cmd == 0 {
+		return false
+	}
+	switch event.Key {
+	case ui.KeyMinus:
+		m.fit, m.zoom = false, maxInt(m.zoom-10, 10)
+	case ui.KeyEqual:
+		m.fit, m.zoom = false, minInt(m.zoom+10, 400)
+	case ui.Key0:
+		m.fit = true
+	default:
+		return false
+	}
+	m.publish()
+	return true
 }
 
 func (s *app) requestPDFTextIndex(m *nativeMediaState) {
@@ -501,7 +643,8 @@ func (s *app) requestPDFTextIndex(m *nativeMediaState) {
 	m.wg.Add(1)
 	pdfDoc, ctx := m.pdf, m.ctx
 	m.mu.Unlock()
-	first, last := m.pdfPages.Visible()
+	m.publish()
+	first, last := m.visiblePDFPages()
 	if last < first {
 		first, last = m.page, m.page
 	}
@@ -529,60 +672,111 @@ func (s *app) requestPDFTextIndex(m *nativeMediaState) {
 	}()
 }
 
-func (s *app) renderPDFText(c *ui.Context, p palette, m *nativeMediaState) {
-	ui.Column(c).FillWidth().Padding(12).Gap(8).Background(p.soft).Border(1, p.line).Radius(10).Children(func() {
-		ui.Row(c).Gap(8).Children(func() {
-			input := ui.TextInput(c.Key("pdf-text-search"), &m.search).Grow(1).Height(32).Placeholder("查找 PDF 文本")
-			input.OnChange(func() { s.changePDFDocumentFindQuery(m, m.search) })
-			input.OnSubmit(func() { s.movePDFDocumentFind(m, 1) })
-			input.OnShortcut(0, ui.KeyEscape, func() { s.closeDocumentFind() })
-			if action(c, "pdf-search", "search", "查找", p, false) {
-				s.changePDFDocumentFindQuery(m, m.search)
+func (s *app) renderPDFText(p palette, m *nativeMediaState) {
+	window := ui.Current()
+	changes := m.changes()
+	if m.searchDraft == nil {
+		m.searchDraft = ui.NewSignal(m.search)
+	}
+	find := func(query string) {
+		s.changePDFDocumentFindQuery(m, query)
+		m.publish()
+		s.refreshDesktop()
+	}
+	move := func(step int) {
+		s.movePDFDocumentFind(m, step)
+		m.publish()
+		s.refreshDesktop()
+	}
+	ui.Watch(m.searchDraft.Get, func(query, _ string) {
+		if query != m.search {
+			find(query)
+		}
+	})
+	ui.Column().Style(style.Width(style.Fill), style.Padding(12), style.Gap(8), style.Background(p.soft),
+		style.BorderWidth(1), style.BorderColor(p.line), style.Radius(10),
+	).Children(func() {
+		ui.Row().Style(style.Gap(8)).Children(func() {
+			ui.TextInput(m.searchDraft).Placeholder("查找 PDF 文本").OnSubmit(func() { move(1) }).Key("pdf-text-search").
+				Style(style.Grow(1), style.Height(32)).
+				OnShortcut(0, ui.KeyEscape, func() { s.closeDocumentFind(); s.refreshDesktop() })
+			actionButton("pdf-search", "search", "查找", p, false).OnClick(func() { find(m.searchDraft.Peek()) })
+			actionButton("pdf-match-prev", "chevron-left", "上一个匹配", p, false).OnClick(func() { move(-1) })
+			actionButton("pdf-match-next", "chevron", "下一个匹配", p, false).OnClick(func() { move(1) })
+			ui.Show(func() bool {
+				_ = changes.Get()
+				return m.searchResult >= 0 && m.searchResult < len(m.searchResults)
+			}, func() {
+				ui.Text(func() string {
+					_ = changes.Get()
+					if m.searchResult < 0 || m.searchResult >= len(m.searchResults) {
+						return ""
+					}
+					match := m.searchResults[m.searchResult]
+					return fmt.Sprintf("%d / %d · 第 %d 页", m.searchResult+1, len(m.searchResults), match.page+1)
+				}).Style(style.FontSize(11), style.TextColor(p.muted), style.NoWrap(true))
+				actionButton("pdf-search-go", "arrow", "跳转到匹配", p, false).OnClick(func() {
+					if m.searchResult >= 0 && m.searchResult < len(m.searchResults) {
+						s.restorePDFSearchMatch(m, m.searchResults[m.searchResult].page)
+					}
+				})
+			})
+		})
+		type pdfTextView struct {
+			loading, ready bool
+			failure, text  string
+			page           int
+		}
+		ui.DynamicOn(func() pdfTextView {
+			_ = changes.Get()
+			view := pdfTextView{loading: m.textLoading, failure: m.textError, page: m.page}
+			if m.textIndex != nil && m.page >= 0 && m.page < len(m.textIndex.Pages) {
+				view.ready, view.text = true, m.textIndex.Pages[m.page].Text
 			}
-			if action(c, "pdf-match-prev", "chevron-left", "上一个匹配", p, false) && len(m.searchResults) > 0 {
-				s.movePDFDocumentFind(m, -1)
-			}
-			if action(c, "pdf-match-next", "chevron", "下一个匹配", p, false) && len(m.searchResults) > 0 {
-				s.movePDFDocumentFind(m, 1)
-			}
-			if len(m.searchResults) > 0 {
-				match := m.searchResults[m.searchResult]
-				label(c, fmt.Sprintf("%d / %d · 第 %d 页", m.searchResult+1, len(m.searchResults), match.page+1), 11, p.muted).NoWrap()
-				if action(c, "pdf-search-go", "arrow", "跳转到匹配", p, false) {
-					s.restorePDFSearchMatch(m, match.page)
-				}
+			return view
+		}, func(view pdfTextView) {
+			switch {
+			case view.loading:
+				label("正在提取 PDF 文本…", 11, p.muted)
+			case view.failure != "":
+				label(view.failure, 11, p.amber).Style(style.Wrap(true))
+				actionButton("pdf-text-retry", "refresh", "重试读取文本", p, false).OnClick(func() {
+					s.requestPDFTextIndex(m)
+					m.publish()
+				})
+			case view.ready && view.text == "":
+				label("此页没有可搜索的文本层。", 11, p.muted)
+			case view.ready:
+				ui.Row().Style(style.Gap(8)).Children(func() {
+					ui.DynamicOn(func() bool {
+						_ = changes.Get()
+						return selectedPDFText(m) != ""
+					}, func(hasSelection bool) {
+						title := "复制本页文本"
+						if hasSelection {
+							title = "复制所选文本"
+						}
+						actionButton("pdf-copy-page-text", "copy", title, p, false).OnClick(func() {
+							s.copyTextToClipboard(window, firstNonEmpty(selectedPDFText(m), view.text), "")
+							s.refreshDesktop()
+						})
+					})
+					ui.Text(func() string {
+						_ = changes.Get()
+						if selected := selectedPDFText(m); selected != "" {
+							return fmt.Sprintf("已选 %d 个字符", len([]rune(selected)))
+						}
+						return ""
+					}).Style(style.FontSize(11), style.TextColor(p.blue))
+					label("在页面文字上拖动选择；扫描页需要 OCR 文本层才可搜索。", 11, p.muted).Style(style.Wrap(true))
+				})
+				ui.ScrollView().Style(style.Width(style.Fill), style.Height(132), style.Padding(8),
+					style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8),
+				).Children(func() {
+					label(view.text, 12, p.text).Style(style.Font("Consolas"), style.LineHeight(1.55), style.Wrap(true)).Selectable()
+				})
 			}
 		})
-		if m.textLoading {
-			label(c, "正在提取 PDF 文本…", 11, p.muted)
-		} else if m.textError != "" {
-			label(c, m.textError, 11, p.amber).Wrap()
-			if action(c, "pdf-text-retry", "refresh", "重试读取文本", p, false) {
-				s.requestPDFTextIndex(m)
-			}
-		} else if m.textIndex != nil && m.page >= 0 && m.page < len(m.textIndex.Pages) {
-			text := m.textIndex.Pages[m.page].Text
-			if text == "" {
-				label(c, "此页没有可搜索的文本层。", 11, p.muted)
-			} else {
-				ui.Row(c).Gap(8).Children(func() {
-					copyLabel := "复制本页文本"
-					copyText := text
-					if selected := selectedPDFText(m); selected != "" {
-						copyLabel = "复制所选文本"
-						copyText = selected
-						label(c, fmt.Sprintf("已选 %d 个字符", len([]rune(selected))), 11, p.blue)
-					}
-					if action(c, "pdf-copy-page-text", "copy", copyLabel, p, false) {
-						s.copyTextToClipboard(c.Services(), copyText, "")
-					}
-					label(c, "在页面文字上拖动选择；扫描页需要 OCR 文本层才可搜索。", 11, p.muted).Wrap()
-				})
-				ui.Scroll(c).FillWidth().Height(132).Padding(8).Background(p.surface).Border(1, p.line).Radius(8).Children(func() {
-					label(c, text, 12, p.text).Font("Consolas").LineHeight(1.55).Wrap().Selectable()
-				})
-			}
-		}
 	})
 }
 
@@ -689,9 +883,9 @@ func (s *app) drawPDFSearchHighlights(painter *ui.Painter, rect ui.Rect, m *nati
 		if matchIndex >= len(matches) || matches[matchIndex].start >= glyph.End {
 			continue
 		}
-		color := ui.RGBA(255, 205, 76, .42)
+		color := style.RGBA(255, 205, 76, .42)
 		if matches[matchIndex].index == m.searchResult {
-			color = ui.RGBA(53, 106, 230, .38)
+			color = style.RGBA(53, 106, 230, .38)
 		}
 		left := rect.X + float32(glyph.Left)*rect.W
 		top := rect.Y + float32(glyph.Top)*rect.H
@@ -711,7 +905,7 @@ func (s *app) drawPDFSearchHighlights(painter *ui.Painter, rect ui.Rect, m *nati
 			right := rect.X + float32(glyph.Right)*rect.W
 			bottom := rect.Y + float32(glyph.Bottom)*rect.H
 			if right > left && bottom > top {
-				painter.Fill(ui.Rect{X: left, Y: top, W: right - left, H: bottom - top}, ui.RGBA(80, 145, 255, .38), 1)
+				painter.Fill(ui.Rect{X: left, Y: top, W: right - left, H: bottom - top}, style.RGBA(80, 145, 255, .38), 1)
 			}
 		}
 	}

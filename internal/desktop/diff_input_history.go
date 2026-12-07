@@ -3,7 +3,6 @@ package desktop
 import (
 	"strings"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"silverwing-go/internal/tools"
 )
@@ -28,6 +27,7 @@ func (h *diffInputHistory) sync(value string) {
 		h.source = value
 		h.view.Buffer = editor.NewBufferPreservingLineEndings(value)
 		h.view.Buffer.SetMaxSourceBytes(tools.MaxTextBytes)
+		h.version = h.view.Buffer.Version()
 		return
 	}
 	if h.source != value {
@@ -45,7 +45,7 @@ func diffInputLF(value string) string {
 // pull is called before rendering controls so a native command is published
 // before another user action (including swapping sides) can change the source.
 func (s *app) pullDiffInput(state *toolPageState, value *string, h *diffInputHistory) {
-	if h.view.Buffer == nil || h.version == h.view.Buffer.Version() {
+	if h.view.Buffer == nil || h.version == h.view.Buffer.Version() || h.view.Composing() {
 		return
 	}
 	next := h.view.Buffer.OriginalText()
@@ -144,13 +144,5 @@ func (h *diffInputHistory) move(step int) (string, bool) {
 func (s *app) moveDiffInputHistory(value *string, history *diffInputHistory, step int) {
 	if _, ok := history.move(step); ok {
 		s.pullDiffInput(s.ensureToolState(), value, history)
-	}
-}
-
-func (s *app) bindDiffInputHistory(state *toolPageState, value *string, history *diffInputHistory, element ui.Element) {
-	// Leave the editor's native handler intact. Its transactions service
-	// both keyboard and system Edit-menu commands. Only find is a tool UI.
-	if element.Shortcut(ui.Cmd, ui.KeyF) {
-		history.search.toggle()
 	}
 }

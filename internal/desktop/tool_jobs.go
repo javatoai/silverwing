@@ -129,7 +129,7 @@ func (s *app) dispatchDeveloperToolJob(action application.Action) bool {
 				state.portInputError = "已有端口结束操作正在等待真实结果。"
 				state.portConfirm = false
 				if s.win != nil {
-					s.win.Invalidate()
+					s.publishDeveloperToolChange()
 				}
 				return true
 			}
@@ -171,7 +171,7 @@ func (s *app) dispatchDeveloperToolJob(action application.Action) bool {
 		state.portInputError = ""
 	}
 	if s.win != nil {
-		s.win.Invalidate()
+		s.publishDeveloperToolChange()
 	}
 	go s.runDeveloperToolJob(request)
 	return true
@@ -203,16 +203,14 @@ func (s *app) runDeveloperToolJob(request *developerToolJob) {
 		if window.IsDestroyed() {
 			return false
 		}
-		window.Update(func() {
+		s.postDesktop(window, func() {
+			defer s.publishDeveloperToolsView()
 			defer close(updateDone)
 			callback()
 		})
 		return true
 	}, func() {
 		s.finishDeveloperToolJob(request, result, err)
-		if !window.IsDestroyed() {
-			window.Invalidate()
-		}
 	}) {
 		return
 	}
@@ -381,7 +379,7 @@ func (s *app) applyDeveloperToolJobFailureToState(state *toolPageState, action a
 		}
 	}
 	if s.win != nil && !s.win.IsDestroyed() {
-		s.win.Invalidate()
+		s.publishDeveloperToolChange()
 	}
 }
 

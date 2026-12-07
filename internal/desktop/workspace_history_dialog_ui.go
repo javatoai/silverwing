@@ -6,6 +6,7 @@ import (
 
 	"silverwing-go/internal/domain"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,118 +22,143 @@ func (s *app) workspaceCommitHistoryDialogVisible(state *workspaceHistoryState) 
 	return exists
 }
 
-func (s *app) renderWorkspaceCommitHistoryDialog(c *ui.Context, p palette, state *workspaceHistoryState) {
+func (s *app) renderWorkspaceCommitHistoryDialog(p palette, state *workspaceHistoryState) {
 	if !s.workspaceCommitHistoryDialogVisible(state) {
-		if state != nil && state == s.workspaceUnit.state.workspaceHistory && state.Mode == "history" {
-			s.dismissWorkspaceHistory()
-		}
 		return
 	}
-	width, height := c.Size()
-	maxHeight := max(float32(1), min(float32(720), height-40))
-	dialog := ui.DialogBase(c.Key("workspace-commit-history-dialog"), &state.Open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .38))
-		panel.Width(max(float32(420), min(float32(920), width-40))).Height(maxHeight).
-			Padding(18).Gap(10).Background(p.surface).Border(1, p.line).Radius(16)
-		panel.OnShortcut(0, ui.KeyEscape, func() { s.closeWorkspaceCommitHistoryDialog(state) })
-		panel.Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					label(c, "提交历史", 17, p.text).FontWeight(600)
-					label(c, "主分支 "+firstNonEmpty(state.BaselineDisplayRef, state.BaselineRef)+" 之后的提交", 11, p.muted).SingleLine().Tooltip(state.BaselineDisplayRef)
-				})
-				if iconButtonRunning(c, "workspace-history-dialog-refresh", "refresh", "重新读取提交历史", p, state.HistoryLoading, state.HistoryLoading).Clicked() {
-					s.readWorkspaceHistoryPage(state, true)
-				}
-				if iconButton(c, "workspace-history-dialog-close", "close", "关闭", p).Clicked() {
-					s.closeWorkspaceCommitHistoryDialog(state)
-				}
-			})
-			ui.Divider(c)
-			s.renderWorkspaceHistoryPageError(c, p, state, "workspace-history-dialog")
-			if state.Error != "" {
-				ui.Box(c).FillWidth().Shrink(0).Padding(9, 11).Radius(8).Background(p.amberBg).Children(func() {
-					label(c, state.Error, 12, p.danger).Wrap().Selectable()
-				})
-				ui.Row(c).FillWidth().Justify(ui.End).Shrink(0).Children(func() {
-					if action(c, "workspace-history-dialog-retry", "refresh", "重试", p, state.HistoryLoading) {
-						s.readWorkspaceCommitHistoryDialog(state)
-					}
-				})
-				return
-			}
-			if state.HistoryLoading && len(state.Commits) == 0 {
-				ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
-					label(c, "获取中…", 12, p.muted)
-				})
-				return
-			}
-			if len(state.Commits) == 0 {
-				ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
-					text := "主分支之后没有提交。"
-					if state.HistoryPageError != "" {
-						text = "提交历史未完整读取。"
-					}
-					label(c, text, 12, p.muted)
-				})
-				return
-			}
-			state.HistoryList.Key = func(index int) any { return state.Commits[index].FullHash }
-			ui.List(c.Key("workspace-commit-history-list"), &state.HistoryList, len(state.Commits)).Grow(1).MinHeight(0).Padding(2, 4).Gap(2).Rows(func(row ui.ListRow) {
-				s.renderWorkspaceCommitHistoryRow(row.Context, p, state, row.Index, state.Commits[row.Index])
-			})
-			s.renderWorkspaceHistoryMore(c, p, state, "workspace-history-dialog")
-		})
-	})
-	if dialog.Dismissed() || !state.Open {
+	c := ui.Current()
+	changes := state.historyChanges()
+	isLoading := func() bool { changes.Get(); return state.HistoryLoading }
+	open := ui.NewSignal(true)
+	closeDialog := func() {
+		open.Set(false)
 		s.closeWorkspaceCommitHistoryDialog(state)
 	}
+	ui.DialogBaseDismiss(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, .38)))
+		panel.Key("workspace-commit-history-dialog").Style(
+			style.Width(func() float32 { return max(420, min(920, c.Size().Get().Width-40)) }),
+			style.Height(func() float32 { return max(1, min(720, c.Size().Get().Height-40)) }),
+			style.Padding(18), style.Gap(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(16),
+		)
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+				label("提交历史", 17, p.text).Style(style.FontWeight(600))
+				label("主分支 "+firstNonEmpty(state.BaselineDisplayRef, state.BaselineRef)+" 之后的提交", 11, p.muted).Style(style.SingleLine(true)).Tooltip(state.BaselineDisplayRef)
+			})
+			ui.DynamicOn(isLoading, func(loading bool) {
+				iconButtonRunning("workspace-history-dialog-refresh", "refresh", "重新读取提交历史", p, loading, loading).OnClick(func() {
+					s.readWorkspaceHistoryPage(state, true)
+				})
+			})
+			iconButton("workspace-history-dialog-close", "close", "关闭", p).OnClick(closeDialog)
+		})
+		ui.Divider()
+		s.renderWorkspaceHistoryPageError(p, state, "workspace-history-dialog")
+		ui.DynamicOn(func() string { changes.Get(); return state.Error }, func(problem string) {
+			if problem == "" {
+				return
+			}
+			ui.Box().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(9, 11), style.Radius(8), style.Background(p.amberBg)).Children(func() {
+				label(problem, 12, p.danger).Style(style.Wrap(true)).Selectable()
+			})
+			ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.NoShrink(true)).Children(func() {
+				action("workspace-history-dialog-retry", "refresh", "重试", p, false).Disabled(isLoading).OnClick(func() {
+					s.readWorkspaceCommitHistoryDialog(state)
+				})
+			})
+		})
+		ui.Show(func() bool { changes.Get(); return state.Error == "" }, func() {
+			s.renderWorkspaceHistoryList(p, state)
+			s.renderWorkspaceHistoryMore(p, state, "workspace-history-dialog")
+		})
+	}, closeDialog)
 }
 
-func (s *app) renderWorkspaceCommitHistoryRow(c *ui.Context, p palette, state *workspaceHistoryState, index int, commit domain.WorkspaceGitCommit) {
-	key := "workspace-commit-history-" + commit.FullHash
-	if commit.FullHash == "" {
-		key += string(rune(index + 1))
-	}
-	message, notice := state.historyCommitText(commit)
-	message = strings.TrimSpace(message)
-	expanded := state.ExpandedCommits[commit.FullHash]
-	shownMessage, long := workspaceCommitHistoryMessage(message, expanded)
-	ui.Column(c).FillWidth().Shrink(0).Padding(9, 10).Gap(6).Children(func() {
-		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					label(c, commit.ShortHash, 11, p.blue).FontWeight(600).NoWrap().Selectable()
-					label(c, workspaceCommitHistoryLocalTime(commit.CommittedAt), 10, p.muted).NoWrap()
-				})
-				label(c, shownMessage, 12, p.text).FillWidth().Wrap().Tooltip(message).Selectable()
-				if notice != "" {
-					label(c, notice, 10, p.amber).Wrap()
+func (s *app) renderWorkspaceHistoryList(p palette, state *workspaceHistoryState) {
+	changes := state.historyChanges()
+	ui.Show(func() bool { changes.Get(); return len(state.Commits) != 0 }, func() {
+		list := ui.List(func() []domain.WorkspaceGitCommit {
+			changes.Get()
+			return state.Commits
+		}, workspaceHistoryCommitKey, func(commit domain.WorkspaceGitCommit, row ui.ListRow) {
+			s.renderWorkspaceCommitHistoryRow(p, state, row, commit)
+		})
+		list.Key("workspace-commit-history-list").Style(style.Grow(1), style.MinHeight(0), style.Padding(2, 4), style.Gap(2))
+		state.HistoryList = list
+	}, func() {
+		ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Text(func() string {
+				changes.Get()
+				switch {
+				case state.HistoryLoading:
+					return "获取中…"
+				case state.HistoryPageError != "":
+					return "提交历史未完整读取。"
+				default:
+					return "主分支之后没有提交。"
 				}
-				if long || state.HistorySummaries {
-					toggleLabel := "展开提交信息"
-					if expanded {
-						toggleLabel = "收起"
-					}
-					if ui.Button(c.Key(key+"-expand"), toggleLabel).AlignSelf(ui.Start).Clicked() {
-						if state.ExpandedCommits == nil {
-							state.ExpandedCommits = make(map[string]bool)
-						}
-						state.ExpandedCommits[commit.FullHash] = !expanded
-						if !expanded {
-							s.readWorkspaceCommitMessage(state, commit.FullHash)
-						}
-					}
-				}
-			})
-			if ui.Button(c.Key(key+"-diff"), "查看差异").Tooltip("在全屏左右 Diff 中查看此提交").Clicked() {
-				s.openWorkspaceCommitDiff(state, commit)
-			}
+			}).Style(style.FontSize(12), style.TextColor(p.muted))
 		})
 	})
-	if index < len(state.Commits)-1 {
-		ui.Divider(c)
+}
+
+func (s *app) renderWorkspaceCommitHistoryRow(p palette, state *workspaceHistoryState, row ui.ListRow, commit domain.WorkspaceGitCommit) {
+	key := "workspace-commit-history-" + commit.FullHash
+	changes := state.historyChanges()
+	message := func() string {
+		changes.Get()
+		text, _ := state.historyCommitText(commit)
+		return strings.TrimSpace(text)
 	}
+	notice := func() string { changes.Get(); _, text := state.historyCommitText(commit); return text }
+	expanded := func() bool { changes.Get(); return state.ExpandedCommits[commit.FullHash] }
+	ui.Column().Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(9, 10), style.Gap(6)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Start)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					label(commit.ShortHash, 11, p.blue).Style(style.FontWeight(600), style.NoWrap(true)).Selectable()
+					label(workspaceCommitHistoryLocalTime(commit.CommittedAt), 10, p.muted).Style(style.NoWrap(true))
+				})
+				ui.Text(func() string {
+					shown, _ := workspaceCommitHistoryMessage(message(), expanded())
+					return shown
+				}).Style(style.FontSize(12), style.TextColor(p.text), style.Width(style.Fill), style.Wrap(true)).Tooltip(message).Selectable()
+				ui.Show(func() bool { return notice() != "" }, func() {
+					ui.Text(notice).Style(style.FontSize(10), style.TextColor(p.amber), style.Wrap(true))
+				})
+				ui.Show(func() bool {
+					_, long := workspaceCommitHistoryMessage(message(), false)
+					return long || state.HistorySummaries
+				}, func() {
+					ui.Button(func() string {
+						if expanded() {
+							return "收起"
+						}
+						return "展开提交信息"
+					}).Key(key + "-expand").Style(style.AlignSelf(style.Start)).OnClick(func() {
+						s.toggleWorkspaceCommitMessage(state, commit.FullHash)
+					})
+				})
+			})
+			ui.Button("查看差异").Key(key + "-diff").Tooltip("在全屏左右 Diff 中查看此提交").OnClick(func() {
+				s.openWorkspaceCommitDiff(state, commit)
+			})
+		})
+	})
+	ui.Show(func() bool { changes.Get(); return row.Index() < len(state.Commits)-1 }, func() { ui.Divider() })
+}
+
+func (s *app) toggleWorkspaceCommitMessage(state *workspaceHistoryState, hash string) {
+	if state.ExpandedCommits == nil {
+		state.ExpandedCommits = make(map[string]bool)
+	}
+	expanding := !state.ExpandedCommits[hash]
+	state.ExpandedCommits[hash] = expanding
+	if expanding {
+		s.readWorkspaceCommitMessage(state, hash)
+	}
+	state.publishHistoryView()
 }
 
 func workspaceCommitHistoryMessage(message string, expanded bool) (shown string, long bool) {
@@ -170,16 +196,13 @@ func (s *app) closeWorkspaceCommitHistoryDialog(state *workspaceHistoryState) {
 	if state == nil || state != s.workspaceUnit.state.workspaceHistory || state.Mode != "history" {
 		return
 	}
+	defer s.refreshDesktop()
 	t := s.taskUnit.currentTask()
-	hasFocus, focus := state.HasHistoryFocus, state.HistoryFocus
 	s.dismissWorkspaceHistory()
-	if hasFocus {
+	if state.HistoryOpener != "" {
 		s.workspaceUnit.state.workspaceReviewFocusReturn = &workspaceReviewFocusReturn{
-			Handle: focus, TaskID: t.id, TaskPath: t.path, TaskCreatedAt: t.createdAt, Page: s.page, deferOneFrame: true,
+			Key: state.HistoryOpener, TaskID: t.id, TaskPath: t.path, TaskCreatedAt: t.createdAt, Page: s.page,
 		}
-	}
-	if s.win != nil && !s.win.IsDestroyed() {
-		s.win.Invalidate()
 	}
 }
 
@@ -193,13 +216,10 @@ func (s *app) openWorkspaceCommitDiff(state *workspaceHistoryState, commit domai
 		return
 	}
 	commits := append([]domain.WorkspaceGitCommit(nil), state.Commits...)
-	var focus *ui.Handle
-	if state.HasHistoryFocus {
-		focus = &state.HistoryFocus
-	}
-	s.openWorkspaceReviewWithCommits(t, item, workspaceReviewCommits, nil, focus, commits, []string{commit.FullHash})
+	s.openWorkspaceReviewWithCommits(t, item, workspaceReviewCommits, nil, state.HistoryOpener, commits, []string{commit.FullHash})
 	if review := s.workspaceUnit.state.workspaceHistory; review != nil && review.Mode == "review" {
 		review.HistoryHeadSHA, review.HistoryBaselineSHA = state.HistoryHeadSHA, state.HistoryBaselineSHA
 		review.HistoryNextOffset, review.HistoryHasMore, review.HistorySummaries = state.HistoryNextOffset, state.HistoryHasMore, state.HistorySummaries
+		review.publishHistoryView()
 	}
 }

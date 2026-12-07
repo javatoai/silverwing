@@ -20,22 +20,26 @@ func TestGenbuBuildLogPollsEveryTwoSecondsWhileOpen(t *testing.T) {
 	if !d.followTail || first.action.Payload["tailLines"] != 1000 {
 		t.Fatal("log opens without the default follow state or tail")
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		s.renderGenbuReadDialogs(c, setTheme(c, false))
-	}, 980, 650)
-	request := d.logRequest
+	tester := ui.NewTester(func() {
+		s.renderGenbuReadDialogs(setTheme(false))
+	}, float32(980), float32(650))
+	request, deadline := d.logRequest, d.nextPoll
 	tester.Advance(2 * time.Second)
 	if d.logRequest != request || first.ctx.Err() != nil {
 		t.Fatal("poll interrupted an active read")
 	}
+	if d.nextPoll.Sub(deadline) != genbuBuildLogPollInterval {
+		t.Fatal("poll did not schedule the next two-second deadline")
+	}
 
 	cancelGenbuRead(&d.logRequest)
 	d.followTail, d.tail = false, " 25 "
-	tester.Advance(1999 * time.Millisecond)
+	// The retained tester advances one display frame after each Advance.
+	tester.Advance(1900 * time.Millisecond)
 	if d.logRequest != nil {
 		t.Fatal("log was refreshed before the two-second interval")
 	}
-	tester.Advance(time.Millisecond)
+	tester.Advance(100 * time.Millisecond)
 	second := genbuAwaitRead(t, calls)
 	if second.action.Payload["tailLines"] != 1000 || d.tail != " 25 " {
 		t.Fatal("poll used or rewrote an unapplied tail input")

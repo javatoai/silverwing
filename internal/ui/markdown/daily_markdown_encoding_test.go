@@ -2,6 +2,7 @@ package markdownui
 
 import (
 	"context"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 	"strings"
@@ -15,7 +16,7 @@ func TestDailyGeneratedLinksAndResourcesKeepLiteralEntities(t *testing.T) {
 			opts := EditorOptions{OnImportResources: func(_ context.Context, _ ImportRequest, complete func(ImportResult, error)) {
 				complete(ImportResult{Resources: []ImportedResource{{Target: "doc.assets/a&copy;.png", Text: "&copy;", Image: true}}}, nil)
 			}}
-			v := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, s, opts).Fill() }, 800, 500)
+			v := ui.NewTester(func() { MarkdownEditor(s, opts).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 800, 500)
 			s.native.Focus()
 			v.Frame()
 			target := "https://example.com/a&copy;"
@@ -60,7 +61,7 @@ func TestDailyLinkSelectionDoesNotReencodeExistingMarkdown(t *testing.T) {
 		for _, kind := range []string{"command", "url-paste", "dialog"} {
 			t.Run(source+kind, func(t *testing.T) {
 				s := NewEditorState(Document{ID: "selected-raw", Source: source})
-				v := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, s, EditorOptions{}).Fill() }, 800, 500)
+				v := ui.NewTester(func() { MarkdownEditor(s, EditorOptions{}).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 800, 500)
 				s.native.SetSelection(0, len(source))
 				s.native.Focus()
 				v.Frame()
@@ -82,8 +83,8 @@ func TestDailyLinkSelectionDoesNotReencodeExistingMarkdown(t *testing.T) {
 					if !ok {
 						t.Fatal("insert dialog missing")
 					}
-					v.Press(button.X+button.W/2, button.Y+button.H/2)
-					v.Release(button.X+button.W/2, button.Y+button.H/2)
+					v.Press(ui.Point{X: button.X + button.W/2, Y: button.Y + button.H/2}, 0)
+					v.Release(ui.Point{X: button.X + button.W/2, Y: button.Y + button.H/2})
 				}
 				plain := func(source string) string {
 					d := parser.Parse(source)
@@ -120,7 +121,7 @@ func TestDailyLocalImageTypedPathKeepsDefaultVisibleDescription(t *testing.T) {
 		description = r.Text
 		complete(ImportResult{Resources: []ImportedResource{{Target: "doc.assets/photo.png", Text: "photo.png", Image: true}}}, nil)
 	}}
-	v := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, s, opts).Fill() }, 800, 500)
+	v := ui.NewTester(func() { MarkdownEditor(s, opts).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 800, 500)
 	s.native.SetSelection(0, len(source))
 	s.native.Focus()
 	v.Frame()
@@ -133,8 +134,8 @@ func TestDailyLocalImageTypedPathKeepsDefaultVisibleDescription(t *testing.T) {
 	if !ok {
 		t.Fatal("image panel missing")
 	}
-	v.Press(button.X+button.W/2, button.Y+button.H/2)
-	v.Release(button.X+button.W/2, button.Y+button.H/2)
+	v.Press(ui.Point{X: button.X + button.W/2, Y: button.Y + button.H/2}, 0)
+	v.Release(ui.Point{X: button.X + button.W/2, Y: button.Y + button.H/2})
 	if description != "a & b" {
 		t.Fatalf("local image default description lost: %q", description)
 	}
@@ -163,7 +164,7 @@ func TestDailyResourceAndHTMLCannotDamageUnselectedStyle(t *testing.T) {
 			}, ReadClipboard: func(context.Context) (ClipboardContent, error) {
 				return ClipboardContent{Text: "heading", HTML: "<h2>heading</h2>"}, nil
 			}}
-			v := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, s, opts).Fill() }, 800, 500)
+			v := ui.NewTester(func() { MarkdownEditor(s, opts).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 800, 500)
 			s.native.SetSelection(3, 11)
 			s.native.Focus()
 			v.Frame()
@@ -191,7 +192,7 @@ func TestDailyHTMLPasteMergesAnIdenticalInheritedStyle(t *testing.T) {
 			opts := EditorOptions{ReadClipboard: func(context.Context) (ClipboardContent, error) {
 				return ClipboardContent{Text: "mid", HTML: row.html}, nil
 			}}
-			v := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, s, opts).Fill() }, 800, 500)
+			v := ui.NewTester(func() { MarkdownEditor(s, opts).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 800, 500)
 			s.native.SetSelection(row.at, row.at)
 			s.native.Focus()
 			v.Frame()

@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"time"
+
 	"errors"
 	"fmt"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"silverwing-go/internal/production"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -43,11 +46,11 @@ func TestProductionConflictPromptCopyAndRecoveryLayout(t *testing.T) {
 					v.ActiveStep = productionIntentStep(&b)
 					v.Branch, v.Error, v.Message = "feature/not-the-conflict", b.Message, b.Message
 					s.win = &mygo.Window{}
-					tester := ui.NewTester(func(c *ui.Context) {
-						p := setTheme(c, dark)
-						ui.Row(c).Fill().AlignItems(ui.Stretch).Background(p.bg).Children(func() { s.sidebar(c, p, true); s.renderProductionPage(c, p) })
-						s.renderConfirmationDialog(c, p)
-					}, width, 1300)
+					tester := ui.NewTesterWith(func() {
+						p := setTheme(dark)
+						ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch), style.Background(p.bg)).Children(func() { s.sidebar(p, true); s.renderProductionPage(p) })
+						s.renderConfirmationDialog(p)
+					}, float32(width), float32(1300), ui.TesterOptions{Now: time.Now()})
 					prompt := productionConflictSummary(b)
 					count := 0
 					for _, text := range tester.Texts() {
@@ -95,6 +98,7 @@ func TestProductionConflictPromptCopyAndRecoveryLayout(t *testing.T) {
 						t.Fatal("Esc changed the merge")
 					}
 					v.Busy = true
+					s.publishProductionPresentation()
 					tester.Frame()
 					if err := tester.Click("撤回合并"); err != nil {
 						t.Fatal(err)
@@ -171,6 +175,7 @@ func TestProductionAbortUsesConfirmedPayloadAndStopsAfterSuccess(t *testing.T) {
 		t.Fatal("default Enter confirmed destructive operation")
 	}
 	s.confirmProductionAbort(v, b)
+	s.publishProductionPresentation()
 	tester.Frame()
 	s.win = nil
 	if err := tester.Click("放弃修改并撤回"); err != nil {

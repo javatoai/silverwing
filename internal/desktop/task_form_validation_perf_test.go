@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 )
@@ -28,30 +30,32 @@ func taskFormValidationFixture(n int) *app {
 	return s
 }
 
-func TestTaskFormRenderSynchronizationsDeferCompleteValidation(t *testing.T) {
+func TestTaskFormRetainedFramesDeferValidationUntilPublication(t *testing.T) {
 	s := taskFormValidationFixture(1000)
 	form := s.taskUnit.state.taskCreation
+	tester := ui.NewTester(func() { s.renderTaskCreationDialog(setTheme(false)) }, 960, 800)
 	preview := form.preview
-	form.renderingInputs = true
+	if preview == nil {
+		t.Fatal("opening the retained form discarded an unchanged preview")
+	}
 	module := form.moduleData["s"][form.moduleOrder["s"][0]]
 	module.BaseRef = "origin/changed"
 	for i := 0; i < 1000; i++ {
-		s.syncTaskCreationDraft()
+		tester.Frame()
 	}
 	if form.preview != preview {
-		t.Fatal("input synchronization repeatedly validated the complete form")
+		t.Fatal("passive frames revalidated the whole form before a publication")
 	}
-	s.checkTaskCreationPreviewSignature()
-	form.renderingInputs = false
+	s.publishTaskCreationView()
 	if form.preview != nil || form.phase != "editing" {
-		t.Fatal("single post-input validation missed changed module base ref")
+		t.Fatal("single retained publication missed changed module base ref")
 	}
 	payload, _ := s.taskCreationPayload()
 	form.preview = s.snapshotTaskCreationPreview(payload)
 	module.TargetBranch = "feature/changed"
 	s.syncTaskCreationDraft()
 	if form.preview != nil {
-		t.Fatal("non-render synchronization lost its complete validation contract")
+		t.Fatal("explicit draft synchronization missed a changed target branch")
 	}
 }
 
@@ -139,15 +143,11 @@ func BenchmarkTaskFormValidation(b *testing.B) {
 		s := taskFormValidationFixture(n)
 		form := s.taskUnit.state.taskCreation
 		_, _ = s.taskCreationObserverFingerprint(form)
-		b.Run(fmt.Sprintf("render-sync-and-one-signature/%d", n), func(b *testing.B) {
+		b.Run(fmt.Sprintf("publish-draft-and-one-signature/%d", n), func(b *testing.B) {
+			form.view = newTaskCreationView(form, s.ensureTaskCreationRequirements())
 			b.ReportAllocs()
 			for b.Loop() {
-				form.renderingInputs = true
-				for i := 0; i < n; i++ {
-					s.syncTaskCreationDraft()
-				}
-				s.checkTaskCreationPreviewSignature()
-				form.renderingInputs = false
+				s.publishTaskCreationView()
 			}
 		})
 		b.Run(fmt.Sprintf("observer-config-warm/%d", n), func(b *testing.B) {

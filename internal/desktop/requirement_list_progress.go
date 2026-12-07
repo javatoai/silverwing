@@ -22,7 +22,8 @@ type requirementListProgressState struct {
 	lastSequence               uint64
 	failures                   []string
 	message, notificationError string
-	scroll                     ui.ScrollState
+	scroll                     *ui.ScrollState
+	presentation               *ui.Signal[requirementProgressDialogContent]
 }
 
 func (s *app) requirementListProgressCurrent(p *requirementListProgressState) bool {
@@ -129,7 +130,7 @@ func (s *app) bindRequirementListProgress(request *requirementListJob) {
 		if win == nil || win.IsDestroyed() || request.ctx.Err() != nil {
 			return
 		}
-		win.Update(func() { s.applyRequirementListProgress(request, event) })
+		s.postDesktop(win, func() { s.applyRequirementListProgress(request, event) })
 	}
 }
 
@@ -198,11 +199,11 @@ func (s *app) finishRequirementListProgress(request *requirementListJob) {
 	}
 }
 
-func (s *app) renderRequirementListProgressNotification(c *ui.Context) {
+func (s *app) renderRequirementListProgressNotification() {
 	message, failure := "", ""
 	if p := s.requirementUnit.state.requirementListProgress; s.requirementListProgressCurrent(p) {
-		s.operationNotifications.present(c, "requirement-list-result", &p.message, &p.notificationError)
+		s.operationNotifications.present("requirement-list-result", &p.message, &p.notificationError)
 		return
 	}
-	s.operationNotifications.present(c, "requirement-list-result", &message, &failure)
+	s.operationNotifications.present("requirement-list-result", &message, &failure)
 }

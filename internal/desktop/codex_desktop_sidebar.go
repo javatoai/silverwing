@@ -17,7 +17,6 @@ const (
 
 type codexDesktopSidebarWindow interface {
 	Update(func())
-	Invalidate()
 	IsDestroyed() bool
 }
 
@@ -25,9 +24,8 @@ type codexDesktopReadIntent uint8
 
 const (
 	codexDesktopReadPeriodic codexDesktopReadIntent = iota
-	codexDesktopReadActivate
-	codexDesktopReadRetry
-	codexDesktopReadDismiss
+	codexDesktopReadRefresh
+	codexDesktopReadMenu
 	codexDesktopReadSettled
 )
 
@@ -40,15 +38,15 @@ type codexDesktopRead struct {
 // and status reads. A confirmed operation may need to start a new process
 // after it has already exited the old one, so it has its own deadline.
 type codexDesktopSidebar struct {
-	window         codexDesktopSidebarWindow
-	watch          context.Context
-	stop           context.CancelFunc
-	workers        sync.WaitGroup
-	status         application.CodexDesktopStatus
-	read           *codexDesktopRead
-	action         string
-	failure        string
-	hoverDismissed bool
+	window        codexDesktopSidebarWindow
+	watch         context.Context
+	stop          context.CancelFunc
+	workers       sync.WaitGroup
+	status        application.CodexDesktopStatus
+	read          *codexDesktopRead
+	action        string
+	failure       string
+	menuRequested bool
 }
 
 func (s *app) startCodexDesktopSidebar(window codexDesktopSidebarWindow, newTicker func(time.Duration) (<-chan time.Time, func())) {
@@ -88,7 +86,8 @@ func (s *app) startCodexDesktopSidebar(window codexDesktopSidebarWindow, newTick
 func (s *app) stopCodexDesktopSidebar() {
 	if state := s.codexDesktop; state != nil {
 		state.stop()
-		s.setCodexDesktopMenu(false)
+		state.menuRequested = false
+		s.publishCodexDesktopSidebar()
 	}
 }
 
@@ -97,7 +96,7 @@ func (s *app) closeCodexDesktopSidebar(ctx context.Context) error {
 	if state == nil {
 		return nil
 	}
-	s.stopCodexDesktopSidebar()
+	state.stop()
 	done := make(chan struct{})
 	go func() {
 		state.workers.Wait()
@@ -129,6 +128,7 @@ func (s *app) readCodexDesktopStatus(state *codexDesktopSidebar, intent codexDes
 	ctx, cancel := context.WithTimeout(state.watch, codexDesktopReadTimeout)
 	read := &codexDesktopRead{intent: intent, cancel: cancel}
 	state.read = read
+	s.publishCodexDesktopSidebar()
 	backend, window := s.backend, state.window
 	state.workers.Go(func() {
 		defer cancel()
@@ -143,33 +143,24 @@ func (s *app) readCodexDesktopStatus(state *codexDesktopSidebar, intent codexDes
 		if state.watch.Err() != nil || window.IsDestroyed() {
 			return
 		}
-		window.Update(func() {
+		s.postDesktop(window, func() {
 			if s.codexDesktopCurrent(state) && state.read == read {
 				state.read = nil
 				state.status = status
 				s.applyCodexDesktopStatus(state, intent, previous)
+				s.publishCodexDesktopSidebar()
 			}
 		})
 	})
 }
 
 func (s *app) applyCodexDesktopStatus(state *codexDesktopSidebar, intent codexDesktopReadIntent, previous application.CodexDesktopStatus) {
-	if intent == codexDesktopReadPeriodic || intent == codexDesktopReadDismiss || intent == codexDesktopReadSettled {
-		if previous.State != state.status.State || previous.Identity != state.status.Identity {
-			s.setCodexDesktopMenu(false)
-		}
-		return
-	}
-	if s.settingsUnit.state.settingsPickerBusy {
-		return
-	}
-	switch state.status.State {
-	case "running", "not-installed", "unknown":
+	if intent == codexDesktopReadMenu && !s.settingsUnit.state.settingsPickerBusy && state.status.State != "unsupported" {
 		s.setCodexDesktopMenu(true)
-	case "stopped":
-		if intent == codexDesktopReadActivate && previous.State == "stopped" {
-			s.runCodexDesktopOperation(state, "start", "")
-		}
+		return
+	}
+	if previous.State != state.status.State || previous.Identity != state.status.Identity {
+		s.setCodexDesktopMenu(false)
 	}
 }
 
@@ -188,7 +179,8 @@ func (s *app) runCodexDesktopOperation(state *codexDesktopSidebar, operation, id
 		action.Payload = map[string]any{"identity": identity, "confirmed": true}
 	}
 	backend, window := s.backend, state.window
-	window.Invalidate()
+	s.publishCodexDesktopSidebar()
+	s.refreshDesktop()
 	state.workers.Go(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), codexDesktopOperationTimeout)
 		defer cancel()
@@ -196,7 +188,7 @@ func (s *app) runCodexDesktopOperation(state *codexDesktopSidebar, operation, id
 		if state.watch.Err() != nil || window.IsDestroyed() {
 			return
 		}
-		window.Update(func() {
+		s.postDesktop(window, func() {
 			if !s.codexDesktopCurrent(state) {
 				return
 			}

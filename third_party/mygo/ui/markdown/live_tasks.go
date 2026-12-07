@@ -23,7 +23,7 @@ func (s *EditorState) taskAt(x, y float32) *editorTaskPress {
 		return nil
 	}
 	x, y = x+s.rect.X, y+s.rect.Y
-	if !s.rect.Contains(x, y) {
+	if !s.rect.Contains(ui.Point{X: x, Y: y}) {
 		return nil
 	}
 	d := s.view.doc
@@ -50,7 +50,7 @@ func (s *EditorState) taskAt(x, y float32) *editorTaskPress {
 			for _, box := range run.layout.SelectionRects(ui.TextInputRange{Start: run.unitForSource(mark), End: run.unitForSource(mark + 3)}) {
 				box.X += run.rect.X
 				box.Y += run.rect.Y
-				if box.Contains(x, y) {
+				if box.Contains(ui.Point{X: x, Y: y}) {
 					return &editorTaskPress{mark: mark, version: s.snapshot.Version()}
 				}
 			}
@@ -72,16 +72,16 @@ func (s *EditorState) beginTaskDrag(press *editorTaskPress) {
 	s.frozenStart, s.frozenEnd = s.activeStart, s.activeEnd
 }
 
-func taskDragged(press *editorTaskPress, ev ui.InputEvent) bool {
+func taskDragged(press *editorTaskPress, ev editorInputEvent) bool {
 	dx, dy := ev.X-press.x, ev.Y-press.y
 	return dx*dx+dy*dy > 16
 }
 
-func (s *EditorState) taskPointer(ev ui.InputEvent) bool {
+func (s *EditorState) taskPointer(ev editorInputEvent) bool {
 	switch ev.Kind {
-	case ui.InputKeyDown, ui.InputSelect:
+	case editorKeyDown, editorSelect:
 		s.pressedTask = nil
-	case ui.InputPointerDown:
+	case editorPointerDown:
 		s.pressedTask = nil
 		if ev.Button != 0 || ev.Mods != 0 || ev.Clicks > 1 {
 			return false
@@ -94,14 +94,14 @@ func (s *EditorState) taskPointer(ev ui.InputEvent) bool {
 			s.focusRequest = true
 			return true
 		}
-	case ui.InputPointerMove:
+	case editorPointerMove:
 		if press := s.pressedTask; press != nil {
 			if !taskDragged(press, ev) {
 				return true
 			}
 			s.beginTaskDrag(press) // the normal move path extends this selection
 		}
-	case ui.InputPointerUp:
+	case editorPointerUp:
 		press := s.pressedTask
 		if press == nil || ev.Button != 0 {
 			return false

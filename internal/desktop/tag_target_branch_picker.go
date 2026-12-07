@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"silverwing-go/internal/application"
+	"silverwing-go/internal/domain"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -28,31 +31,60 @@ func cancelTagTargetBranchChoices(picker *tagTargetBranchPickerState) {
 	picker.Cancel, picker.Loading, picker.RequestKey = nil, false, ""
 }
 
+func (picker *tagTargetBranchPickerState) readingRemotes() bool {
+	return picker.Loading && picker.Remote == ""
+}
+
+func (s *app) tagTargetSoleRemote(state *tagTargetViewState) string {
+	picker := &state.Choices
+	if !sameTaskRepositoryPath(picker.RepositoryRoot, s.tagTargetRepositoryRoot(state)) {
+		return ""
+	}
+	return soleGitRemote(picker.Remotes)
+}
+
+func (s *app) tagTargetRepositoryRoot(state *tagTargetViewState) string {
+	if state.Workspace.Record.Strategy == domain.WorkspaceIndependentClone {
+		return state.Workspace.Path
+	}
+	return s.repositoryRootPath(state.Workspace.Record.RepositoryID)
+}
+
 func (s *app) requestTagTargetBranchChoices(state *tagTargetViewState, remote string, force bool) {
-	if s.releaseUnit.state.tagTarget != state || state.Saving || !state.Open || !s.tagTargetIdentityCurrent(state) || s.backend == nil {
+	window := s.win
+	if window == nil || window.IsDestroyed() || s.releaseUnit.state.tagTarget != state || state.Saving ||
+		!state.Open || !s.tagTargetIdentityCurrent(state) || s.backend == nil {
 		return
 	}
 	picker := &state.Choices
 	cancelTagTargetBranchChoices(picker)
 	picker.Remote, picker.Loading, picker.Error = remote, true, ""
 	picker.Branches = nil
-	picker.RepositoryRoot = s.repositoryRootPath(state.Workspace.Record.RepositoryID)
+	root := s.tagTargetRepositoryRoot(state)
+	if !sameTaskRepositoryPath(picker.RepositoryRoot, root) {
+		picker.Remotes = nil
+	}
+	picker.RepositoryRoot = root
 	picker.RequestKey = newDesktopEditorID("tag-target-choices")
 	payload := map[string]any{"repositoryId": state.Workspace.Record.RepositoryID, "force": force, "requestKey": picker.RequestKey}
 	if remote != "" {
 		payload["remote"] = remote
 	}
 	action := application.Action{Kind: "repository.choices", TaskID: state.TaskID, ServiceID: state.Workspace.ServiceID, ModuleID: state.Workspace.ModuleID, Payload: payload}
+	if state.Workspace.Record.Strategy == domain.WorkspaceIndependentClone {
+		action.Path = root
+		payload["taskCreatedAt"] = state.TaskCreatedAt
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	picker.Cancel = cancel
 	backend := s.backend
 	go func() {
 		defer cancel()
 		result, err := backend.Dispatch(ctx, action)
-		if s.win == nil || s.win.IsDestroyed() {
+		if window.IsDestroyed() {
 			return
 		}
-		s.win.Update(func() { s.applyTagTargetBranchChoices(action, result, err) })
+		s.postDesktop(window, func() { s.applyTagTargetBranchChoices(action, result, err) })
 	}()
 }
 
@@ -60,6 +92,10 @@ func (s *app) applyTagTargetBranchChoices(action application.Action, result appl
 	state := s.releaseUnit.state.tagTarget
 	if state == nil || !state.Open || state.Saving || !s.tagTargetIdentityCurrent(state) || action.Kind != "repository.choices" ||
 		action.TaskID != state.TaskID || action.ServiceID != state.Workspace.ServiceID || action.ModuleID != state.Workspace.ModuleID {
+		return
+	}
+	if state.Workspace.Record.Strategy == domain.WorkspaceIndependentClone &&
+		(!sameTaskRepositoryPath(action.Path, state.Workspace.Path) || payloadString(action.Payload, "taskCreatedAt") != state.TaskCreatedAt) {
 		return
 	}
 	picker := &state.Choices
@@ -79,7 +115,8 @@ func (s *app) applyTagTargetBranchChoices(action application.Action, result appl
 			responseRemote = *choices.Remote
 		}
 		if err != nil || choices.RepositoryID != state.Workspace.Record.RepositoryID || responseRemote != picker.Remote ||
-			!sameTaskRepositoryPath(choices.RootPath, picker.RepositoryRoot) || !sameTaskRepositoryPath(picker.RepositoryRoot, s.repositoryRootPath(choices.RepositoryID)) {
+			!sameTaskRepositoryPath(choices.RootPath, picker.RepositoryRoot) || !sameTaskRepositoryPath(picker.RepositoryRoot, s.tagTargetRepositoryRoot(state)) {
+			picker.Remotes = nil
 			picker.Error = "分支候选与当前仓库或远程不一致，请重新读取。"
 			return
 		}
@@ -90,6 +127,8 @@ func (s *app) applyTagTargetBranchChoices(action application.Action, result appl
 				picker.Branches = append(picker.Branches, branch)
 			}
 		}
+	} else {
+		picker.Remotes = nil
 	}
 	if readErr != nil {
 		if !errors.Is(readErr, context.Canceled) {
@@ -103,65 +142,131 @@ func (s *app) applyTagTargetBranchChoices(action application.Action, result appl
 	}
 	picker.Error = ""
 	if picker.Remote == "" && len(picker.Remotes) > 0 && picker.Open {
-		s.requestTagTargetBranchChoices(state, picker.Remotes[0], false)
+		force, _ := action.Payload["force"].(bool)
+		s.requestTagTargetBranchChoices(state, tagTargetPreferredRemote(state), force)
 	}
 }
 
-func (s *app) renderTagTargetBranchPicker(c *ui.Context, p palette, state *tagTargetViewState) {
+func tagTargetPreferredRemote(state *tagTargetViewState) string {
+	remotes := state.Choices.Remotes
+	if len(remotes) == 0 {
+		return ""
+	}
+	if remote, _, qualified := strings.Cut(strings.TrimSpace(state.Draft), "/"); qualified && containsString(remotes, remote) {
+		return remote
+	}
+	if remote := state.Workspace.Record.PushRemote; containsString(remotes, remote) {
+		return remote
+	}
+	return remotes[0]
+}
+
+func (s *app) renderTagTargetBranchPicker(p palette, state *tagTargetViewState) {
 	picker := &state.Choices
-	ui.Row(c).Gap(8).Children(func() {
-		if toolButtonWithEnabled(c, "tag-target-branches", "选择远端分支", p, false, !state.Saving && !s.busy) {
+	changes := s.desktopState().changes
+	open := func() bool {
+		changes.Get()
+		return picker.Open
+	}
+	loading := func() bool {
+		changes.Get()
+		return picker.Loading
+	}
+	saving := func() bool {
+		changes.Get()
+		return state.Saving
+	}
+	ui.Row().Style(style.Gap(8)).Children(func() {
+		reactiveToolButton("tag-target-branches", "选择远端分支", p, false, func() bool {
+			return !saving() && !s.busy
+		}).OnClick(func() {
 			picker.Open = !picker.Open
 			if picker.Open {
-				remote := firstNonEmpty(taskBranchRemote(state.Draft), state.Workspace.Record.PushRemote)
-				s.requestTagTargetBranchChoices(state, remote, false)
-			} else {
+				if !picker.Loading {
+					remote := tagTargetPreferredRemote(state)
+					if !sameTaskRepositoryPath(picker.RepositoryRoot, s.tagTargetRepositoryRoot(state)) {
+						remote = ""
+					}
+					s.requestTagTargetBranchChoices(state, remote, false)
+				}
+			} else if !picker.readingRemotes() {
 				cancelTagTargetBranchChoices(picker)
 			}
-		}
-		if picker.Open && toolButtonWithEnabled(c, "tag-target-branches-refresh", "刷新分支", p, false, !state.Saving && !picker.Loading) {
-			s.requestTagTargetBranchChoices(state, picker.Remote, true)
-		}
-	})
-	if !picker.Open {
-		return
-	}
-	ui.Column(c).FillWidth().Gap(6).Padding(8).Border(1, p.line).Radius(8).Children(func() {
-		if len(picker.Remotes) > 1 || len(picker.Remotes) == 1 && picker.Remotes[0] != picker.Remote {
-			ui.Row(c).Gap(5).Wrap().Children(func() {
-				for _, value := range picker.Remotes {
-					remote := value
-					if toolButtonWithEnabled(c, "tag-target-remote-"+remote, remote, p, picker.Remote == remote, !state.Saving) {
-						state.Draft = taskRemoteBranchRef(remote, state.Draft)
-						s.requestTagTargetBranchChoices(state, remote, false)
-					}
-				}
+			s.refreshDesktop()
+		})
+		ui.Show(open, func() {
+			reactiveToolButton("tag-target-branches-refresh", "刷新分支", p, false, func() bool {
+				return !saving() && !loading()
+			}).OnClick(func() {
+				s.requestTagTargetBranchChoices(state, "", true)
+				s.refreshDesktop()
 			})
+		})
+	})
+	ui.Show(open, func() {
+		// Keep the input mounted when the background request or match list changes.
+		query := ui.NewSignal(picker.Query)
+		type branchChoice struct {
+			index      int
+			ref, title string
 		}
-		ui.TextInput(c.Key("tag-target-branch-query"), &picker.Query).FillWidth().Height(32).Label("筛选测试目标分支").Placeholder("搜索远端分支").Disabled(state.Saving)
-		if picker.Loading {
-			label(c, "正在读取远端分支…", 11, p.muted)
-		}
-		if picker.Error != "" {
-			label(c, picker.Error, 12, p.danger).Wrap()
-		}
-		ui.Scroll(c).FillWidth().MaxHeight(150).Gap(3).Children(func() {
-			query := strings.ToLower(strings.TrimSpace(picker.Query))
-			visible := 0
-			for index, value := range picker.Branches {
-				branch := value
-				if query != "" && !strings.Contains(strings.ToLower(branch), query) {
-					continue
-				}
-				visible++
-				if toolButtonWithEnabled(c, fmt.Sprintf("tag-target-branch-%d", index), branch, p, state.Draft == branch, !state.Saving && !picker.Loading) {
-					state.Draft, state.Error, picker.Open = branch, "", false
-					cancelTagTargetBranchChoices(picker)
+		filtered := ui.NewMemoFunc(func() []branchChoice {
+			changes.Get()
+			value := strings.ToLower(strings.TrimSpace(query.Get()))
+			soleRemote := s.tagTargetSoleRemote(state)
+			var choices []branchChoice
+			for index, branch := range picker.Branches {
+				title := displayGitBranch(branch, soleRemote)
+				if value == "" || strings.Contains(strings.ToLower(title), value) {
+					choices = append(choices, branchChoice{index: index, ref: branch, title: title})
 				}
 			}
-			if visible == 0 && !picker.Loading && picker.Error == "" {
-				label(c, "没有匹配的远端分支，可直接输入完整 remote/branch。", 11, p.muted).Wrap()
-			}
+			return choices
+		}, slices.Equal)
+		ui.Column().Style(style.Width(style.Fill), style.Gap(6), style.Padding(8), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8)).Children(func() {
+			ui.Show(func() bool { changes.Get(); return len(picker.Remotes) > 1 }, func() {
+				ui.Row().Style(style.Gap(5), style.Wrap(true)).Children(func() {
+					ui.For(func() []string { changes.Get(); return picker.Remotes }, func(remote string) string { return remote }, func(remote string) {
+						ui.DynamicOn(func() bool { changes.Get(); return picker.Remote == remote }, func(active bool) {
+							reactiveToolButton("tag-target-remote-"+remote, remote, p, active, func() bool { return !saving() }).OnClick(func() {
+								state.Draft = taskRemoteBranchRef(remote, state.Draft)
+								s.requestTagTargetBranchChoices(state, remote, false)
+								s.refreshDesktop()
+							})
+						})
+					})
+				})
+			})
+			ui.TextInput(query).Placeholder("搜索远端分支").OnChange(func() { picker.Query = query.Peek() }).
+				Key("tag-target-branch-query").Style(style.Width(style.Fill), style.Height(32)).Label("筛选测试目标分支").Disabled(saving)
+			ui.Show(loading, func() { label("正在读取远端分支…", 11, p.muted) })
+			ui.Show(func() bool { changes.Get(); return picker.Error != "" }, func() {
+				ui.Text(func() string { changes.Get(); return picker.Error }).Style(style.FontSize(12), style.TextColor(p.danger), style.Wrap(true))
+			})
+			ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(150), style.Gap(3)).Children(func() {
+				ui.For(filtered, func(choice branchChoice) string { return choice.ref }, func(choice branchChoice) {
+					ui.DynamicOn(func() bool { changes.Get(); return state.Draft == choice.ref }, func(active bool) {
+						reactiveToolButton(fmt.Sprintf("tag-target-branch-%d", choice.index), choice.title, p, active, func() bool {
+							return !saving() && !loading()
+						}).OnClick(func() {
+							state.Draft, state.Error, picker.Open = choice.ref, "", false
+							cancelTagTargetBranchChoices(picker)
+							s.refreshDesktop()
+						})
+					})
+				})
+				ui.Show(func() bool {
+					return !loading() && picker.Error == "" && len(filtered.Get()) == 0
+				}, func() {
+					ui.Text(func() string {
+						changes.Get()
+						if s.tagTargetSoleRemote(state) != "" {
+							return "没有匹配的远端分支，可直接输入分支名。"
+						}
+						return "没有匹配的远端分支，可直接输入完整 remote/branch。"
+					}).Style(style.FontSize(11), style.TextColor(p.muted), style.Wrap(true))
+				})
+			})
 		})
 	})
 }

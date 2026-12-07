@@ -98,19 +98,27 @@ func (s *app) seedMaterialTextEditor(taskID, path string, content documents.Cont
 		state.view = &codeeditor.State{Buffer: buffer, Label: filepath.Base(path), LineNumbers: codeeditor.LineNumbersOn}
 		state.source, state.version = source, buffer.Version()
 	}
-	state.view.OnCompositionChanged = func(composing bool) {
-		if s.materialTextBindingCurrent(state) {
-			s.materialsUnit.state.markdownAutosave.SetComposing(state.key, composing)
+	view := state.view
+	view.OnCompositionChanged = func(composing bool) {
+		if state.view != view || !s.materialTextBindingCurrent(state) {
+			return
 		}
+		if composing {
+			s.materialsUnit.state.markdownAutosave.SetComposing(state.key, true)
+			return
+		}
+		_ = s.captureMaterialTextState(state)
+		s.refreshDesktop()
 	}
 	limit := documents.MaxMaterialsText
 	if ref.hasUTF8BOM {
 		limit -= 3
 	}
 	state.view.Buffer.SetMaxSourceBytes(limit)
-	state.view.OnLimitExceeded = func() {
-		if s.materialTextBindingCurrent(state) {
+	view.OnLimitExceeded = func() {
+		if state.view == view && s.materialTextBindingCurrent(state) {
 			state.inputError = "资料文本已达到 3 MiB（含 BOM），本次输入未写入"
+			s.refreshDesktop()
 		}
 	}
 	ref.textOwner = state
@@ -130,7 +138,11 @@ func (s *app) captureMaterialTextState(state *materialTextEditorState) error {
 	if _, exists := s.materialsUnit.documentSaveRef(state.key); !exists {
 		return nil
 	}
-	s.materialsUnit.state.markdownAutosave.SetComposing(state.key, state.view.Composing())
+	composing := state.view.Composing()
+	s.materialsUnit.state.markdownAutosave.SetComposing(state.key, composing)
+	if composing {
+		return errors.New("中文输入尚未结束，请提交或取消输入后再切换；当前草稿已保留")
+	}
 	if version := state.view.Buffer.Version(); version != state.version {
 		source := state.view.Buffer.OriginalText()
 		ref, _ := s.materialsUnit.documentSaveRef(state.key)
@@ -158,9 +170,6 @@ func (s *app) captureMaterialTextState(state *materialTextEditorState) error {
 			}
 		}
 	}
-	if state.view.Composing() {
-		return errors.New("中文输入尚未结束，请提交或取消输入后再切换；当前草稿已保留")
-	}
 	return nil
 }
 
@@ -176,7 +185,7 @@ func (s *app) observeMaterialTextInput() {
 
 func (s *app) materialTextSaved(key string, ref documentSaveRef, status editor.SaveState) {
 	state := s.materialsUnit.state.materialTextEditors[key]
-	if state == nil || state.closed {
+	if state == nil || state.closed || state != ref.textOwner {
 		return
 	}
 	if !status.Dirty {

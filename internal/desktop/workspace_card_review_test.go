@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -22,8 +23,21 @@ func TestWorkspaceCardReviewEntryOrderAndZeroLocalChanges(t *testing.T) {
 		page:          "tasks",
 		snapshot:      application.Snapshot{Home: `C:\synthetic\home`, Services: []application.Service{{ID: "service", GroupID: "group", Name: "project", MasterBranch: "origin/main", Modules: []application.Module{{ID: "module", Name: "project"}}}}},
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(12).Children(func() { s.workspaceCard(c, setTheme(c, false), taskItem, item, 0) })
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		shell := s.desktopState()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() {
+			ui.DynamicOn(shell.page.Get, func(page desktopPageKey) {
+				if page.workspaceReview != nil {
+					s.renderWorkspaceReviewPage(p)
+					return
+				}
+				s.workspaceCard(p, taskItem, item, 0)
+			})
+		})
+		desktopLayer(shell, func() *workspaceHistoryState { return s.workspaceUnit.state.workspaceHistory }, func() {
+			s.renderWorkspaceHistoryDialog(p)
+		})
 	}, 1200, 800)
 	tester.Frame()
 	lastX := float32(-1)
@@ -53,10 +67,16 @@ func TestWorkspaceCardReviewEntryOrderAndZeroLocalChanges(t *testing.T) {
 	if err := tester.Click("提交历史"); err != nil {
 		t.Fatal(err)
 	}
-	if s.workspaceUnit.state.workspaceHistory == nil || s.workspaceUnit.state.workspaceHistory.Mode != "history" || !s.workspaceUnit.state.workspaceHistory.HasHistoryFocus {
-		t.Fatal("history entry did not open history or preserve its return focus")
+	if s.workspaceUnit.state.workspaceHistory == nil || s.workspaceUnit.state.workspaceHistory.Mode != "history" || !tester.HasText("主分支 origin/main 之后的提交") {
+		t.Fatal("history entry did not open the history dialog")
 	}
-	s.dismissWorkspaceHistory()
+	if err := tester.Click("关闭"); err != nil {
+		t.Fatal(err)
+	}
+	if s.workspaceUnit.state.workspaceHistory != nil || !tester.Focused("提交历史") {
+		t.Fatalf("closing history did not restore the opener: historyOpen=%t focused=%t",
+			s.workspaceUnit.state.workspaceHistory != nil, tester.Focused("提交历史"))
+	}
 }
 
 func TestWorkspaceCardNonzeroLocalChangesStillOpensReview(t *testing.T) {
@@ -69,8 +89,8 @@ func TestWorkspaceCardNonzeroLocalChangesStillOpensReview(t *testing.T) {
 		page:          "tasks",
 		snapshot:      application.Snapshot{Home: `C:\synthetic\home`, Services: []application.Service{{ID: "service", GroupID: "group", Name: "project", MasterBranch: "origin/main", Modules: []application.Module{{ID: "module", Name: "project"}}}}},
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(12).Children(func() { s.workspaceCard(c, setTheme(c, false), taskItem, item, 0) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() { s.workspaceCard(setTheme(false), taskItem, item, 0) })
 	}, 1200, 800)
 	tester.Frame()
 	if !tester.HasText("本地未提交 3") {
@@ -104,8 +124,8 @@ func TestWorkspaceCardPushStatusIsReadOnlyAndOutsideTabOrder(t *testing.T) {
 			s := &app{
 				workspaceUnit: workspaceController{state: workspaceState{workspaceGit: &workspaceGitState{health: map[string]domain.WorkspaceGitHealth{workspaceHealthPathKey(item.Path): tc.health}}}},
 			}
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() { s.workspaceHealthLine(c, setTheme(c, false), task{}, item, "readonly") })
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.workspaceHealthLine(setTheme(false), task{}, item, "readonly") })
 			}, 360, 160)
 			tester.Frame()
 			if !tester.HasText(tc.text) {
@@ -120,7 +140,7 @@ func TestWorkspaceCardPushStatusIsReadOnlyAndOutsideTabOrder(t *testing.T) {
 			if s.workspaceUnit.state.workspaceHistory != nil {
 				t.Fatal("clicking the remote push status triggered an action")
 			}
-			if tester.Cursor() == ui.CursorPointer {
+			if tester.Cursor() == style.CursorPointer {
 				t.Fatal("remote push status displayed an interactive pointer cursor")
 			}
 		})
@@ -132,8 +152,8 @@ func TestWorkspaceCardPushStatusIsReadOnlyAndOutsideTabOrder(t *testing.T) {
 			State: domain.WorkspaceGitReady, PushState: domain.LocalPushPushed,
 		}}}}},
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.workspaceHealthLine(c, setTheme(c, false), task{}, item, "readonly-tab") })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.workspaceHealthLine(setTheme(false), task{}, item, "readonly-tab") })
 	}, 360, 160)
 	tester.SetFocused(true)
 	tester.Key(0, ui.KeyTab)
@@ -164,9 +184,9 @@ func TestWorkspaceCardActionOutlinesAndPassiveStatusFitWidths(t *testing.T) {
 						State: domain.WorkspaceGitReady, DirtyFileCount: 3, PushState: domain.LocalPushAhead, UnpushedCommitCount: 4, BehindCommitCount: 1,
 					}}}}},
 				}
-				tester := ui.NewTester(func(c *ui.Context) {
-					ui.Column(c).Fill().Children(func() { s.workspaceHealthLine(c, setTheme(c, dark), task{}, item, "styled") })
-				}, width, 160)
+				tester := ui.NewTester(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.workspaceHealthLine(setTheme(dark), task{}, item, "styled") })
+				}, float32(width), 160)
 				tester.Frame()
 
 				texts := []string{"本地未提交 3", "提交历史", "领先 4 · 落后 1"}
@@ -219,9 +239,9 @@ func TestWorkspaceCardActionOutlinesAndPassiveStatusFitWidths(t *testing.T) {
 		}}}}},
 	}
 	width := 180
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.workspaceHealthLine(c, setTheme(c, false), task{}, item, "wrapped") })
-	}, width, 200)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.workspaceHealthLine(setTheme(false), task{}, item, "wrapped") })
+	}, float32(width), 200)
 	tester.Frame()
 	texts := []string{"本地未提交 123456789", "提交历史", "领先 123456789 · 落后 123456789"}
 	var rects []ui.Rect
@@ -247,8 +267,8 @@ func TestWorkspaceCardUnknownHealthDoesNotDisplayZero(t *testing.T) {
 			s := &app{
 				workspaceUnit: workspaceController{state: workspaceState{workspaceGit: &workspaceGitState{health: map[string]domain.WorkspaceGitHealth{workspaceHealthPathKey(item.Path): {State: state}}}}},
 			}
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() { s.workspaceHealthLine(c, setTheme(c, false), task{}, item, "unknown") })
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.workspaceHealthLine(setTheme(false), task{}, item, "unknown") })
 			}, 900, 300)
 			tester.Frame()
 			if tester.HasText("本地未提交 0") || tester.HasText("0 个文件变更") {
@@ -274,11 +294,11 @@ func TestWorkspaceCardFeedbackIsSharedAndStatusStaysNeutral(t *testing.T) {
 					State: domain.WorkspaceGitReady, PushState: domain.LocalPushPushed,
 				}}}}},
 			}
-			tester := ui.NewTester(func(context *ui.Context) {
-				ui.Column(context).Fill().Children(func() { state.workspaceHealthLine(context, setTheme(context, dark), task{}, item, "feedback") })
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { state.workspaceHealthLine(setTheme(dark), task{}, item, "feedback") })
 			}, 360, 160)
 			palette := colors(dark)
-			assertFill := func(text string, expected ui.Color) {
+			assertFill := func(text string, expected style.Color) {
 				t.Helper()
 				rect, found := tester.Find(text)
 				if !found {
@@ -289,26 +309,31 @@ func TestWorkspaceCardFeedbackIsSharedAndStatusStaysNeutral(t *testing.T) {
 					t.Fatalf("%q fill=%v, want %v", text, actual, expected)
 				}
 			}
+			outside := ui.Point{X: 359, Y: 159}
 			for _, text := range []string{"本地未提交 0", "提交历史"} {
 				rect, _ := tester.Find(text)
-				tester.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+				tester.MoveTo(rect.Center())
 				assertFill(text, palette.soft)
-				tester.Press(rect.X+rect.W/2, rect.Y+rect.H/2)
+				tester.PressButton(rect.Center(), 0, 1)
 				assertFill(text, palette.selected)
-				tester.Release(359, 159)
+				tester.MoveTo(outside)
+				tester.ReleaseButton(outside, 0)
 			}
 			rect, _ := tester.Find("已推送")
-			tester.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+			tester.MoveTo(rect.Center())
 			assertFill("已推送", palette.soft)
-			tester.Press(rect.X+rect.W/2, rect.Y+rect.H/2)
+			tester.PressButton(rect.Center(), 0, 1)
 			assertFill("已推送", palette.soft)
-			tester.Release(rect.X+rect.W/2, rect.Y+rect.H/2)
+			tester.ReleaseButton(rect.Center(), 0)
 			state.busy = true
+			state.refreshDesktop()
 			tester.Frame()
 			for _, text := range []string{"本地未提交 0", "提交历史"} {
-				if err := tester.Click(text); err != nil {
-					t.Fatal(err)
+				button, ok := tester.AccessByRole(ui.RoleButton, text)
+				if !ok || !button.Disabled {
+					t.Fatalf("busy control %q is not disabled", text)
 				}
+				tester.ClickAt(button.Bounds.Center())
 				if state.workspaceUnit.state.workspaceHistory != nil {
 					t.Fatal("busy workspace control opened a review")
 				}

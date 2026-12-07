@@ -48,6 +48,10 @@ type ReaderOptions struct {
 	OnNavigate  func(LinkTarget)
 	OnError     func(error)
 	ContextMenu func(*ui.Context, *ui.Menu)
+	// OnScroll gives an embedding page control of wheel gestures such as persistent zoom.
+	OnScroll func(ui.ScrollEvent) bool
+	// CopyProperty lets the host handle clipboard writes and feedback for property buttons.
+	CopyProperty func(*ui.Context, string)
 	// Find joins the search of related document sections when provided.
 	Find *FindController
 	// ContentOnly embeds the renderer into a host-owned scroll/search surface.
@@ -61,6 +65,7 @@ type EditorOptions struct {
 	ReadClipboard        func(context.Context) (ClipboardContent, error)
 	OnImportResources    func(context.Context, ImportRequest, func(ImportResult, error))
 	ReadOnly             bool
+	ReadOnlyWhen         func() bool
 	Label                string
 	OnChange             func(Snapshot)
 	OnSave               func(Snapshot)
@@ -76,8 +81,9 @@ type ReaderState struct {
 	cancel                context.CancelFunc
 	mode                  Mode
 	zoom                  float32
-	scroll                ui.ScrollState
-	sourceScroll          ui.ScrollState
+	scroll                *ui.ScrollState
+	restoreScroll         *ui.Point
+	sourceScroll          code.ScrollPosition
 	find                  *FindController
 	findModeChanged       bool
 	findModeQuery         string
@@ -92,10 +98,20 @@ type ReaderState struct {
 	propertiesInteraction func()
 	revealLine            int
 	revealFragment        string
+	presentation          *ui.Signal[readerPresentation]
+}
+
+type readerPresentation struct {
+	document Document
+	mode     Mode
+	zoom     float32
+	closed   bool
+	error    string
+	reveal   uint64
 }
 
 func NewReaderState(document Document) *ReaderState {
-	s := &ReaderState{zoom: 1, mode: Preview, find: &FindController{}}
+	s := &ReaderState{zoom: 1, mode: Preview, find: &FindController{}, scroll: ui.NewScrollState()}
 	s.SetDocument(document)
 	return s
 }
@@ -116,17 +132,20 @@ func (s *ReaderState) SetDocument(document Document) {
 	s.document, s.closed = document, false
 	s.version++
 	s.parsed = nil
-	s.sourceView = nil
 	if identityChanged {
+		s.sourceView = nil
+		s.errorText = ""
 		if s.find != nil {
 			s.find.remove(previousID)
 		}
-		s.mode, s.zoom, s.scroll, s.sourceScroll, s.find = Preview, 1, ui.ScrollState{}, ui.ScrollState{}, &FindController{}
+		s.mode, s.zoom, s.scroll, s.sourceScroll, s.find = Preview, 1, ui.NewScrollState(), code.ScrollPosition{}, &FindController{}
+		s.restoreScroll = nil
 		s.native = md.Options{}
 	}
 	if s.zoom == 0 {
 		s.zoom = 1
 	}
+	s.publish()
 }
 
 func (s *ReaderState) Document() Document       { return s.document }
@@ -140,6 +159,7 @@ func (s *ReaderState) SetMode(mode Mode) {
 		s.findModeChanged = true
 		s.findModeQuery, s.findModeCurrent = s.find.Query, s.find.Current
 		s.mode = mode
+		s.publish()
 	}
 }
 func (s *ReaderState) Mode() Mode { return s.mode }
@@ -154,6 +174,12 @@ func (s *ReaderState) RevealLocation(line int, fragment string) {
 			s.SetMode(Source)
 		}
 	}
+	if s.presentation != nil {
+		s.presentation.Update(func(v readerPresentation) readerPresentation {
+			v.reveal++
+			return v
+		})
+	}
 }
 func (s *ReaderState) Close() {
 	if s != nil {
@@ -165,6 +191,13 @@ func (s *ReaderState) Close() {
 			s.cancel()
 		}
 		s.native = md.Options{}
+		s.publish()
+	}
+}
+
+func (s *ReaderState) publish() {
+	if s.presentation != nil {
+		s.presentation.Set(readerPresentation{s.document, s.mode, s.zoom, s.closed, s.errorText, s.presentation.Peek().reveal})
 	}
 }
 
@@ -183,6 +216,32 @@ type EditorState struct {
 	image             *imageEdit
 	sourceFindOwner   *FindController
 	sourceFindRequest uint64
+	presentation      *editorPresentation
+}
+
+type editorPresentation struct {
+	closed *ui.Signal[bool]
+	mode   *ui.Signal[Mode]
+	link   *ui.Signal[*linkEdit]
+	insert *ui.Signal[*insertDialog]
+	image  *ui.Signal[*imageEdit]
+}
+
+func (s *EditorState) publish() {
+	if view := s.presentation; view != nil {
+		view.closed.Set(s.closed)
+		view.mode.Set(s.Mode())
+		view.link.Set(s.link)
+		view.insert.Set(s.insert)
+		view.image.Set(s.image)
+	}
+}
+
+func (s *EditorState) readOnly() bool {
+	if s.options.ReadOnlyWhen != nil {
+		return s.options.ReadOnlyWhen()
+	}
+	return s.options.ReadOnly
 }
 
 func NewEditorState(document Document) *EditorState {
@@ -222,10 +281,16 @@ func (s *EditorState) SetMode(mode Mode) error {
 	s.native.Buffer().EndUndoGroup()
 	s.native.MarkUserInteraction()
 	s.mode = mode
-	s.native.SourceMode = mode == Source
+	s.native.SetSourceMode(mode == Source)
 	s.link = nil
 	s.insert = nil
 	s.image = nil
+	if mode == Preview {
+		s.reader.SetMode(Preview)
+	} else {
+		s.reader.SetMode(Source)
+	}
+	s.publish()
 	if mode != Preview {
 		s.native.Focus()
 	}
@@ -284,6 +349,9 @@ func (s *EditorState) Reload(source string, expectedVersion uint64) error {
 	s.observed = s.native.Buffer().Version()
 	s.link = nil
 	s.image = nil
+	s.reader.SetDocument(Document{ID: s.document.ID, Path: s.document.Path, Source: source})
+	s.native.Refresh()
+	s.publish()
 	return nil
 }
 
@@ -296,6 +364,7 @@ func (s *EditorState) Close() {
 		s.link = nil
 		s.image = nil
 		s.reader.Close()
+		s.publish()
 	}
 }
 
@@ -304,6 +373,7 @@ func (s *EditorState) notify() {
 		return
 	}
 	s.observed = s.native.Buffer().Version()
+	s.reader.SetDocument(Document{ID: s.document.ID, Path: s.document.Path, Source: s.native.Buffer().OriginalText()})
 	if s.options.OnChange != nil {
 		s.options.OnChange(s.Snapshot())
 	}

@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/documents"
@@ -169,9 +171,22 @@ func (s *app) findMaterialsEntry(path string, items []application.Document) (mat
 	return (materialsDocumentProjection{root: s.taskUnit.currentTask().materialsPath, documents: items}).find(path)
 }
 
-func (s *app) materialsEntryContextMenu(c *ui.Context, menu *ui.Menu, state *materialsFileManagementState, entry materialsFileSelectionEntry) {
+type materialsTextClipboard struct{ clipboard ui.Clipboard }
+
+func (c materialsTextClipboard) WriteClipboard(text string) { c.clipboard.SetText(text) }
+
+func (s *app) materialsEntryContextMenuWithClipboard(clipboard textClipboard, menu *ui.Menu, state *materialsFileManagementState, entry materialsFileSelectionEntry) {
 	if entry.Path == "" || state == nil {
 		return
+	}
+	taskID, root := state.taskID, state.root
+	run := func(fn func()) func() {
+		return s.completeMaterialsAction(func() {
+			task := s.taskUnit.currentTask()
+			if task.id == taskID && normalizedReadingRoot(task.materialsPath) == normalizedReadingRoot(root) {
+				fn()
+			}
+		})
 	}
 	busy := s.materialsFileInputBusy() || s.backend == nil
 	writable := s.materialsWritable(entry.Path, false)
@@ -187,74 +202,68 @@ func (s *app) materialsEntryContextMenu(c *ui.Context, menu *ui.Menu, state *mat
 		if s.readingExpandedDirectories()[entry.Relative] {
 			labelText = "收起文件夹"
 		}
-		if menu.Item(labelText).IconSVG(icons["folder"]).Disabled(busy).Chosen() {
+		menu.Item(labelText).Icon(menuIcon("folder")).Disabled(busy).OnClick(run(func() {
 			s.setReadingDirectoryExpanded(entry.Relative, !s.readingExpandedDirectories()[entry.Relative])
-		}
-	} else if menu.Item("打开文档").IconSVG(icons["file"]).Disabled(busy).Chosen() {
-		s.selectMaterialsPath(entry.Path)
+		}))
+	} else {
+		menu.Item("打开文档").Icon(menuIcon("file")).Disabled(busy).OnClick(run(func() { s.selectMaterialsPath(entry.Path) }))
 	}
 	menu.Separator()
-	if menu.Item("新建文档").IconSVG(icons["file"]).Disabled(busy || !directoryWritable).Chosen() {
-		directory := entry.Path
-		if !folder {
-			directory = filepath.Dir(directory)
-		}
-		s.openMaterialsFileNameForm("document.create", "新建文档", directory)
-	}
-	if menu.Item("新建文件夹").IconSVG(icons["folder"]).Disabled(busy || !directoryWritable).Chosen() {
-		directory := entry.Path
-		if !folder {
-			directory = filepath.Dir(directory)
-		}
-		s.openMaterialsFileNameForm("document.mkdir", "新建文件夹", directory)
-	}
+	menu.Item("新建文档").Icon(menuIcon("file")).Disabled(busy || !directoryWritable).OnClick(run(func() {
+		s.openMaterialsFileNameForm("document.create", "新建文档", parent)
+	}))
+	menu.Item("新建文件夹").Icon(menuIcon("folder")).Disabled(busy || !directoryWritable).OnClick(run(func() {
+		s.openMaterialsFileNameForm("document.mkdir", "新建文件夹", parent)
+	}))
 	menu.Separator()
-	if menu.Item("导入文件到此处…").IconSVG(icons["plus"]).Disabled(busy || !directoryWritable).Chosen() {
+	menu.Item("导入文件到此处…").Icon(menuIcon("plus")).Disabled(busy || !directoryWritable).OnClick(run(func() {
 		s.selectMaterialsDirectory(entry)
 		s.startMaterialsImportPicker()
-	}
-	if menu.Item("粘贴到此处").IconSVG(icons["copy"]).Disabled(busy || !directoryWritable).Chosen() {
+	}))
+	menu.Item("粘贴到此处").Icon(menuIcon("copy")).Disabled(busy || !directoryWritable).OnClick(run(func() {
 		s.selectMaterialsDirectory(entry)
 		s.pasteMaterialsIntoCurrentDirectory()
-	}
-	if menu.Item("重命名…").IconSVG(icons["edit"]).Disabled(busy || !writable).Chosen() {
+	}))
+	menu.Item("重命名…").Icon(menuIcon("edit")).Disabled(busy || !writable).OnClick(run(func() {
 		s.openMaterialsRenameForm(entry.Path)
-	}
-	if menu.Item("复制到剪贴板").IconSVG(icons["copy"]).Disabled(busy).Chosen() {
+	}))
+	menu.Item("复制到剪贴板").Icon(menuIcon("copy")).Disabled(busy).OnClick(run(func() {
 		s.withMaterialsContextSelection(state, entry, s.copyMaterialsSelectionToClipboard)
-	}
-	if menu.Item("复制路径").IconSVG(icons["copy"]).Disabled(busy || state.pathCopyRequest != nil).Chosen() {
-		s.withMaterialsContextSelection(state, entry, func() { s.copyMaterialsSelectionPaths(c.Services()) })
-	}
-	if !folder && menu.Item("复制为新文档…").IconSVG(icons["copy"]).Disabled(busy || !directoryWritable).Chosen() {
-		s.openMaterialsCopyForm(entry.Path)
-	}
-	if materialsOpenWithAvailable() && !folder && menu.Item("选择应用打开").IconSVG(icons["launch"]).Disabled(systemBusy).Chosen() {
-		s.act("system.open-with", s.taskUnit.currentTask().id, "", "", entry.Path, "", nil)
+	}))
+	menu.Item("复制路径").Icon(menuIcon("copy")).Disabled(busy || state.pathCopyRequest != nil).OnClick(run(func() {
+		s.withMaterialsContextSelection(state, entry, func() { s.copyMaterialsSelectionPaths(clipboard) })
+	}))
+	if !folder {
+		menu.Item("复制为新文档…").Icon(menuIcon("copy")).Disabled(busy || !directoryWritable).OnClick(run(func() { s.openMaterialsCopyForm(entry.Path) }))
+		if materialsOpenWithAvailable() {
+			menu.Item("选择应用打开").Icon(menuIcon("launch")).Disabled(systemBusy).OnClick(run(func() {
+				s.act("system.open-with", taskID, "", "", entry.Path, "", nil)
+			}))
+		}
 	}
 	openBusy := systemBusy
 	if folder {
 		openBusy = s.materialsSystemRevealBusy(state)
 	}
-	if menu.Item("在系统中打开").IconSVG(icons["launch"]).Disabled(openBusy).Chosen() {
-		s.act("document.open", s.taskUnit.currentTask().id, "", "", entry.Path, "", map[string]any{"desktopSystemOpenDirectory": folder})
-	}
-	if menu.Item("显示位置").IconSVG(icons["folder"]).Disabled(s.materialsSystemRevealBusy(state)).Chosen() {
-		s.act("document.reveal", s.taskUnit.currentTask().id, "", "", entry.Path, "", nil)
-	}
+	menu.Item("在系统中打开").Icon(menuIcon("launch")).Disabled(openBusy).OnClick(run(func() {
+		s.act("document.open", taskID, "", "", entry.Path, "", map[string]any{"desktopSystemOpenDirectory": folder})
+	}))
+	menu.Item("显示位置").Icon(menuIcon("folder")).Disabled(s.materialsSystemRevealBusy(state)).OnClick(run(func() {
+		s.act("document.reveal", taskID, "", "", entry.Path, "", nil)
+	}))
 	menu.Separator()
 	contextSelection := s.materialsContextSelection(state, entry)
 	selectionCount := len(contextSelection)
-	if menu.Item(fmt.Sprintf("复制已选项目 (%d)", selectionCount)).IconSVG(icons["copy"]).Disabled(busy || selectionCount == 0).Chosen() {
+	menu.Item(fmt.Sprintf("复制已选项目 (%d)", selectionCount)).Icon(menuIcon("copy")).Disabled(busy || selectionCount == 0).OnClick(run(func() {
 		s.withMaterialsContextSelection(state, entry, s.copyMaterialsSelectionToClipboard)
-	}
+	}))
 	allWritable := true
 	for _, selected := range contextSelection {
 		allWritable = allWritable && s.materialsWritable(selected.Path, false)
 	}
-	if menu.Item("移入回收站…").IconSVG(icons["delete"]).Disabled(busy || selectionCount == 0 || !allWritable).Danger().Chosen() {
+	menu.Item("移入回收站…").Icon(menuIcon("delete")).Disabled(busy || selectionCount == 0 || !allWritable).Danger().OnClick(run(func() {
 		s.withMaterialsContextSelection(state, entry, s.requestMaterialsTrashPreview)
-	}
+	}))
 }
 
 func (s *app) selectMaterialsDirectory(entry materialsFileSelectionEntry) {
@@ -323,7 +332,6 @@ func (s *app) startMaterialsImportPicker() {
 	state.pickerGeneration++
 	generation := state.pickerGeneration
 	taskID, root, win := state.taskID, state.root, s.win
-	win.Invalidate()
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent: win, Title: "导入到任务资料", DefaultPath: directory,
@@ -332,7 +340,7 @@ func (s *app) startMaterialsImportPicker() {
 		if win.IsDestroyed() {
 			return
 		}
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			current := s.materialsUnit.state.materialsFileManagement
 			if current != state || state.pickerGeneration != generation || s.taskUnit.currentTask().id != taskID || normalizedReadingRoot(s.taskUnit.currentTask().materialsPath) != normalizedReadingRoot(root) {
 				return
@@ -978,119 +986,134 @@ func (s *app) acceptMaterialsFileOperation(result application.ActionResult, oper
 	}
 }
 
-func (s *app) renderMaterialsFileManagementDialogs(c *ui.Context, p palette) {
-	state := s.materialsUnit.state.materialsFileManagement
-	if state == nil {
-		return
-	}
-	if state.conflict != nil {
-		s.renderMaterialsFileConflictDialog(c, p, state)
-	}
-	if state.trashPreviewOpen {
-		s.renderMaterialsTrashPreviewDialog(c, p, state)
-	}
-	if state.resultOpen {
-		s.renderMaterialsFileResultDialog(c, p, state)
-	}
+func (s *app) renderMaterialsFileManagementDialogs(p palette) {
+	changes := s.desktopState().changes
+	ui.DynamicOn(func() *materialsFileManagementState {
+		changes.Get()
+		return s.materialsUnit.state.materialsFileManagement
+	}, func(state *materialsFileManagementState) {
+		if state == nil {
+			return
+		}
+		ui.DynamicOn(func() *documents.FileOperationConflict {
+			changes.Get()
+			return state.conflict
+		}, func(conflict *documents.FileOperationConflict) {
+			if conflict != nil {
+				s.renderMaterialsFileConflictDialog(p, state)
+			}
+		})
+		ui.Show(func() bool {
+			changes.Get()
+			return state.trashPreviewOpen || state.trashPreviewPending
+		}, func() { s.renderMaterialsTrashPreviewDialog(p, state) })
+		ui.Show(func() bool {
+			changes.Get()
+			return state.resultOpen
+		}, func() { s.renderMaterialsFileResultDialog(p, state) })
+	})
 }
 
-func (s *app) renderMaterialsFileConflictDialog(c *ui.Context, p palette, state *materialsFileManagementState) {
+func materialsFileDialogStyle(p palette, backdrop, panel ui.Element, width, height float32) {
+	size := ui.Current().Size()
+	backdrop.Style(style.Background(style.RGBA(0, 0, 0, .34)))
+	panel.Style(style.Width(func() float32 { return max(380, min(width, size.Get().Width-64)) }),
+		style.MaxHeight(height), style.Padding(18), style.Gap(12), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(12))
+}
+
+func (s *app) renderMaterialsFileConflictDialog(p palette, state *materialsFileManagementState) {
 	conflict := state.conflict
-	if conflict == nil {
-		return
-	}
-	open := true
-	dialog := ui.DialogBase(c.Key("materials-file-conflict"), &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .34))
-		width, _ := c.Size()
-		panel.Width(maxFloat32(380, minFloat32(560, width-64))).MaxHeight(560).Padding(18).Gap(12).Background(p.surface).Border(1, p.line).Radius(12)
-		panel.OnShortcut(0, ui.KeyEscape, func() { s.requestMaterialsConflictResolution(documents.FileConflictCancel, "") })
-		panel.Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				label(c, "同名项已存在", 16, p.text).FontWeight(600).Grow(1)
-				if action(c, "materials-file-conflict-close", "close", "取消本项", p, false) {
-					s.requestMaterialsConflictResolution(documents.FileConflictCancel, "")
-				}
-			})
-			name := conflict.Request.Name
-			if name == "" {
-				name = conflict.SuggestedName
-			}
-			label(c, fmt.Sprintf("“%s”已存在。可以另存为新名称，或取消当前项。", name), 12, p.muted)
-			if conflict.Request.Directory != "" || conflict.Request.RelativePath != "" {
-				parent := conflict.Request.Directory
-				if conflict.Request.RelativePath != "" {
-					parent = filepath.ToSlash(filepath.Dir(filepath.FromSlash(conflict.Request.RelativePath)))
-				}
-				if parent != "" && parent != "." {
-					label(c, "目标目录："+filepath.Join(state.root, filepath.FromSlash(parent)), 11, p.muted).SingleLine()
-				}
-			}
-			if conflict.CanReplace && conflict.Request.Kind != documents.FileOperationRename {
-				label(c, "替换会覆盖目标位置中的现有内容。", 11, p.amber)
-			}
-			if state.conflictAlternateName == "" {
-				state.conflictAlternateName = conflict.SuggestedName
-			}
-			ui.TextInput(c.Key("materials-file-conflict-name"), &state.conflictAlternateName).FillWidth().Height(36).Placeholder("另存为").AutoFocus()
-			ui.Row(c).FillWidth().Gap(8).Children(func() {
-				ui.Spacer(c)
-				if action(c, "materials-file-conflict-cancel", "close", "取消", p, false) {
-					s.requestMaterialsConflictResolution(documents.FileConflictCancel, "")
-				}
-				if conflict.CanReplace && conflict.Request.Kind != documents.FileOperationRename && action(c, "materials-file-conflict-replace", "refresh", "替换", p, false) {
-					s.requestMaterialsConflictResolution(documents.FileConflictReplace, state.conflictAlternateName)
-				}
-				if action(c, "materials-file-conflict-save-as", "save", "另存为", p, true) {
-					s.requestMaterialsConflictResolution(documents.FileConflictSaveAs, state.conflictAlternateName)
-				}
-			})
-			if state.lastError != "" {
-				label(c, state.lastError, 11, p.amber)
+	open := ui.NewSignal(true)
+	draft := ui.NewSignal(firstNonEmpty(state.conflictAlternateName, conflict.SuggestedName))
+	resolve := func(choice documents.FileConflictChoice) func() {
+		return s.completeMaterialsAction(func() {
+			if state.conflict == conflict {
+				s.requestMaterialsConflictResolution(choice, draft.Peek())
 			}
 		})
-	})
-	if dialog.Dismissed() && state.conflict != nil && !s.materialsFileInputBusy() {
-		s.requestMaterialsConflictResolution(documents.FileConflictCancel, "")
 	}
+	cancel := resolve(documents.FileConflictCancel)
+	ui.Watch(open.Get, func(value, previous bool) {
+		if previous && !value && !s.materialsFileInputBusy() {
+			cancel()
+		}
+	})
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		materialsFileDialogStyle(p, backdrop, panel, 560, 560)
+		panel.Key("materials-file-conflict").OnShortcut(0, ui.KeyEscape, cancel)
+		panel.Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+				label("同名项已存在", 16, p.text).Style(style.FontWeight(600), style.Grow(1))
+				actionButton("materials-file-conflict-close", "close", "取消本项", p, false).OnClick(cancel)
+			})
+			name := firstNonEmpty(conflict.Request.Name, conflict.SuggestedName)
+			label(fmt.Sprintf("“%s”已存在。可以另存为新名称，或取消当前项。", name), 12, p.muted)
+			parent := conflict.Request.Directory
+			if conflict.Request.RelativePath != "" {
+				parent = filepath.ToSlash(filepath.Dir(filepath.FromSlash(conflict.Request.RelativePath)))
+			}
+			if parent != "" && parent != "." {
+				label("目标目录："+filepath.Join(state.root, filepath.FromSlash(parent)), 11, p.muted).Style(style.SingleLine(true))
+			}
+			canReplace := conflict.CanReplace && conflict.Request.Kind != documents.FileOperationRename
+			if canReplace {
+				label("替换会覆盖目标位置中的现有内容。", 11, p.amber)
+			}
+			field := ui.TextInput(draft).Placeholder("另存为")
+			field.Key("materials-file-conflict-name").Style(style.Width(style.Fill), style.Height(36)).AutoFocus()
+			field.OnChange(func() { state.conflictAlternateName = draft.Peek() }).OnSubmit(resolve(documents.FileConflictSaveAs))
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				ui.Spacer()
+				actionButton("materials-file-conflict-cancel", "close", "取消", p, false).OnClick(cancel)
+				if canReplace {
+					actionButton("materials-file-conflict-replace", "refresh", "替换", p, false).OnClick(resolve(documents.FileConflictReplace))
+				}
+				actionButton("materials-file-conflict-save-as", "save", "另存为", p, true).OnClick(resolve(documents.FileConflictSaveAs))
+			})
+			ui.Text(func() string { s.desktopState().changes.Get(); return state.lastError }).Style(style.FontSize(11), style.TextColor(p.amber)).
+				Hidden(func() bool { s.desktopState().changes.Get(); return state.lastError == "" })
+		})
+	})
 }
 
-func (s *app) renderMaterialsTrashPreviewDialog(c *ui.Context, p palette, state *materialsFileManagementState) {
-	open := state.trashPreviewOpen || state.trashPreviewPending
-	dialog := ui.DialogBase(c.Key("materials-trash-preview"), &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .34))
-		width, _ := c.Size()
-		panel.Width(maxFloat32(380, minFloat32(620, width-64))).MaxHeight(600).Padding(18).Gap(12).Background(p.surface).Border(1, p.line).Radius(12)
-		panel.OnShortcut(0, ui.KeyEscape, func() { s.cancelMaterialsTrashPreview() })
+func (s *app) renderMaterialsTrashPreviewDialog(p palette, state *materialsFileManagementState) {
+	open := ui.NewSignal(true)
+	changes := s.desktopState().changes
+	cancel := s.completeMaterialsAction(s.cancelMaterialsTrashPreview)
+	pending := func() bool { changes.Get(); return state.trashPreviewPending }
+	ui.Watch(open.Get, func(value, previous bool) {
+		if previous && !value {
+			cancel()
+		}
+	})
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		materialsFileDialogStyle(p, backdrop, panel, 620, 600)
+		panel.Key("materials-trash-preview").OnShortcut(0, ui.KeyEscape, cancel)
 		panel.Children(func() {
-			label(c, "移入系统回收站？", 16, p.text).FontWeight(600)
-			if state.trashPreviewPending {
-				label(c, "正在校验所选路径…", 12, p.muted)
-			} else {
-				label(c, fmt.Sprintf("所选 %d 项将移入系统回收站，文件夹包含内部内容。", len(state.trashPaths)), 12, p.muted).Wrap()
-				ui.Scroll(c).FillWidth().Height(minFloat32(300, float32(24*len(state.trashPaths)+12))).Gap(3).Children(func() {
-					for index, path := range state.trashPaths {
-						label(c, materialsTrashDisplayPath(state.root, path), 11, p.text).Wrap().Tooltip(path)
-						if index != len(state.trashPaths)-1 {
-							ui.Divider(c)
-						}
-					}
+			label("移入系统回收站？", 16, p.text).Style(style.FontWeight(600))
+			ui.Show(pending, func() {
+				label("正在校验所选路径…", 12, p.muted)
+			}, func() {
+				paths := func() []string {
+					changes.Get()
+					return slices.Clone(state.trashPaths)
+				}
+				ui.Text(func() string {
+					return fmt.Sprintf("所选 %d 项将移入系统回收站，文件夹包含内部内容。", len(paths()))
+				}).Style(style.FontSize(12), style.TextColor(p.muted), style.Wrap(true))
+				ui.ScrollView().Style(style.Width(style.Fill), style.Height(func() float32 { return min(300, float32(24*len(paths())+12)) }), style.Gap(3)).Children(func() {
+					ui.For(paths, func(path string) string { return path }, func(path string) {
+						label(materialsTrashDisplayPath(state.root, path), 11, p.text).Style(style.Wrap(true)).Tooltip(path)
+					})
 				})
-			}
-			ui.Row(c).FillWidth().Gap(8).Children(func() {
-				ui.Spacer(c)
-				if action(c, "materials-trash-cancel", "close", "取消", p, false) {
-					s.cancelMaterialsTrashPreview()
-				}
-				if action(c, "materials-trash-confirm", "trash", "移入回收站", p, true) {
-					s.confirmMaterialsTrash()
-				}
+			})
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				ui.Spacer()
+				actionButton("materials-trash-cancel", "close", "取消", p, false).AutoFocus().OnClick(cancel)
+				actionButton("materials-trash-confirm", "trash", "移入回收站", p, true).Disabled(pending).OnClick(s.completeMaterialsAction(s.confirmMaterialsTrash))
 			})
 		})
 	})
-	if dialog.Dismissed() && !state.trashPreviewPending {
-		s.cancelMaterialsTrashPreview()
-	}
 }
 
 func materialsTrashDisplayPath(root, path string) string {
@@ -1106,31 +1129,36 @@ func materialsTrashDisplayPath(root, path string) string {
 	return filepath.ToSlash(relative)
 }
 
-func (s *app) renderMaterialsFileResultDialog(c *ui.Context, p palette, state *materialsFileManagementState) {
-	dialog := ui.DialogBase(c.Key("materials-file-result"), &state.resultOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .34))
-		width, _ := c.Size()
-		panel.Width(maxFloat32(380, minFloat32(620, width-64))).MaxHeight(560).Padding(18).Gap(12).Background(p.surface).Border(1, p.line).Radius(12)
-		panel.OnShortcut(0, ui.KeyEscape, func() { state.resultOpen = false })
+func (s *app) renderMaterialsFileResultDialog(p palette, state *materialsFileManagementState) {
+	open := ui.NewSignal(true)
+	changes := s.desktopState().changes
+	close := s.completeMaterialsAction(func() { state.resultOpen = false })
+	ui.Watch(open.Get, func(value, previous bool) {
+		if previous && !value {
+			close()
+		}
+	})
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		materialsFileDialogStyle(p, backdrop, panel, 620, 560)
+		panel.Key("materials-file-result").OnShortcut(0, ui.KeyEscape, close)
 		panel.Children(func() {
-			label(c, "部分资料操作未完成", 16, p.text).FontWeight(600)
-			label(c, state.resultText, 12, p.muted)
-			ui.Scroll(c).FillWidth().Height(minFloat32(320, float32(25*len(state.resultRows)+12))).Gap(5).Children(func() {
-				for _, row := range state.resultRows {
-					label(c, row, 11, p.amber).Wrap()
-				}
+			label("部分资料操作未完成", 16, p.text).Style(style.FontWeight(600))
+			ui.Text(func() string { changes.Get(); return state.resultText }).Style(style.FontSize(12), style.TextColor(p.muted))
+			rows := func() []string {
+				changes.Get()
+				return slices.Clone(state.resultRows)
+			}
+			ui.ScrollView().Style(style.Width(style.Fill), style.Height(func() float32 { return min(320, float32(25*len(rows())+12)) }), style.Gap(5)).Children(func() {
+				ui.For(rows, func(row string) string { return row }, func(row string) {
+					label(row, 11, p.amber).Style(style.Wrap(true))
+				})
 			})
-			ui.Row(c).FillWidth().Children(func() {
-				ui.Spacer(c)
-				if action(c, "materials-file-result-close", "check", "完成", p, true) {
-					state.resultOpen = false
-				}
+			ui.Row().Style(style.Width(style.Fill)).Children(func() {
+				ui.Spacer()
+				actionButton("materials-file-result-close", "check", "完成", p, true).OnClick(close)
 			})
 		})
 	})
-	if dialog.Dismissed() {
-		state.resultOpen = false
-	}
 }
 
 func materialsFileManagementActionLabel(kind string) string {

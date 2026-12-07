@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	codeeditor "github.com/egoist/mygo/ui/editor"
 )
@@ -20,15 +21,20 @@ func materialJSONFoldFixture(t *testing.T, source string, width int, dark bool) 
 	bindMaterialTextTest(s, files["review.json"])
 	s.materialsUnit.state.documentContent = source
 	var owner *nativeCodePreviewState
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, dark)
-		if s.materialsTextEditingVisible() {
-			s.renderMaterialsTextEditor(c, p)
-		} else {
-			s.prepareDocumentFind()
-			owner = s.renderDetectedMaterialsText(c, p)
-		}
-	}, width, 700)
+	tester := ui.NewTester(func() {
+		ui.Current().SetMenuPresentation(ui.PopoverMenus)
+		p := setTheme(dark)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			desktopLayer(s.desktopState(), s.materialsTextEditingVisible, func() {
+				if s.materialsTextEditingVisible() {
+					s.renderMaterialsTextEditor(p)
+				} else {
+					s.prepareDocumentFind()
+					owner = s.renderDetectedMaterialsText(p)
+				}
+			})
+		})
+	}, float32(width), 700)
 	tester.SetLocale("zh-Hans")
 	tester.Frame()
 	return s, tester, &owner
@@ -46,7 +52,7 @@ func clickMaterialJSONFold(t *testing.T, tester *ui.Tester, owner *nativeCodePre
 	}
 	// The native gutter for this short fixture has two line-number digits;
 	// the fold hit area is to their right, before the text viewport.
-	tester.ClickAt(bounds.X+40, bounds.Y+float32(top-owner.view.ScrollPosition().Y)+min(height, 20)/2)
+	tester.ClickAt(ui.Point{X: bounds.X + 40, Y: bounds.Y + float32(top-owner.view.ScrollPosition().Y) + min(height, 20)/2})
 }
 
 func TestMaterialsJSONNativeFoldPointerClipboardAndSearch(t *testing.T) {
@@ -115,8 +121,11 @@ func TestMaterialsJSONNativeFoldMenuKeyboardAndIdentity(t *testing.T) {
 		if err := tester.RightClick("review.json"); err != nil {
 			t.Fatal(err)
 		}
-		if err := tester.ChooseMenuItem("折叠", label); err != nil {
-			t.Fatalf("native folding menu: %v; %v", err, tester.Menu())
+		if err := tester.Hover("折叠"); err != nil {
+			t.Fatalf("native folding submenu: %v; %q", err, tester.Texts())
+		}
+		if err := tester.Click(label); err != nil {
+			t.Fatalf("native folding menu item: %v; %q", err, tester.Texts())
 		}
 		if (label == "全部折叠") != (len(view.Folded()) > 0) {
 			t.Fatal("menu command did not update folds", label)
@@ -139,11 +148,13 @@ func TestMaterialsJSONNativeFoldMenuKeyboardAndIdentity(t *testing.T) {
 	tester.Frame()
 	oldPath := s.materialsUnit.state.documentPath
 	s.materialsUnit.state.documentPath = filepath.Join(filepath.Dir(oldPath), "other.json")
+	s.refreshDesktop()
 	tester.Frame()
 	if (*ownerRef).view == view || len((*ownerRef).view.Folded()) != 0 {
 		t.Fatal("new file inherited old folds")
 	}
 	s.materialsUnit.state.documentPath = oldPath
+	s.refreshDesktop()
 	tester.Frame()
 	if len((*ownerRef).view.Folded()) != 0 {
 		t.Fatal("reopened file did not default to expanded")
@@ -151,6 +162,7 @@ func TestMaterialsJSONNativeFoldMenuKeyboardAndIdentity(t *testing.T) {
 	(*ownerRef).view.Fold(2)
 	tester.Frame()
 	s.materialsUnit.state.documentContent = strings.Replace(materialJSONFoldSource, "hidden needle", "remote update", 1)
+	s.refreshDesktop()
 	tester.Frame()
 	if len((*ownerRef).view.Folded()) != 0 || (*ownerRef).view.Buffer.OriginalText() != s.materialsUnit.state.documentContent {
 		t.Fatal("source update reused old fold positions")
@@ -187,6 +199,7 @@ func TestMaterialsJSONFoldEmptySingleLineInvalidAndOtherSources(t *testing.T) {
 	for _, name := range []string{"review.log", "review.js", "review.txt"} {
 		s.materialsUnit.state.documentPath = filepath.Join(filepath.Dir(s.materialsUnit.state.documentPath), name)
 		s.materialsUnit.state.documentKind = documentKindForPath(name)
+		s.refreshDesktop()
 		tester.Frame()
 		if !(*ownerRef).view.NoFolding {
 			t.Fatal("non-JSON preview gained folding", name)

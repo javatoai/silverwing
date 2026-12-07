@@ -3,6 +3,7 @@ package desktop
 import (
 	"runtime"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -21,14 +22,9 @@ func syncWorkspaceNativeHunk(state *workspaceHistoryState, view *diffNativeViewS
 	return changed
 }
 
-func restoreWorkspaceNativeScroll(c *ui.Context, state *workspaceHistoryState, view *diffNativeViewState) {
+func restoreWorkspaceNativeScroll(state *workspaceHistoryState, view *diffNativeViewState) {
 	saved := workspaceDiffRendererStateFor(state, state.ActiveDiffRendererKey)
 	if saved == nil || !saved.NativeRestorePending {
-		return
-	}
-	if !saved.NativeRestoreReady {
-		saved.NativeRestoreReady = true
-		c.Invalidate()
 		return
 	}
 	saved.NativeRestorePending = false
@@ -43,9 +39,10 @@ func restoreWorkspaceNativeScroll(c *ui.Context, state *workspaceHistoryState, v
 	view.view.SetScrollPosition(position)
 }
 
-func renderWorkspaceNativeControls(c *ui.Context, p palette, state *workspaceHistoryState, view *diffNativeViewState, ratio float32) {
+func renderWorkspaceNativeControls(p palette, state *workspaceHistoryState, view *diffNativeViewState) {
 	comparison := state.Preview.Comparison
-	hunks := view.hunkCount()
+	ratio := func() float32 { return firstNonZeroSplitRatio(view.view.Viewport().SplitPercent/100, state.SplitRatio) }
+	hasHunks := func() bool { return view.view.Viewport().HunkCount > 0 }
 	previousKey, nextKey, findKey := "Shift+Alt+F5", "Alt+F5", "Ctrl+F"
 	if runtime.GOOS == "darwin" {
 		previousKey, nextKey, findKey = "Shift+Cmd+F8", "Cmd+F8", "Cmd+F"
@@ -54,45 +51,46 @@ func renderWorkspaceNativeControls(c *ui.Context, p palette, state *workspaceHis
 		if view.view.Run(command) && (command == editor.PreviousHunk || command == editor.NextHunk) {
 			view.view.Focus()
 		}
-		syncWorkspaceNativeHunk(state, view)
-		c.Invalidate()
 	}
-	workspaceDiffHeader(c, p, state, comparison, ratio, func(width float32) {
-		workspaceDiffHunkButton(c, "workspace-diff-hunk-previous", "上一处", p, hunks > 0, func() {
+	workspaceDiffHeader(p, state, comparison, ratio, func(width func() float32) {
+		workspaceDiffHunkButton("workspace-diff-hunk-previous", "上一处", p, hasHunks, func() {
 			run(editor.PreviousHunk)
 		}).Tooltip("上一处（" + previousKey + "，循环跳转）")
-		hunkLabel := "无差异块"
-		if hunks > 0 && state.DiffHunkSelected {
-			hunkLabel = formatWorkspaceDiffCount(state.DiffHunkIndex+1) + " / " + formatWorkspaceDiffCount(hunks)
-		} else if hunks > 0 {
-			hunkLabel = formatWorkspaceDiffCount(hunks) + " 处差异"
-		}
-		label(c, hunkLabel, 10, p.muted).NoWrap().Shrink(0)
-		workspaceDiffHunkButton(c, "workspace-diff-hunk-next", "下一处", p, hunks > 0, func() {
+		ui.Text(func() string {
+			reading := view.view.Viewport()
+			switch {
+			case reading.HunkCount == 0:
+				return "无差异块"
+			case reading.Hunk >= 0:
+				return formatWorkspaceDiffCount(reading.Hunk+1) + " / " + formatWorkspaceDiffCount(reading.HunkCount)
+			default:
+				return formatWorkspaceDiffCount(reading.HunkCount) + " 处差异"
+			}
+		}).Style(s.FontSize(10), s.TextColor(p.muted), s.NoWrap(true), s.NoShrink(true))
+		workspaceDiffHunkButton("workspace-diff-hunk-next", "下一处", p, hasHunks, func() {
 			run(editor.NextHunk)
 		}).Tooltip("下一处（" + nextKey + "，循环跳转）")
-		if width >= 500 {
-			added, removed := view.stats()
-			label(c, "+"+formatWorkspaceDiffCount(added), 10, p.green).NoWrap().Shrink(0)
-			label(c, "−"+formatWorkspaceDiffCount(removed), 10, p.danger).NoWrap().Shrink(0)
-		}
+		ui.Show(func() bool { return width() >= 500 }, func() {
+			ui.Text(func() string { added, _ := view.stats(); return "+" + formatWorkspaceDiffCount(added) }).
+				Style(s.FontSize(10), s.TextColor(p.green), s.NoWrap(true), s.NoShrink(true))
+			ui.Text(func() string { _, removed := view.stats(); return "−" + formatWorkspaceDiffCount(removed) }).
+				Style(s.FontSize(10), s.TextColor(p.danger), s.NoWrap(true), s.NoShrink(true))
+		})
 	}, func() {
-		if workspaceNativeReadingButton(c, p, "workspace-native-find", "查找", "查找当前侧文本（"+findKey+"）").Clicked() {
+		workspaceNativeReadingButton(p, "workspace-native-find", "查找", "查找当前侧文本（"+findKey+"）").OnClick(func() {
 			run(editor.Find)
-		}
-		if workspaceNativeReadingButton(c, p, "workspace-native-goto-line", "跳到行", "跳到当前侧原始行（Ctrl+G）").Clicked() {
+		})
+		workspaceNativeReadingButton(p, "workspace-native-goto-line", "跳到行", "跳到当前侧原始行（Ctrl+G）").OnClick(func() {
 			run(editor.GoToLine)
-		}
+		})
 	})
 }
 
-func workspaceNativeReadingButton(c *ui.Context, p palette, key, title, tooltip string) ui.Element {
-	button := ui.ButtonBase(c.Key(key)).Height(24).Padding(0, 8).Shrink(0).Radius(6).AlignItems(ui.Center).Label(title).Tooltip(tooltip)
-	if button.Hovered() {
-		button.Background(p.selected)
-	} else {
-		button.Background(p.surface)
-	}
-	button.Children(func() { label(c, title, 10, p.text).NoWrap() })
+func workspaceNativeReadingButton(p palette, key, title, tooltip string) ui.Element {
+	button := ui.ButtonBase().Key(key).Style(
+		s.Height(24), s.Padding(0, 8), s.NoShrink(true), s.Radius(6), s.Align(s.Center),
+		s.Background(p.surface), s.Hover(s.Background(p.selected)),
+	).Label(title).Tooltip(tooltip)
+	button.Children(func() { label(title, 10, p.text).Style(s.NoWrap(true)) })
 	return button
 }

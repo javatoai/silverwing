@@ -2,95 +2,156 @@ package desktop
 
 import (
 	"fmt"
+	"time"
 
 	"silverwing-go/internal/production"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // Below this window width the release detail needs the space of the second list.
 const productionDualListMinWidth = 1240
 
-func (s *app) renderProductionServiceNavigation(c *ui.Context, p palette, state *productionUIState) {
-	now := c.Now()
-	active, nextExpiry := state.activeProductionServices(now)
-	if !nextExpiry.IsZero() {
-		c.After(nextExpiry.Sub(now))
-	}
-	activeTitle := fmt.Sprintf("发布中 · %d", len(active))
-	nameCounts := make(map[string]int, len(state.choices))
-	for _, service := range state.choices {
-		nameCounts[service.Name]++
-	}
-	width, _ := c.Size()
-	wide := width >= productionDualListMinWidth
-	ui.Column(c.Key("production-service-sidebar")).Width(220).Shrink(0).MinHeight(0).Gap(8).Children(func() {
-		if wide {
-			productionListHeading(c, p, "全部服务")
-		} else {
-			renderProductionServiceTabs(c, p, &state.serviceListTab, activeTitle)
-			if state.serviceListTab == 1 {
-				s.renderActiveProductionList(c, p, state, active, nameCounts)
-				return
-			}
+func (s *app) renderProductionServiceNavigation(p palette, state *productionUIState) {
+	c := ui.Current()
+	presentation := s.productionPresentationState()
+	wide := func() bool { return c.Size().Get().Width >= productionDualListMinWidth }
+	active := ui.NewMemoFunc(func() []productionActiveService {
+		presentation.changed.Get()
+		entries, _ := state.activeProductionServices(c.Now())
+		return entries
+	}, nil)
+	activeTitle := func() string { return fmt.Sprintf("发布中 · %d", len(active.Get())) }
+	ui.Watch(func() time.Time {
+		presentation.changed.Get()
+		_, expires := state.activeProductionServices(c.Now())
+		return expires
+	}, func(expires, _ time.Time) {
+		if !expires.IsZero() {
+			cancel := c.After(expires.Sub(c.Now()), s.publishProductionPresentation)
+			ui.OnCleanup(cancel)
 		}
-		query := s.input("production-service-query", "")
-		ui.TextInput(c.Key("production-service-query"), query).FillWidth().Height(36).Placeholder("搜索服务").Label("搜索生产发布服务")
-		ui.Scroll(c.Key("production-all-services")).Grow(1).MinHeight(0).Gap(4).Children(func() {
-			for _, service := range state.choices {
-				if service.matches(*query) {
-					s.renderProductionServiceRow(c, p, state, service, nameCounts[service.Name], "")
+	})
+	ui.Watch(presentation.query.Get, func(query, _ string) {
+		*s.input("production-service-query", "") = query
+	})
+	ui.Watch(presentation.tab.Get, func(tab, _ int) {
+		state.serviceListTab = tab
+	})
+
+	ui.Column().Key("production-service-sidebar").Style(style.Width(220), style.NoShrink(true), style.MinHeight(0), style.Gap(8)).Children(func() {
+		ui.Show(wide, func() {
+			productionListHeading(p, "全部服务")
+		}, func() {
+			renderProductionServiceTabs(p, presentation.tab, activeTitle)
+		})
+		ui.Show(func() bool { return wide() || presentation.tab.Get() == 0 }, func() {
+			ui.TextInput(presentation.query).Placeholder("搜索服务").Key("production-service-query").
+				Style(style.Width(style.Fill), style.Height(36)).Label("搜索生产发布服务")
+			ui.ScrollView().Key("production-all-services").Style(style.Grow(1), style.MinHeight(0), style.Gap(4)).Children(func() {
+				ui.For(func() []productionServiceRow {
+					presentation.changed.Get()
+					query := presentation.query.Get()
+					counts := productionServiceNameCounts(state.choices)
+					rows := make([]productionServiceRow, 0, len(state.choices))
+					for _, choice := range state.choices {
+						if choice.matches(query) {
+							rows = append(rows, productionServiceRow{Choice: choice, NameCount: counts[choice.Name]})
+						}
+					}
+					return rows
+				}, productionServiceRow.key, func(row productionServiceRow) {
+					s.renderProductionServiceRow(p, state, row.Choice, row.NameCount, row.Phase)
+				})
+			})
+			ui.Box().Style(style.Width(style.Fill), style.Height(1), style.NoShrink(true), style.Background(p.line))
+			ui.Row().Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
+				ui.Dynamic(func() {
+					presentation.changed.Get()
+					s.renderProductionHistoryClear(p, state)
+				})
+			})
+		}, func() {
+			s.renderActiveProductionList(p, state, active.Get)
+		})
+	})
+	ui.Show(wide, func() {
+		ui.Box().Style(style.Width(1), style.Background(p.line))
+		ui.Column().Key("production-active-sidebar").Style(style.Width(180), style.NoShrink(true), style.MinHeight(0), style.Gap(8)).Children(func() {
+			ui.Text(activeTitle).Style(style.FontSize(13), style.TextColor(p.muted), style.FontWeight(600), style.Padding(4, 8), style.NoWrap(true))
+			s.renderActiveProductionList(p, state, active.Get)
+		})
+	})
+}
+
+type productionServiceRow struct {
+	Choice    productionServiceChoice
+	NameCount int
+	Phase     string
+}
+
+func (row productionServiceRow) key() string { return row.Choice.ID }
+
+func productionServiceNameCounts(choices []productionServiceChoice) map[string]int {
+	counts := make(map[string]int, len(choices))
+	for _, choice := range choices {
+		counts[choice.Name]++
+	}
+	return counts
+}
+
+func productionListHeading(p palette, title string) {
+	label(title, 13, p.muted).Style(style.FontWeight(600), style.Padding(4, 8), style.NoWrap(true))
+}
+
+func renderProductionServiceTabs(p palette, selected *ui.Signal[int], activeTitle func() string) {
+	tabs := ui.TabsBase(selected)
+	tabs.List.Key("production-service-tabs").Style(style.Width(style.Fill), style.Height(32), style.Gap(4)).
+		Label("生产发布服务列表").Children(func() {
+		for _, name := range []func() string{func() string { return "全部服务" }, activeTitle} {
+			tabs.Tab().Label(name).Style(style.Height(32), style.Padding(0, 10), style.Radius(8),
+				style.Hover(style.Background(p.soft)), style.Checked(style.Background(p.selected))).
+				Children(func() {
+					ui.Text(name).Style(style.FontSize(12), style.TextColor(p.text), style.FontWeight(600), style.NoWrap(true))
+				})
+		}
+	})
+}
+
+func (s *app) renderActiveProductionList(p palette, state *productionUIState, entries func() []productionActiveService) {
+	presentation := s.productionPresentationState()
+	ui.Show(func() bool { return len(entries()) == 0 }, func() {
+		ui.Text(func() string {
+			presentation.changed.Get()
+			switch {
+			case len(state.batches) == 0 && state.entryRead != nil:
+				return "正在读取发布批次…"
+			case state.entryError != "":
+				return "读取发布批次失败"
+			default:
+				return "暂无发布中的服务"
+			}
+		}).Style(style.FontSize(12), style.TextColor(p.muted), style.Padding(6, 8), style.Wrap(true))
+	}, func() {
+		ui.ScrollView().Key("production-active-services").Style(style.Grow(1), style.MinHeight(0), style.Gap(4)).Children(func() {
+			ui.For(func() []productionServiceRow {
+				presentation.changed.Get()
+				records := entries()
+				counts := productionServiceNameCounts(state.choices)
+				rows := make([]productionServiceRow, 0, len(records))
+				for _, entry := range records {
+					rows = append(rows, productionServiceRow{Choice: entry.Choice, NameCount: counts[entry.Choice.Name], Phase: entry.Phase})
 				}
-			}
+				return rows
+			}, productionServiceRow.key, func(row productionServiceRow) {
+				s.renderProductionServiceRow(p, state, row.Choice, row.NameCount, row.Phase)
+			})
 		})
 	})
-	if wide {
-		ui.Box(c).Width(1).Background(p.line)
-		ui.Column(c.Key("production-active-sidebar")).Width(180).Shrink(0).MinHeight(0).Gap(8).Children(func() {
-			productionListHeading(c, p, activeTitle)
-			s.renderActiveProductionList(c, p, state, active, nameCounts)
-		})
-	}
 }
 
-func productionListHeading(c *ui.Context, p palette, title string) {
-	label(c, title, 13, p.muted).FontWeight(600).Padding(4, 8).NoWrap()
-}
-
-func renderProductionServiceTabs(c *ui.Context, p palette, selected *int, activeTitle string) {
-	tabs := ui.TabsBase(c.Key("production-service-tabs"), selected, 2)
-	tabs.List.FillWidth().Height(32).Gap(4).Label("生产发布服务列表").Children(func() {
-		for i, name := range []string{"全部服务", activeTitle} {
-			tab := tabs.Tab(i).Height(32).Padding(0, 10).Radius(8).Label(name)
-			if i == *selected {
-				tab.Background(p.selected)
-			} else if tab.Hovered() {
-				tab.Background(p.soft)
-			}
-			tab.Children(func() { label(c, name, 12, p.text).FontWeight(600).NoWrap() })
-		}
-	})
-}
-
-func (s *app) renderActiveProductionList(c *ui.Context, p palette, state *productionUIState, entries []productionActiveService, nameCounts map[string]int) {
-	if len(entries) == 0 {
-		message := "暂无发布中的服务"
-		if len(state.batches) == 0 && state.entryRead != nil {
-			message = "正在读取发布批次…"
-		} else if state.entryError != "" {
-			message = "读取发布批次失败"
-		}
-		label(c, message, 12, p.muted).Padding(6, 8).Wrap()
-		return
-	}
-	ui.Scroll(c.Key("production-active-services")).Grow(1).MinHeight(0).Gap(4).Children(func() {
-		for _, entry := range entries {
-			s.renderProductionServiceRow(c, p, state, entry.Choice, nameCounts[entry.Choice.Name], entry.Phase)
-		}
-	})
-}
-
-func (s *app) renderProductionServiceRow(c *ui.Context, p palette, state *productionUIState, service productionServiceChoice, nameCount int, phase string) {
+func (s *app) renderProductionServiceRow(p palette, state *productionUIState, service productionServiceChoice, nameCount int, phase string) {
 	key := productionKey(production.Selection{ServiceID: service.ID})
 	name := service.Name
 	if nameCount > 1 {
@@ -107,22 +168,24 @@ func (s *app) renderProductionServiceRow(c *ui.Context, p palette, state *produc
 		}
 	}
 	identity := service.Name + "\n" + service.RepositoryName + "\n" + service.MasterBranch + "\n" + service.RepositoryPath
-	row := ui.ButtonBase(c.Key(rowID)).Column().AlignItems(ui.Start).Justify(ui.Center).Gap(2).
-		FillWidth().Height(height).Shrink(0).Padding(0, 10).Radius(10).FocusRing(true).Label(rowLabel).Description(phase).Tooltip(identity)
-	if state.selected == key {
-		row.Background(p.selected)
-	} else if row.Hovered() {
-		row.Background(p.soft)
-	}
+	row := ui.ButtonBase().Key(rowID).Style(style.Direction(style.Vertical), style.Align(style.Start), style.Justify(style.Center), style.Gap(2), style.Width(style.Fill), style.Height(height), style.NoShrink(true), style.Padding(0, 10), style.Radius(10)).FocusRing(true).Label(rowLabel).Description(phase).Tooltip(identity)
+	presentation := s.productionPresentationState()
+	row.Style(style.Background(func() style.Color {
+		presentation.changed.Get()
+		if state.selected == key {
+			return p.selected
+		}
+		return style.Transparent
+	}), style.Hover(style.Background(p.soft)))
 	row.Children(func() {
-		label(c, name, 13, p.text).FontWeight(550).FillWidth().MinWidth(0).SingleLine()
+		label(name, 13, p.text).Style(style.FontWeight(550), style.Width(style.Fill), style.MinWidth(0), style.SingleLine(true))
 		if phase != "" {
-			label(c, phase, 11, p.muted).NoWrap()
+			label(phase, 11, p.muted).Style(style.NoWrap(true))
 		}
 	})
-	if row.Clicked() {
+	row.OnClick(s.productionAction(func() {
 		state.selected = key
 		s.observeProductionBuildNavigation()
 		s.inspectProductionOnSelection(state.views[key])
-	}
+	}))
 }

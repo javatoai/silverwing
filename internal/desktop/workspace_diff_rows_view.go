@@ -10,6 +10,7 @@ import (
 	"silverwing-go/internal/tools"
 	"silverwing-go/internal/workspace"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	codeeditor "github.com/egoist/mygo/ui/editor"
 )
@@ -47,7 +48,10 @@ type workspaceDiffRowsView struct {
 	newLineSources       map[int]int
 	controls             workspaceDiffRowsControls
 	contentWidth         float32
-	oldScroll, newScroll ui.ScrollState
+	oldScroll, newScroll *ui.ScrollState
+	oldPane, newPane     ui.Element
+	changes              *ui.Signal[uint64]
+	splitPercent         *ui.Signal[float32]
 	lastSharedY          float32
 	lastSharedX          float32
 	viewportHeight       float32
@@ -55,7 +59,8 @@ type workspaceDiffRowsView struct {
 	newViewportWidth     float32
 }
 
-func (state *workspaceHistoryState) workspaceDiffRows(c *ui.Context, p palette, comparison *workspace.WorkspaceFileComparison, changedOnly bool) *workspaceDiffRowsView {
+func (state *workspaceHistoryState) workspaceDiffRows(p palette, comparison *workspace.WorkspaceFileComparison, changedOnly bool) *workspaceDiffRowsView {
+	c := ui.Current()
 	if state == nil || comparison == nil || state.NativeDiffIdentity == nil {
 		return nil
 	}
@@ -75,13 +80,12 @@ func (state *workspaceHistoryState) workspaceDiffRows(c *ui.Context, p palette, 
 	view = &workspaceDiffRowsView{
 		identity: identity, changedOnly: changedOnly, contextOnly: contextOnly, singlePane: singlePane,
 		palette: p, contentWidth: 80, oldLineSources: make(map[int]int), newLineSources: make(map[int]int),
-		controls: workspaceDiffRowsControls{match: -1},
+		controls:  workspaceDiffRowsControls{match: -1},
+		oldScroll: ui.NewScrollState(), newScroll: ui.NewScrollState(),
+		splitPercent: ui.NewSignal(100 * firstNonZeroSplitRatio(state.SplitRatio, .5)),
 	}
 	if saved != nil && saved.HasRowsScroll {
-		view.oldScroll.X, view.newScroll.X = saved.RowsNewX, saved.RowsNewX
-		view.lastSharedX = saved.RowsNewX
-		view.oldScroll.Y, view.newScroll.Y = saved.RowsScrollY, saved.RowsScrollY
-		view.lastSharedY = saved.RowsScrollY
+		view.setScroll(saved.RowsNewX, saved.RowsScrollY)
 	}
 	language := workspaceFilePreviewLanguage(identity.path, identity.language)
 	theme := textEditorTheme(p)
@@ -123,7 +127,7 @@ func (state *workspaceHistoryState) workspaceDiffRows(c *ui.Context, p palette, 
 			}
 		}
 		for _, cell := range []workspaceDiffRowCell{display.old, display.new} {
-			width, _ := c.MeasureText(0, cell.spans...)
+			width := ui.ShapeRichText(cell.spans, workspaceDiffRowsTextStyle(), 0).Width
 			view.contentWidth = max(view.contentWidth, width+76)
 		}
 	}
@@ -140,12 +144,12 @@ func (state *workspaceHistoryState) workspaceDiffRows(c *ui.Context, p palette, 
 		view.restoreSourceAnchor(saved.RowsAnchorSource, saved.RowsAnchorFraction)
 	}
 	if saved != nil && saved.HasNativeScroll && !saved.RowsActive && saved.HunkSelected && !singlePane {
-		_, view.viewportHeight = c.Size()
+		view.viewportHeight = c.Size().Get().Height
 		view.goToHunk(min(saved.HunkIndex, len(view.hunks)-1))
 	}
 	if !singlePane && (saved == nil || !saved.HasRowsScroll) {
 		if len(view.hunks) > 0 {
-			_, view.viewportHeight = c.Size()
+			view.viewportHeight = c.Size().Get().Height
 			index := 0
 			if state.DiffHunkSelected {
 				index = min(state.DiffHunkIndex, len(view.hunks)-1)
@@ -179,7 +183,7 @@ func workspaceDiffSourceSyntax(content *workspace.WorkspaceFilePreviewContent, r
 			end := bounded(token.End, start, len(text))
 			if end > start {
 				color := theme.Tokens[token.Kind].Color
-				if color == (ui.Color{}) {
+				if color == (s.Color{}) {
 					color = theme.Text
 				}
 				spans = append(spans, workspaceDiffTextSpan(text[start:end], color))
@@ -209,8 +213,12 @@ func workspaceDiffSourceSyntax(content *workspace.WorkspaceFilePreviewContent, r
 	return result
 }
 
-func workspaceDiffTextSpan(text string, color ui.Color) ui.Span {
-	return ui.Span{Text: text, Color: color, Font: "monospace", Size: textEditorFontSize}
+func workspaceDiffTextSpan(text string, color s.Color) ui.Span {
+	return ui.Span{Text: text, Style: s.Of(s.TextColor(color), s.Font("monospace"), s.FontSize(textEditorFontSize))}
+}
+
+func workspaceDiffRowsTextStyle() s.Attr {
+	return s.Of(s.Font("monospace"), s.FontSize(textEditorFontSize), s.LineHeight(textEditorLineHeight), s.NoWrap(true))
 }
 
 func workspaceDiffMakeCell(line *workspace.WorkspaceFileComparisonLine, syntax map[int]workspaceDiffSyntaxLine, changed []tools.TextSpan, p palette) workspaceDiffRowCell {
@@ -222,7 +230,7 @@ func workspaceDiffMakeCell(line *workspace.WorkspaceFileComparisonLine, syntax m
 	if base.text != line.Text || len(base.spans) == 0 {
 		base.spans = []ui.Span{workspaceDiffTextSpan(line.Text, p.text)}
 	}
-	bg := ui.Color{}
+	bg := s.Color{}
 	if line.Kind == workspace.PreviewDeleted {
 		bg = p.danger.Alpha(.24)
 	} else if line.Kind == workspace.PreviewAdded {
@@ -249,7 +257,8 @@ func workspaceDiffMakeCell(line *workspace.WorkspaceFileComparisonLine, syntax m
 				cell.spans = append(cell.spans, plain)
 			}
 			highlight := part
-			highlight.Text, highlight.Background = line.Text[start:stop], bg
+			highlight.Text = line.Text[start:stop]
+			highlight.Style = s.Of(part.Style, s.Background(bg))
 			cell.spans = append(cell.spans, highlight)
 			cursor = stop
 		}
@@ -263,49 +272,87 @@ func workspaceDiffMakeCell(line *workspace.WorkspaceFileComparisonLine, syntax m
 	return cell
 }
 
-func (view *workspaceDiffRowsView) syncScroll() {
-	y := view.lastSharedY
-	if view.oldScroll.Y != y {
-		y = view.oldScroll.Y
-	} else if view.newScroll.Y != y {
-		y = view.newScroll.Y
+func (view *workspaceDiffRowsView) rowsChanges() *ui.Signal[uint64] {
+	if view.changes == nil {
+		view.changes = ui.NewSignal(uint64(0))
 	}
-	view.oldScroll.Y, view.newScroll.Y, view.lastSharedY = y, y, y
-	x := view.lastSharedX
-	if view.oldScroll.X != x {
-		x = view.oldScroll.X
-	} else if view.newScroll.X != x {
-		x = view.newScroll.X
-	}
-	view.oldScroll.X, view.newScroll.X, view.lastSharedX = x, x, x
+	return view.changes
 }
 
-func renderWorkspaceDiffRows(c *ui.Context, p palette, state *workspaceHistoryState, comparison *workspace.WorkspaceFileComparison, changedOnly bool) {
-	view := state.workspaceDiffRows(c, p, comparison, changedOnly)
-	if view == nil {
-		label(c, "差异行暂不可用。", 11, p.muted)
+func (view *workspaceDiffRowsView) publishRowsView() {
+	if view.changes != nil {
+		view.changes.Set(view.changes.Peek() + 1)
+	}
+}
+
+func (view *workspaceDiffRowsView) setScroll(x, y float32) {
+	view.lastSharedX, view.lastSharedY = x, y
+	view.oldScroll.ScrollTo(x, y)
+	view.newScroll.ScrollTo(x, y)
+	view.publishRowsView()
+}
+
+func (view *workspaceDiffRowsView) adoptScroll(old bool, position ui.Point) {
+	if position.X == view.lastSharedX && position.Y == view.lastSharedY {
 		return
 	}
-	view.syncScroll()
-	ui.Column(c).Grow(1).MinHeight(0).Background(p.surface).Radius(7).Children(func() {
-		renderWorkspaceDiffRowsNavigation(c, p, state, view, comparison)
-		renderWorkspaceDiffRowsControls(c, p, view)
-		view.revealMatchX(c, p)
-		view.syncScroll()
-		if len(view.rows) == 0 {
-			label(c, "没有可显示的差异行。", 11, p.muted).Padding(8)
-			return
+	view.lastSharedX, view.lastSharedY = position.X, position.Y
+	if !view.singlePane {
+		other := view.oldScroll
+		if old {
+			other = view.newScroll
 		}
-		if view.singlePane {
-			renderWorkspaceDiffRowsPane(c, p, state, view, false)
-		} else {
-			ui.SplitRatio(c, &state.SplitRatio, func() {
-				renderWorkspaceDiffRowsPane(c, p, state, view, true)
+		other.ScrollTo(position.X, position.Y)
+	}
+	view.publishRowsView()
+}
+
+func (view *workspaceDiffRowsView) focusReadingPane() {
+	pane := view.newPane
+	if view.controls.old && !view.singlePane {
+		pane = view.oldPane
+	}
+	if pane.Valid() {
+		pane.Focus()
+	}
+}
+
+func renderWorkspaceDiffRows(p palette, state *workspaceHistoryState, comparison *workspace.WorkspaceFileComparison, changedOnly bool) {
+	view := state.workspaceDiffRows(p, comparison, changedOnly)
+	if view == nil {
+		label("差异行暂不可用。", 11, p.muted)
+		return
+	}
+	changes := view.rowsChanges()
+	history := state.historyChanges()
+	ui.Watch(func() [2]bool {
+		history.Get()
+		return [2]bool{state.ChangedLinesOnly && !view.singlePane, state.ContextLinesOnly}
+	}, func(projection, _ [2]bool) {
+		if state.DiffRows == view {
+			view.setProjection(projection[0], projection[1])
+			view.controls.refresh(view)
+		}
+	})
+	ui.Column().Style(s.Grow(1), s.MinHeight(0), s.Background(p.surface), s.Radius(7)).Children(func() {
+		renderWorkspaceDiffRowsNavigation(p, state, view, comparison)
+		renderWorkspaceDiffRowsControls(p, view)
+		ui.Show(func() bool { changes.Get(); return len(view.rows) != 0 }, func() {
+			if view.singlePane {
+				renderWorkspaceDiffRowsPane(p, state, view, false)
+				return
+			}
+			ui.SplitPercent(view.splitPercent, func() {
+				renderWorkspaceDiffRowsPane(p, state, view, true)
 			}, func() {
-				renderWorkspaceDiffRowsPane(c, p, state, view, false)
-			}).Grow(1).MinHeight(0).FillWidth()
-		}
-		state.saveActiveWorkspaceDiffRenderer()
+				renderWorkspaceDiffRowsPane(p, state, view, false)
+			}).Reset(50).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+		}, func() {
+			label("没有可显示的差异行。", 11, p.muted).Style(s.Padding(8))
+		})
+	})
+	ui.Watch(view.splitPercent.Get, func(percent, _ float32) {
+		state.SplitRatio = firstNonZeroSplitRatio(percent/100, state.SplitRatio)
 	})
 }
 
@@ -316,106 +363,141 @@ func workspaceDiffRowsStats(view *workspaceDiffRowsView) (added, removed int) {
 	return view.added, view.removed
 }
 
-func renderWorkspaceDiffRowsPane(c *ui.Context, p palette, state *workspaceHistoryState, view *workspaceDiffRowsView, old bool) {
-	side, title, scroll := "new", "当前差异", &view.newScroll
+func renderWorkspaceDiffRowsPane(p palette, state *workspaceHistoryState, view *workspaceDiffRowsView, old bool) {
+	c := ui.Current()
+	side, title, scroll := "new", "当前差异", view.newScroll
 	if old {
-		side, title, scroll = "old", "修改前差异", &view.oldScroll
+		side, title, scroll = "old", "修改前差异", view.oldScroll
 	}
-	// Fixed-height rows need only their viewport plus the same two-row
-	// overscan as MyGO List. Spacers preserve the exact full scroll extent.
-	bounds := scroll.Bounds(c)
-	_, height := c.Size()
-	if bounds.H > 0 {
-		height = bounds.H
-	}
-	view.viewportHeight = height
+	pane := ui.ScrollView().Style(s.Overflow(s.ScrollBoth), s.Grow(1), s.Basis(0), s.MinWidth(0), s.MinHeight(0)).
+		Key("workspace-diff-rows-" + side).TrackScroll(scroll).Label(title).Focusable()
 	if old {
-		view.oldViewportWidth = bounds.W
+		pane.Ref(&view.oldPane)
 	} else {
-		view.newViewportWidth = bounds.W
+		pane.Ref(&view.newPane)
 	}
-	y := max(0, min(scroll.Y, float32(len(view.rows)*workspaceDiffRowHeight)))
-	first := max(0, int(y/workspaceDiffRowHeight)-2)
-	last := min(len(view.rows), int(math.Ceil(float64((y+height)/workspaceDiffRowHeight)))+2)
-	pane := ui.ScrollBoth(c.Key("workspace-diff-rows-" + side)).Grow(1).Basis(0).MinWidth(0).MinHeight(0).TrackScroll(scroll).Label(title).Focusable()
-	view.bindPaneShortcuts(pane, state, old)
-	pane.HandleInput(func(event ui.InputEvent) bool {
-		if event.Kind == ui.InputPointerDown {
-			view.controls.old = old
+
+	view.bindPaneShortcuts(pane, state, func() bool { return old })
+	pane.OnPointer(func(event ui.PointerEvent) {
+		if event.Kind == ui.PointerPress {
+			view.useDiffSide(old)
 		}
-		return false
 	})
-	if view.controls.returnFocus && view.controls.old == old {
-		pane.Focus()
-		view.controls.returnFocus = false
-	}
-	pane.Draw(func(p *ui.Painter, actual ui.Rect) {
-		if actual.H != bounds.H || actual.W != bounds.W {
-			p.AnimationFrame() // settle the initial/changed measured viewport.
+	size := pane.Size()
+	changes := view.rowsChanges()
+	ui.Watch(size.Get, func(box, previous ui.Size) {
+		if box == previous || box.Height <= 0 {
+			return
 		}
-	}).Children(func() {
-		contentWidth := view.contentWidth
+		view.viewportHeight = box.Height
+		if old {
+			view.oldViewportWidth = box.Width
+		} else {
+			view.newViewportWidth = box.Width
+		}
+		view.revealMatchX()
+		view.publishRowsView()
+	})
+	ui.Watch(func() ui.Point { return ui.Point{X: scroll.X(), Y: scroll.Y()} }, func(position, previous ui.Point) {
+		if position != previous {
+			view.adoptScroll(old, position)
+		}
+	})
+
+	type rowWindow struct{ first, last, count int }
+	visible := ui.NewMemo(func() rowWindow {
+		changes.Get()
+		height := size.Get().Height
+		if height <= 0 {
+			height = c.Size().Get().Height
+		}
+		count := len(view.rows)
+		y := max(0, min(view.lastSharedY, float32(count*workspaceDiffRowHeight)))
+		first := max(0, int(y/workspaceDiffRowHeight)-2)
+		last := min(count, int(math.Ceil(float64((y+height)/workspaceDiffRowHeight)))+2)
+		return rowWindow{first, last, count}
+	})
+	contentWidth := func() float32 {
+		changes.Get()
+		width := view.contentWidth
 		if view.contextOnly {
-			contentWidth = max(contentWidth, 320)
+			width = max(width, 320)
 		}
 		if !view.singlePane && view.oldViewportWidth > 0 && view.newViewportWidth > 0 {
-			// Pad the wider pane so both scrollbar tracks represent the same
-			// code-column range even when the splitter gives unequal widths.
-			contentWidth += max(0, bounds.W-min(view.oldViewportWidth, view.newViewportWidth))
+			// Keep equal horizontal ranges even when the panes have unequal widths.
+			width += max(0, size.Get().Width-min(view.oldViewportWidth, view.newViewportWidth))
 		}
-		ui.Column(c).FillWidth().MinWidth(contentWidth).Shrink(0).Children(func() {
-			if first > 0 {
-				ui.Box(c.Key("workspace-diff-rows-top")).Height(float32(first * workspaceDiffRowHeight)).Shrink(0)
-			}
-			for _, row := range view.rows[first:last] {
+		return width
+	}
+	pane.Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.MinWidth(contentWidth), s.NoShrink(true)).Children(func() {
+			ui.Box().Style(s.Height(func() float32 { return float32(visible.Get().first * workspaceDiffRowHeight) }), s.NoShrink(true))
+			ui.For(func() []workspaceDiffDisplayRow {
+				changes.Get()
+				window := visible.Get()
+				return view.rows[window.first:window.last]
+			}, func(row workspaceDiffDisplayRow) [3]int {
+				return [3]int{row.sourceIndex, row.gapStart, row.gapEnd}
+			}, func(row workspaceDiffDisplayRow) {
 				if row.sourceIndex < 0 {
-					renderWorkspaceDiffRowsGap(c, p, view, row, side)
-					continue
+					renderWorkspaceDiffRowsGap(p, view, row, side)
+				} else {
+					renderWorkspaceDiffRowsCell(p, view, row, side, old)
 				}
-				cell := row.new
-				if old {
-					cell = row.old
-				}
-				theme := textEditorTheme(p)
-				bg, ink, marker, number := theme.Background, theme.LineNumber, " ", ""
-				if cell.line != nil {
-					number = strconv.Itoa(cell.line.LineNumber)
-					if cell.line.Kind == workspace.PreviewDeleted {
-						bg, ink, marker = p.danger.Alpha(.09), p.danger, "−"
-					} else if cell.line.Kind == workspace.PreviewAdded {
-						bg, ink, marker = p.greenBg, p.green, "+"
-					}
-				}
-				ui.Row(c.Key("workspace-diff-row-"+side+"-"+strconv.Itoa(row.sourceIndex))).FillWidth().Height(workspaceDiffRowHeight).Shrink(0).Padding(2, 6).Gap(5).AlignItems(ui.Center).Background(bg).Children(func() {
-					label(c, number, 12, theme.LineNumber).Width(42).Shrink(0).Font("monospace").TextAlign(ui.End).NoWrap()
-					label(c, marker, 11, ink).Width(12).Shrink(0).NoWrap()
-					if cell.line != nil {
-						spans := cell.spans
-						if match, found := view.currentMatch(); found && view.controls.old == old && match.sourceIndex == row.sourceIndex {
-							spans = workspaceDiffRowsMatchSpans(spans, match, p)
-						}
-						ui.RichText(c, spans...).Font("monospace").FontSize(textEditorFontSize).LineHeight(textEditorLineHeight).NoWrap().Selectable().Shrink(0)
-					}
-				})
-			}
-			if last < len(view.rows) {
-				ui.Box(c.Key("workspace-diff-rows-bottom")).Height(float32((len(view.rows) - last) * workspaceDiffRowHeight)).Shrink(0)
-			}
+			})
+			ui.Box().Style(s.Height(func() float32 {
+				window := visible.Get()
+				return float32((window.count - window.last) * workspaceDiffRowHeight)
+			}), s.NoShrink(true))
 		})
 	})
 }
 
-func renderWorkspaceDiffRowsGap(c *ui.Context, p palette, view *workspaceDiffRowsView, gap workspaceDiffDisplayRow, side string) {
+func renderWorkspaceDiffRowsCell(p palette, view *workspaceDiffRowsView, row workspaceDiffDisplayRow, side string, old bool) {
+	cell := row.new
+	if old {
+		cell = row.old
+	}
+	theme := textEditorTheme(p)
+	bg, ink, marker, number := theme.Background, theme.LineNumber, " ", ""
+	if cell.line != nil {
+		number = strconv.Itoa(cell.line.LineNumber)
+		switch cell.line.Kind {
+		case workspace.PreviewDeleted:
+			bg, ink, marker = p.danger.Alpha(.09), p.danger, "−"
+		case workspace.PreviewAdded:
+			bg, ink, marker = p.greenBg, p.green, "+"
+		}
+	}
+	ui.Row().Key("workspace-diff-row-"+side+"-"+strconv.Itoa(row.sourceIndex)).Style(
+		s.Width(s.Fill), s.Height(workspaceDiffRowHeight), s.NoShrink(true), s.Padding(2, 6), s.Gap(5), s.Align(s.Center), s.Background(bg),
+	).Children(func() {
+		label(number, 12, theme.LineNumber).Style(s.Width(42), s.NoShrink(true), s.Font("monospace"), s.TextAlign(s.End), s.NoWrap(true))
+		label(marker, 11, ink).Style(s.Width(12), s.NoShrink(true), s.NoWrap(true))
+		if cell.line == nil {
+			return
+		}
+		changes := view.rowsChanges()
+		ui.Spans(func() []ui.Span {
+			changes.Get()
+			if match, found := view.currentMatch(); found && view.controls.old == old && match.sourceIndex == row.sourceIndex {
+				return workspaceDiffRowsMatchSpans(cell.spans, match, p)
+			}
+			return cell.spans
+		}).Style(workspaceDiffRowsTextStyle(), s.NoShrink(true)).Selectable()
+	})
+}
+func renderWorkspaceDiffRowsGap(p palette, view *workspaceDiffRowsView, gap workspaceDiffDisplayRow, side string) {
 	key := "workspace-diff-gap-" + side + "-" + strconv.Itoa(gap.gapStart)
-	ui.Row(c.Key(key)).FillWidth().Height(workspaceDiffRowHeight).Shrink(0).Padding(0, 6).Gap(3).AlignItems(ui.Center).Background(p.soft).Children(func() {
-		label(c, "已折叠 "+strconv.Itoa(gap.gapEnd-gap.gapStart)+" 行", 10, p.muted).NoWrap()
+	ui.Row().Key(key).Style(s.Width(s.Fill), s.Height(workspaceDiffRowHeight), s.NoShrink(true), s.Padding(0, 6), s.Gap(3), s.Align(s.Center), s.Background(p.soft)).Children(func() {
+		label("已折叠 "+strconv.Itoa(gap.gapEnd-gap.gapStart)+" 行", 10, p.muted).Style(s.NoWrap(true))
 		for _, action := range []struct {
 			text      string
 			direction int
 		}{{"向上展开", -1}, {"向下展开", 1}, {"全部展开", 0}} {
-			if workspaceDiffRowsToolButton(c, key+"-"+strconv.Itoa(action.direction), action.text, p, true) {
+			workspaceDiffRowsToolButton(key+"-"+strconv.Itoa(action.direction), action.text, p).OnClick(func() {
 				view.expandGap(gap.gapStart, gap.gapEnd, action.direction)
-			}
+			})
 		}
 	})
 }

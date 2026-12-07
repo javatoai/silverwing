@@ -18,18 +18,21 @@ func (ed *editor) apply(edits []Edit, kind editKind, after func(move func(int, b
 	return ed.applyEnds(edits, nil, kind, after)
 }
 
-// applyEnds is apply with optional line-ending codes for inserted breaks.
+// applyEnds is apply, with ends, when not nil, giving the line ending
+// codes of the edits' breaks (as Buffer.replace takes them) from the
+// buffer's line endings, as moving lines carries theirs.
 func (ed *editor) applyEnds(edits []Edit, ends func(lineEnds) []string, kind editKind, after func(move func(int, bias) int) []sel) bool {
-	var mapped func(func(int, bias) int, rope.Text, rope.Text) []sel
+	var mapped func(func(int, bias) int, Snapshot) []sel
 	if after != nil {
-		mapped = func(move func(int, bias) int, _, _ rope.Text) []sel { return after(move) }
+		mapped = func(move func(int, bias) int, _ Snapshot) []sel { return after(move) }
 	}
 	return ed.applyText(edits, ends, kind, mapped)
 }
 
-// applyText also exposes the immutable resulting trees for source-coordinate
-// composition ranges, whose boundaries can fall inside a projected CRLF.
-func (ed *editor) applyText(edits []Edit, ends func(lineEnds) []string, kind editKind, after func(func(int, bias) int, rope.Text, rope.Text) []sel) bool {
+// applyText provides the accepted snapshot for native edits that track exact
+// source coordinates, including a composition at an aliased CRLF boundary.
+func (ed *editor) applyText(edits []Edit, ends func(lineEnds) []string, kind editKind, after func(func(int, bias) int, Snapshot) []sel) bool {
+	ed.inputRejected = false
 	b := ed.buf()
 	if b == nil || ed.o.readOnly || len(edits) == 0 {
 		return false
@@ -37,26 +40,21 @@ func (ed *editor) applyText(edits []Edit, ends func(lineEnds) []string, kind edi
 	before := slices.Clone(ed.sels)
 	b.mu.Lock()
 	if b.version != ed.view.version {
-		// The buffer changed since this editor last looked, as another
-		// goroutine edited it: the edit, made for the text before, is
-		// left for its command to run again on the text as it is
-		// (retry).
 		b.mu.Unlock()
 		ed.stale = true
 		return false
 	}
-	oldText, oldOriginal := b.text, b.original
-	var sourceChanges []change
+	initial := b.snapshotLocked()
 	var codes []string
+	var sourceChanges []change
 	if ends != nil {
 		codes = ends(b.ends)
 	} else if b.preserveLineEndings {
-		sourceChanges = b.originalByteChanges(edits)
+		sourceChanges = b.sourceChanges(initial, edits)
 	}
 	changes := b.editEnds(edits, codes, kind, ed, before)
 	rejected := b.limitExceeded
-	newText, newOriginal := b.text, b.original
-	made := b.version
+	made := b.snapshotLocked()
 	b.mu.Unlock()
 	if rejected {
 		ed.inputRejected = true
@@ -68,36 +66,17 @@ func (ed *editor) applyText(edits []Edit, ends func(lineEnds) []string, kind edi
 	if ed.snippet != nil && !ed.snippet.accepts(edits) {
 		ed.snippet = nil
 	}
-	if changes == nil {
-		// The edits change nothing, as pasting the text selected over
-		// it: the selections still go where the edits put them, as the
-		// caret after the text pasted.
-		if after == nil {
-			return false
-		}
-		sels := after(func(off int, _ bias) int { return off }, newText, newOriginal)
-		if sels == nil {
-			return false
-		}
-		ed.setSels(mergeSels(sels), revealFit)
-		ed.blinkStart = ed.frameNow
-		return true
-	}
-	if ed.snippet != nil {
-		ed.snippet.local = true
-	}
-	ed.dropSuggestion()
-	move := func(off int, bias bias) int { return mapOffset(off, changes, bias) }
+
+	move := func(off int, side bias) int { return mapOffset(off, changes, side) }
 	if sourceChanges != nil {
 		move = func(off int, side bias) int {
-			raw := mapOffset(originalOffset(oldText, oldOriginal, off), sourceChanges, side)
-			return originalProjectedOffset(newText, newOriginal, raw, side)
+			return made.displayOffset(mapOffset(initial.sourceOffset(off), sourceChanges, side), side)
 		}
 	}
 	var sels []sel
 	if after != nil {
-		sels = after(move, newText, newOriginal)
-	} else if sourceChanges != nil {
+		sels = after(move, made)
+	} else if sourceChanges != nil && made.version != initial.version {
 		sels = slices.Clone(before)
 		for i := range sels {
 			s := &sels[i]
@@ -115,15 +94,25 @@ func (ed *editor) applyText(edits []Edit, ends func(lineEnds) []string, kind edi
 			}
 		}
 	}
+	if made.version == initial.version {
+		if sels == nil {
+			return false
+		}
+		ed.setSels(mergeSels(sels), revealFit)
+		return true
+	}
+	if ed.snippet != nil {
+		ed.snippet.local = true
+	}
+	ed.dropSuggestion()
 	ed.sync()
 	if sels != nil {
-		// Placed in the text the edit made, and moved through the edits
-		// made after it before the editor followed.
-		ed.sels = mergeSels(followSels(b, sels, made, newText, ed.view.version, ed.view.text))
+		ed.sels = mergeSels(followSels(b, sels, made.version, made.t, ed.view.version, ed.view.text))
 	}
 	b.setSelectionsAfter(ed, slices.Clone(ed.sels))
 	ed.reveal = max(ed.reveal, revealFit)
-	ed.blinkStart = ed.frameNow
+	ed.keepScrollX = false
+	ed.blinkAgain = true
 	ed.needsBuild = true
 	return true
 }
@@ -311,6 +300,7 @@ func (ed *editor) autoPair(t string) bool {
 		ed.autoclosed = slices.DeleteFunc(ed.autoclosed, func(a autoclose) bool { return a.close == t && closers[a.at] })
 		ed.sels = sels
 		ed.reveal = max(ed.reveal, revealFit)
+		ed.keepScrollX = false
 		return true
 	}
 	var pair *BracketPair
@@ -408,6 +398,39 @@ func (ed *editor) tokenAt(off int) TokenKind {
 	return kindAt(l.toks, max(off-l.start-1, 0))
 }
 
+// inLineComment reports whether off is inside a line comment, rather than
+// a block comment or a string that happens to hold the line comment's
+// marker, and where in its line the comment's marker is.
+func (ed *editor) inLineComment(off int) (int, bool) {
+	l := ed.language()
+	if l == nil || l.LineComment == "" || l.Tokenizer == nil {
+		return 0, false
+	}
+	v := &ed.view
+	v.followHighlighter()
+	line := v.text.LineOf(off)
+	start := v.text.LineStart(line)
+	text := v.text.Line(line)
+	if kindAt(v.lineTokens(line, text), max(off-start-1, 0)) != TokenComment {
+		return 0, false
+	}
+	before := text[:max(0, min(off-start, len(text)))]
+	marker := strings.LastIndex(before, l.LineComment)
+	if marker < 0 || l.BlockComment[0] != "" && strings.HasPrefix(text[marker:], l.BlockComment[0]) {
+		return 0, false
+	}
+	// The prefix before a real line comment ends in code. Tokenizing it
+	// from the state the line starts in tells a marker inside a multiline
+	// string or block comment from one that starts a line comment.
+	var state uint64
+	if h, ok := v.hl.(*tokenHighlighter); ok {
+		state, _ = h.stateOf(line)
+	}
+	var end uint64
+	v.tokScratch, end = l.Tokenizer.Tokenize(text[:marker], state, v.tokScratch[:0])
+	return marker, end == 0
+}
+
 // afterTyping asks for completions as a word is typed.
 func (ed *editor) afterTyping(t string) {
 	if ed.o.onCompletion == nil {
@@ -457,7 +480,7 @@ func (ed *editor) undo(redo bool) bool {
 	if s, ok := saved.([]sel); ok && tx.owner == ed && s != nil {
 		ed.sels = mergeSels(ed.clampSels(s))
 	}
-	ed.reveal = revealFit
+	ed.reveal, ed.keepScrollX = revealFit, false
 	ed.needsBuild = true
 	ed.complete.close()
 	return true
@@ -474,14 +497,20 @@ func (ed *editor) copy(cut bool) {
 	for _, s := range ed.sels {
 		if s.empty() {
 			line := r.LineOf(s.head)
-			end := r.LineEnd(line)
-			a, z := r.LineStart(line), min(r.Len(), end+1)
+			a, z := r.LineStart(line), min(r.Len(), r.LineEnd(line)+1)
 			t := ed.clipboardSlice(a, z)
-			if z == end {
+			from := a
+			if z == r.LineEnd(line) {
 				t += "\n"
+				// The last line has no newline of its own to take along, so
+				// a cut would leave an empty line (or, when it is empty,
+				// nothing at all): take the one before it instead.
+				if line > 0 {
+					from = r.LineEnd(line - 1)
+				}
 			}
 			pieces, whole = append(pieces, t), append(whole, true)
-			edits = append(edits, Edit{Start: a, End: z})
+			edits = append(edits, Edit{Start: from, End: z})
 			continue
 		}
 		pieces, whole = append(pieces, ed.clipboardSlice(s.start(), s.end())), append(whole, false)
@@ -506,26 +535,30 @@ func (ed *editor) copy(cut bool) {
 
 func (ed *editor) clipboardSlice(start, end int) string {
 	if b := ed.buf(); b != nil && b.preserveLineEndings {
-		return b.originalSlice(start, end)
+		snapshot := b.Snapshot()
+		if snapshot.version == ed.view.version {
+			return snapshot.OriginalSlice(start, end)
+		}
 	}
 	return ed.view.text.Slice(start, end)
 }
 
-func (ed *editor) writeClipboard(text string) bool {
-	if ed.o.clipboardWrite != nil {
-		return ed.o.clipboardWrite(text)
+func (ed *editor) generatedLineEndings(text string) string {
+	if b := ed.buf(); b != nil && b.preserveLineEndings {
+		return strings.ReplaceAll(text, "\n", b.LineEnding())
 	}
-	ed.services.WriteClipboard(text)
-	return true
+	return text
 }
 
 // paste inserts text at the selections: a piece each when the clipboard
-// holds what this editor copied from as many selections, and whole lines
-// above the lines of carets.
-func (ed *editor) paste(text string) {
+// holds what this editor copied from as many selections, whole lines
+// above the lines of carets, or, when splitLines is true, a line each
+// when multi-line text has as many lines as selections.
+func (ed *editor) paste(text string, splitLines bool) {
 	if ed.o.readOnly || text == "" {
 		return
 	}
+	raw := text
 	if b := ed.buf(); b == nil || !b.preserveLineEndings {
 		text = strings.ReplaceAll(text, "\r\n", "\n")
 	}
@@ -534,13 +567,18 @@ func (ed *editor) paste(text string) {
 	whole := []bool{false}
 	clip := lastClip
 	switch {
-	case clip.text != text:
-	case len(clip.pieces) == len(ed.sels):
+	case clip.text == text && len(clip.pieces) == len(ed.sels):
 		pieces, whole = clip.pieces, clip.lines
-	case !slices.Contains(clip.lines, false):
+	case clip.text == text && !slices.Contains(clip.lines, false):
 		// Whole lines, from one caret or several: pasted as lines above
 		// each caret's, as Zed's.
 		whole = []bool{true}
+	case splitLines && len(ed.sels) > 1:
+		if trimmed := strings.TrimSuffix(lf(raw), "\n"); strings.Count(trimmed, "\n")+1 == len(ed.sels) {
+			lines := strings.Split(trimmed, "\n")
+			ed.replaceEach(editOther, false, func(i int, _ sel) string { return lines[i] })
+			return
+		}
 	}
 	var edits []Edit
 	for i, s := range ed.sels {
@@ -639,13 +677,6 @@ func (ed *editor) backspace() bool {
 	return ed.apply(ed.mergeDeletes(edits), editDeleting, nil)
 }
 
-func (ed *editor) generatedLineEndings(s string) string {
-	if b := ed.buf(); b != nil && b.preserveLineEndings {
-		return strings.ReplaceAll(s, "\n", b.LineEnding())
-	}
-	return s
-}
-
 // newline breaks the line at each caret, indenting the new line as the
 // language says: one more level after an opening bracket, with the
 // closing bracket on a line of its own, and continuing line comments.
@@ -662,23 +693,40 @@ func (ed *editor) newline() bool {
 		if len(indent) > len(before) {
 			indent = before
 		}
+		// Return in a line comment goes on with it, as Zed's
+		// extend_comment_on_newline. Splitting one after code, as
+		// "if x { // a|b", keeps its rest commented at the indent the code
+		// goes on at; at the line's end, Return stays a plain newline.
+		l := ed.language()
+		lineComment := l != nil && l.LineComment != "" && strings.HasPrefix(strings.TrimLeft(before, " \t"), l.LineComment)
+		trailing, marker := false, 0
+		if !lineComment && strings.TrimSpace(after) != "" {
+			marker, trailing = ed.inLineComment(s.start())
+		}
 		next := indent
-		levels := ed.indentAfter(s.start(), before)
+		var levels int
+		if trailing {
+			code := strings.TrimRight(before[:marker], " \t")
+			levels = ed.indentAfter(a+len(code), code)
+		} else {
+			levels = ed.indentAfter(s.start(), before)
+		}
 		for ; levels > 0; levels-- {
 			next += ed.indentUnit()
 		}
 		for ; levels < 0 && next != ""; levels++ {
 			next = outdentOnce(next, ed.tabSize())
 		}
-		// Return in a line comment goes on with it, as Zed's
-		// extend_comment_on_newline.
-		if l := ed.language(); l != nil && l.LineComment != "" && strings.HasPrefix(strings.TrimLeft(before, " \t"), l.LineComment) {
+		if lineComment {
 			next = indent + l.LineComment + " "
+		} else if trailing {
+			lineComment = true
+			next += l.LineComment + " "
 		}
 		t := "\n" + next
 		caret := len(t)
-		// Between brackets, the closer goes on a line of its own.
-		if ed.closesBefore(before, after) {
+		// Between brackets in code, the closer goes on a line of its own.
+		if !lineComment && ed.closesBefore(before, after) {
 			t += "\n" + indent
 		}
 		texts[i], carets[i] = ed.generatedLineEndings(t), caret
@@ -703,9 +751,7 @@ func (ed *editor) newline() bool {
 			at := e.Start + delta + carets[i]
 			delta += len(e.Text) - (e.End - e.Start)
 			if b := ed.buf(); b != nil && b.preserveLineEndings {
-				// Generated newline text contains LF and indentation. Locate
-				// its internal caret after any join with a preceding lone CR.
-				at = move(e.End, biasRight) - (len(sourceLF(e.Text)) - carets[i])
+				at = move(e.End, biasRight) - (len(lf(e.Text)) - carets[i])
 			}
 			sels[i].collapse(at)
 		}
@@ -801,7 +847,7 @@ func (ed *editor) newlineAround(above bool) bool {
 			e := edits[i]
 			at := e.Start + delta + carets[i]
 			if b := ed.buf(); b != nil && b.preserveLineEndings {
-				at = move(e.End, biasRight) - (len(sourceLF(e.Text)) - carets[i])
+				at = move(e.End, biasRight) - (len(lf(e.Text)) - carets[i])
 			}
 			sels[i].collapse(at)
 			delta += len(e.Text)

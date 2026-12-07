@@ -7,6 +7,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/workspace"
@@ -41,11 +42,11 @@ func workspaceRowsControlsFixture(count int, changed []int, separator string, pa
 
 func workspaceRowsControlsTester(state *workspaceHistoryState, width, height int) *ui.Tester {
 	s := &app{}
-	return ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Children(func() {
-			s.renderWorkspaceFilePreview(c, setTheme(c, false), state, state.Preview)
+	return ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+			renderWorkspacePreviewFixture(s, setTheme(false), state)
 		})
-	}, width, height)
+	}, float32(width), float32(height))
 }
 
 func workspaceRowsVisibleSources(view *workspaceDiffRowsView) (sources []int, gaps int) {
@@ -77,6 +78,7 @@ func TestWorkspaceRowsControlsExistForEveryFallbackRoute(t *testing.T) {
 			tester := workspaceRowsControlsTester(state, 1050, 600)
 			if route == "strict-changes" {
 				state.ChangedLinesOnly = true
+				state.publishHistoryView()
 				tester.Frame()
 			}
 			if state.NativeDiff != nil || state.DiffRows == nil {
@@ -106,9 +108,13 @@ func TestWorkspaceRowsHunkNavigationUsesSourceBlocks(t *testing.T) {
 	if _, found := tester.Find(state.Preview.Comparison.Rows[92].NewLine.Text); !found {
 		t.Fatal("next block did not reveal its original source row")
 	}
-	if err := tester.Click(state.Preview.Comparison.Rows[92].NewLine.Text); err != nil {
-		t.Fatal(err)
+	line, _ := tester.Find(state.Preview.Comparison.Rows[92].NewLine.Text)
+	pane, _ := tester.Find("当前差异")
+	click := ui.Point{X: max(line.X, pane.X) + 2, Y: line.Y + line.H/2}
+	if !pane.Contains(click) {
+		t.Fatalf("navigated source line is outside its pane: line=%+v pane=%+v", line, pane)
 	}
+	tester.ClickAt(click)
 	tester.Key(ui.Alt|ui.Shift, ui.KeyF5)
 	if state.DiffHunkIndex != 0 {
 		t.Fatal("Shift+Alt+F5 did not navigate from the rows pane")
@@ -118,6 +124,7 @@ func TestWorkspaceRowsHunkNavigationUsesSourceBlocks(t *testing.T) {
 		t.Fatal("Alt+F5 did not navigate from the rows pane")
 	}
 	state.ChangedLinesOnly = true
+	state.publishHistoryView()
 	tester.Frame()
 	sources, gaps := workspaceRowsVisibleSources(state.DiffRows)
 	if !slices.Equal(sources, []int{10, 11, 92}) || gaps != 0 || !tester.HasText("2 / 2") {
@@ -182,6 +189,7 @@ func TestWorkspaceRowsGotoPreservesStrictFilterAndExplainsRange(t *testing.T) {
 	state := workspaceRowsControlsFixture(100, []int{40, 80}, "\r\n", 0)
 	tester := workspaceRowsControlsTester(state, 1000, 500)
 	state.ChangedLinesOnly = true
+	state.publishHistoryView()
 	tester.Frame()
 	if err := tester.Click("跳到行"); err != nil {
 		t.Fatal(err)
@@ -211,11 +219,11 @@ func TestWorkspaceRowsGotoPreservesStrictFilterAndExplainsRange(t *testing.T) {
 func TestWorkspaceRowsShortcutsDoNotEscapeExternalInput(t *testing.T) {
 	state := workspaceRowsControlsFixture(140, []int{10, 92}, "\r\n", 0)
 	s := &app{}
-	draft := "保留输入内容"
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			ui.TextInput(c.Key("outside-diff"), &draft).Label("外部输入").Height(30)
-			s.renderWorkspaceFilePreview(c, setTheme(c, false), state, state.Preview)
+	draft := ui.NewSignal("保留输入内容")
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.TextInput(draft).Key("outside-diff").Label("外部输入").Style(style.Height(30))
+			renderWorkspacePreviewFixture(s, setTheme(false), state)
 		})
 	}, 1000, 540)
 	if err := tester.Click("外部输入"); err != nil {
@@ -237,7 +245,7 @@ func TestWorkspaceRowsShortcutsDoNotEscapeExternalInput(t *testing.T) {
 	if _, found := tester.Find("跳到原始行"); found {
 		t.Fatal("Ctrl+G in another input opened the diff's line input")
 	}
-	if draft != "保留输入内容" {
+	if draft.Get() != "保留输入内容" {
 		t.Fatal("navigation changed unrelated draft text")
 	}
 }
@@ -313,7 +321,7 @@ func TestWorkspaceRowsAddedFileKeepsCompleteSinglePaneWithOnDemandFind(t *testin
 	tester := workspaceRowsControlsTester(state, 1000, 420)
 	view := state.DiffRows
 	sources, gaps := workspaceRowsVisibleSources(view)
-	if len(sources) != 100 || gaps != 0 || !view.singlePane || view.contextOnly || view.changedOnly || view.newScroll.Y != 0 {
+	if len(sources) != 100 || gaps != 0 || !view.singlePane || view.contextOnly || view.changedOnly || view.newScroll.Y() != 0 {
 		t.Fatal("an added file inherited comparison filters or lost its first line")
 	}
 	if _, found := tester.Find("Divider"); found {

@@ -9,6 +9,7 @@ import (
 
 	"silverwing-go/internal/application"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -324,7 +325,7 @@ func (s *app) startRequirementDocumentPreparation(items []application.Requiremen
 			if !window.IsDestroyed() {
 				window.Update(func() {
 					if s.requirementUnit.state.requirementDocumentPreparation == state {
-						window.Invalidate()
+						s.refreshRequirementDesktop()
 					}
 				})
 			}
@@ -371,7 +372,7 @@ func (s *app) closeRequirementDocumentPreparation(ctx context.Context) error {
 	return err
 }
 
-func (s *app) renderRequirementDocumentPreparation(c *ui.Context, p palette) {
+func (s *app) renderRequirementDocumentPreparation(p palette) {
 	state := s.requirementUnit.state.requirementDocumentPreparation
 	if state == nil {
 		return
@@ -380,20 +381,21 @@ func (s *app) renderRequirementDocumentPreparation(c *ui.Context, p palette) {
 	if total == 0 {
 		return
 	}
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		label(c, fmt.Sprintf("全文缓存 %d/%d", completed, total), 11, p.muted)
+	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+		label(fmt.Sprintf("全文缓存 %d/%d", completed, total), 11, p.muted)
 		if active {
-			label(c, "正在缓存正文与图片…", 11, p.muted)
+			label("正在缓存正文与图片…", 11, p.muted)
 		}
 		if failures > 0 {
-			label(c, fmt.Sprintf("%d 项失败", failures), 11, p.amber)
-			if toolButtonWithEnabled(c, "requirement-document-preparation-retry", "重试失败项", p, false, !active) {
+			label(fmt.Sprintf("%d 项失败", failures), 11, p.amber)
+			toolButtonWithEnabled("requirement-document-preparation-retry", "重试失败项", p, false, !active).OnClick(func() {
 				if state.identity == s.currentRequirementListIdentity() {
 					state.retry(s.backend)
 				} else {
 					state.cancel()
 				}
-			}
+				s.refreshRequirementDesktop()
+			})
 		}
 	})
 }

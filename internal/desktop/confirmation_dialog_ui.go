@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -51,7 +52,7 @@ func (s *app) showConfirmationDialog(title, message, detail string, buttons []co
 		Result:       result,
 		Open:         true,
 	}
-	s.win.Invalidate()
+	s.win.Update(s.publishConfirmationDialog)
 	return true
 }
 
@@ -73,97 +74,118 @@ func (s *app) confirmationOwnerKey() string {
 	}, "\x00")
 }
 
-func (s *app) renderConfirmationDialog(c *ui.Context, p palette) {
+func (s *app) publishConfirmationDialog() {
+	if s.confirmationDialogView != nil {
+		s.confirmationDialogView.Set(s.confirmationDialog)
+	}
+}
+
+func (s *app) syncConfirmationDialogOwner() {
 	state := s.confirmationDialog
-	if state == nil {
-		return
-	}
-	if state.OwnerKey != s.confirmationOwnerKey() || state.Current != nil && !state.Current() {
-		s.finishConfirmationDialog(state, state.CancelIndex)
-		return
-	}
-	dialog := ui.DialogBase(c.Key("confirmation-dialog"), &state.Open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .38))
-		width, height := c.Size()
-		maxHeight := max(float32(1), min(float32(560), height-32))
-		panel.Width(max(1, min(500, width-32))).MaxHeight(maxHeight).Padding(20).Gap(14).Background(p.surface).Border(1, p.line).Radius(16)
-		panel.Children(func() {
-			label(c, state.Title, 18, p.text).FontWeight(600).Wrap().Shrink(0)
-			ui.Scroll(c).FillWidth().MaxHeight(max(1, maxHeight-180)).MinHeight(0).Children(func() {
-				ui.Column(c).FillWidth().MinWidth(0).Gap(10).Children(func() {
-					if state.Message != "" {
-						label(c, state.Message, 13, p.text).Wrap()
-					}
-					for _, field := range state.Summary {
-						ui.Row(c).FillWidth().MinWidth(0).Gap(10).AlignItems(ui.Start).Children(func() {
-							label(c, field.Label, 12, p.muted).Width(48).Shrink(0)
-							label(c, field.Value, 12, p.text).Grow(1).MinWidth(0).Wrap().Selectable()
-						})
-					}
-					for _, notice := range state.Notices {
-						label(c, notice, 12, p.text).Wrap()
-					}
-					if state.Detail != "" && state.FoldDetail {
-						details := ui.CollapsibleBase(c.Key("confirmation-details"), &state.DetailOpen)
-						details.Trigger.AlignSelf(ui.Start).Height(28).Padding(0, 4).Gap(6).AlignItems(ui.Center).Label("详细信息").Children(func() {
-							icon(c, map[bool]string{true: "chevron", false: "chevron-right"}[state.DetailOpen], 13, p.muted)
-							label(c, "详细信息", 12, p.text).NoWrap()
-						})
-						details.Panel(func() {
-							label(c, state.Detail, 11, p.muted).FillWidth().MinWidth(0).Wrap().Selectable()
-						}).FillWidth().MinWidth(0).Padding(10).Radius(8).Background(p.soft)
-					} else if state.Detail != "" {
-						ui.Box(c).FillWidth().Padding(10).Radius(8).Background(p.soft).Children(func() {
-							label(c, state.Detail, 11, p.muted).Wrap().Selectable()
-						})
-					}
-				})
-			})
-			buttons := ui.Row(c).Gap(8).Justify(ui.End).Shrink(0)
-			if width < 460 {
-				buttons.Column().AlignItems(ui.Stretch)
-			}
-			buttons.Children(func() {
-				for index, button := range state.Buttons {
-					if confirmationDialogButtonUI(c, fmt.Sprintf("confirmation-button-%d", index), button, index == state.DefaultIndex, p) {
-						s.finishConfirmationDialog(state, index)
-					}
-				}
-			})
-		})
-	})
-	if dialog.Dismissed() {
+	if state != nil && (state.OwnerKey != s.confirmationOwnerKey() || state.Current != nil && !state.Current()) {
 		s.finishConfirmationDialog(state, state.CancelIndex)
 	}
 }
 
-func confirmationDialogButtonUI(c *ui.Context, key string, button confirmationDialogButton, autoFocus bool, p palette) bool {
-	name := button.label
-	element := ui.ButtonBase(c.Key(key)).Row().Height(34).Padding(0, 16).Radius(18).AlignItems(ui.Center).Label(name)
+func (s *app) renderConfirmationDialog(p palette) {
+	windowSize := ui.Current().Size()
+	if s.confirmationDialogView == nil {
+		s.confirmationDialogView = ui.NewSignal(s.confirmationDialog)
+	}
+	ui.DynamicOn(s.confirmationDialogView.Get, func(state *confirmationDialogState) {
+		if state == nil {
+			return
+		}
+		open := ui.NewSignal(true)
+		ui.DialogBase(open, func(backdrop, panel ui.Element) {
+			backdrop.Style(style.Background(style.RGBA(0, 0, 0, .38)))
+			panelHeight := func() float32 { return max(1, min(560, windowSize.Get().Height-32)) }
+			panel.Key("confirmation-dialog").Style(
+				style.Width(func() style.Length { return style.Px(max(1, min(500, windowSize.Get().Width-32))) }),
+				style.MaxHeight(func() style.Length { return style.Px(panelHeight()) }),
+				style.Padding(20), style.Gap(14), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(16),
+			)
+			label(state.Title, 18, p.text).Style(style.FontWeight(600), style.Wrap(true), style.NoShrink(true))
+			ui.ScrollView().Style(style.Width(style.Fill), style.MinHeight(0),
+				style.MaxHeight(func() style.Length { return style.Px(max(1, panelHeight()-180)) }),
+			).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10)).Children(func() {
+					renderConfirmationDetails(state, p)
+				})
+			})
+			ui.Row().Style(style.Gap(8), style.Justify(style.End), style.NoShrink(true),
+				style.When(func() bool { return windowSize.Get().Width < 460 }, style.Direction(style.Vertical), style.Align(style.Stretch)),
+			).Children(func() {
+				for index, button := range state.Buttons {
+					confirmationDialogButtonUI(fmt.Sprintf("confirmation-button-%d", index), button, index == state.DefaultIndex, p).
+						OnClick(func() { s.finishConfirmationDialog(state, index) })
+				}
+			})
+		})
+		ui.Watch(open.Get, func(value, _ bool) {
+			if !value {
+				s.finishConfirmationDialog(state, state.CancelIndex)
+			}
+		})
+	})
+}
+
+func renderConfirmationDetails(state *confirmationDialogState, p palette) {
+	if state.Message != "" {
+		label(state.Message, 13, p.text).Style(style.Wrap(true))
+	}
+	for _, field := range state.Summary {
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10), style.Align(style.Start)).Children(func() {
+			label(field.Label, 12, p.muted).Style(style.Width(48), style.NoShrink(true))
+			label(field.Value, 12, p.text).Style(style.Grow(1), style.MinWidth(0), style.Wrap(true)).Selectable()
+		})
+	}
+	for _, notice := range state.Notices {
+		label(notice, 12, p.text).Style(style.Wrap(true))
+	}
+	if state.Detail == "" {
+		return
+	}
+	detailStyle := style.Of(style.Width(style.Fill), style.MinWidth(0), style.Padding(10), style.Radius(8), style.Background(p.soft))
+	displayDetail := func() {
+		label(state.Detail, 11, p.muted).Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true)).Selectable()
+	}
+	if !state.FoldDetail {
+		ui.Box().Style(detailStyle).Children(displayDetail)
+		return
+	}
+	open := ui.NewSignal(state.DetailOpen)
+	details := ui.CollapsibleBase(open)
+	details.Trigger.Key("confirmation-details").Label("详细信息").Style(
+		style.AlignSelf(style.Start), style.Height(28), style.Padding(0, 4), style.Gap(6), style.Align(style.Center),
+	).Children(func() {
+		ui.Show(open, func() { icon("chevron", 13, p.muted) }, func() { icon("chevron-right", 13, p.muted) })
+		label("详细信息", 12, p.text).Style(style.NoWrap(true))
+	})
+	details.Panel(func(panel ui.Element) {
+		panel.Style(detailStyle)
+		displayDetail()
+	})
+}
+
+func confirmationDialogButtonUI(key string, button confirmationDialogButton, autoFocus bool, p palette) ui.Element {
+	element := ui.ButtonBase().Key(key).Label(button.label).Style(
+		style.Direction(style.Horizontal), style.Height(34), style.Padding(0, 16), style.Radius(18), style.Align(style.Center),
+	)
 	if autoFocus {
 		element.AutoFocus()
 	}
-	background, foreground := p.surface, p.text
+	foreground := p.text
 	if button.primary {
-		background, foreground = p.blue, ui.Hex("#FFFFFF")
+		foreground = style.Hex("#FFFFFF")
+		element.Style(style.Background(p.blue), style.Hover(style.Background(style.Hex("#285CD3"))))
+	} else {
+		element.Style(style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Hover(style.Background(p.soft)))
 	}
-	if element.Hovered() {
-		if button.primary {
-			background = ui.Hex("#285CD3")
-		} else {
-			background = p.soft
-		}
-	}
-	if !button.primary {
-		element.Border(1, p.line)
-	}
-	if element.Focused() {
-		element.Border(2, p.blue)
-	}
-	element.Background(background).Children(func() {
-		label(c, name, 13, foreground).NoWrap()
+	element.Style(style.FocusVisible(style.BorderWidth(2), style.BorderColor(p.blue))).Children(func() {
+		label(button.label, 13, foreground).Style(style.NoWrap(true))
 	})
-	return element.Clicked()
+	return element
 }
 
 func (s *app) finishConfirmationDialog(state *confirmationDialogState, index int) {
@@ -177,6 +199,7 @@ func (s *app) finishConfirmationDialog(state *confirmationDialogState, index int
 	result := state.Result
 	s.confirmationDialog = nil
 	s.settingsUnit.state.settingsPickerBusy = false
+	s.publishConfirmationDialog()
 	if result != nil && index >= 0 && index < len(state.Buttons) {
 		result(index)
 	}
@@ -192,4 +215,5 @@ func (s *app) cancelConfirmationDialog() {
 	state.Open = false
 	s.confirmationDialog = nil
 	s.settingsUnit.state.settingsPickerBusy = false
+	s.publishConfirmationDialog()
 }

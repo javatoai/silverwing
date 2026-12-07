@@ -86,7 +86,7 @@ export async function build(targets: readonly string[] = platforms): Promise<voi
 /**
  * Builds the binary of a platform into its package, whose manifest
  * writeManifests wrote. It doesn't block the event loop, so that
- * the upstream release workflow can publish other packages meanwhile.
+ * scripts/publish.ts publishes other packages meanwhile.
  */
 export async function buildBinary(platform: string): Promise<void> {
   const target = goTargets[platform];

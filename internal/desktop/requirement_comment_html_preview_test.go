@@ -98,9 +98,9 @@ func TestRequirementCommentHTMLProjectionKeepsVisibleTextFindAndCopy(t *testing.
 		t.Fatalf("find navigation did not advance from the body into the comment: %#v", active)
 	}
 
-	tester := ui.NewTester(func(context *ui.Context) {
-		theme := setTheme(context, false)
-		appState.renderFrameworkMarkdown(context, theme, commentState)
+	tester := ui.NewTester(func() {
+		theme := setTheme(false)
+		appState.renderFrameworkMarkdown(theme, commentState)
 	}, 640, 520)
 	if !tester.HasText("needle评论正文") || tester.HasText(`style="background-color`) {
 		t.Fatalf("comment HTML did not render as styled text: %#v", tester.Texts())

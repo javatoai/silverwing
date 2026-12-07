@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,7 +16,7 @@ func TestRemovingInnerLinkPreservesOriginalBytesAroundEscapedOuterBracket(t *tes
 	source := prefix + "[[" + label + "](https://example.com)" + tail
 	state := NewEditorState(Document{ID: "outer-bytes", Source: source})
 	defer state.Close()
-	view := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, state, EditorOptions{}).Fill() }, 700, 450)
+	view := ui.NewTester(func() { MarkdownEditor(state, EditorOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 700, 450)
 	if err := view.Click("A\nB"); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +48,7 @@ func TestLinkURLOnlyAndRemovePreserveOriginalLabelNewlineBytes(t *testing.T) {
 					state := NewEditorState(Document{ID: "link-source-bytes", Source: source})
 					defer state.Close()
 					state.native.Focus()
-					view := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, state, EditorOptions{}).Fill() }, 700, 450)
+					view := ui.NewTester(func() { MarkdownEditor(state, EditorOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 700, 450)
 					normalized := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(label)
 					if err := view.Click(normalized); err != nil {
 						t.Fatalf("%v texts=%q", err, view.Texts())

@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -105,26 +106,23 @@ if (n !== N) throw new Error("got " + n + " values")`)
 // BenchmarkPageEvent emits events to a page, until the page has them all.
 func BenchmarkPageEvent(b *testing.B) {
 	w := benchWindow(b)
-	if _, err := w.Page().Eval(`window.benchEvents = (N) => new Promise((resolve) => {
+	// The page listens once this has run: the events emitted after it all
+	// reach the listener.
+	if _, err := w.Page().Eval(`void (window.benchEvents = new Promise((resolve) => {
   let n = 0;
-  const off = mygo.on("bench:tick", () => { if (++n === N) { off(); resolve(n) } });
-})`); err != nil {
+  const off = mygo.on("bench:tick", () => { if (++n === ` + strconv.Itoa(b.N) + `) { off(); resolve(n) } });
+}))`); err != nil {
 		b.Fatal(err)
 	}
 	b.ResetTimer()
 	done := make(chan error, 1)
 	go func() {
-		n, err := mygo.EvalAs[int](w.Page(), "benchEvents("+strconv.Itoa(b.N)+")")
+		n, err := mygo.EvalAs[int](w.Page(), "benchEvents")
 		if err == nil && n != b.N {
 			err = fmt.Errorf("the page got %d of %d events", n, b.N)
 		}
 		done <- err
 	}()
-	// The page listens once the script above has run, which a script
-	// evaluated after it tells.
-	if _, err := w.Page().Eval("0"); err != nil {
-		b.Fatal(err)
-	}
 	for i := range b.N {
 		if err := benchTick.Emit(w, Tick{N: i}); err != nil {
 			b.Fatal(err)
@@ -165,21 +163,22 @@ func BenchmarkWindowOpen(b *testing.B) {
 	}
 }
 
-// BenchmarkContentWindowOpen opens a window of native UI, until its view
-// has built the first frame.
+// BenchmarkContentWindowOpen opens a window of native UI, until it paints
+// its first frame.
 func BenchmarkContentWindowOpen(b *testing.B) {
 	built := make(chan struct{}, 1)
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().Padding(16).Gap(8).Children(func() {
-			ui.Text(c, "Bench").FontSize(20)
+	view := func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Gap(8)).Children(func() {
+			ui.Text("Bench").Style(style.FontSize(20))
 			for i := range 20 {
-				ui.Text(c, "Row "+strconv.Itoa(i))
+				ui.Text("Row " + strconv.Itoa(i))
+			}
+		}).Draw(func(*ui.Painter, ui.Rect) {
+			select {
+			case built <- struct{}{}:
+			default:
 			}
 		})
-		select {
-		case built <- struct{}{}:
-		default:
-		}
 	}
 	for b.Loop() {
 		w := mygo.NewWindow(mygo.WindowOptions{Title: "Bench", Width: 400, Height: 300, Content: ui.View(view)})

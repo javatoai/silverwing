@@ -455,7 +455,11 @@ func TestMaterialsMarkdownRejectedOpeningReadRetainsDefaultLive(t *testing.T) {
 	s.materialsUnit.state.documentReadOnly, s.materialsUnit.state.documentEditing, s.materialsUnit.state.documentReadPending = true, false, true
 	delayedAction := cloneMaterialsFileJobAction(originalAction)
 	s.captureMaterialsMarkdownReadVersion(&delayedAction)
-	if failures := flushMaterialTextTest(t, s); len(failures) != 0 {
+	// This fixture writes the draft journal and real task manifest, including
+	// Windows path validation. Wait for the durable save before replaying the read.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if failures := s.materialsUnit.state.markdownAutosave.Flush(ctx); len(failures) != 0 {
 		t.Fatal(failures)
 	}
 	s.applyMaterialsActionResult(delayedAction, oldResult)

@@ -22,7 +22,7 @@ func TestNativeImageViewerUsesCanvasGeometry(t *testing.T) {
 			}
 			m := &nativeMediaState{kind: "image", imageExpanded: true, imageExpandedBitmap: ui.NewBitmap(pixels), imageInfo: media.ImageInfo{Width: 1136, Height: 2690}, imageZoom: 1}
 			s := &app{}
-			tester := ui.NewTester(func(c *ui.Context) { s.renderNativeImageViewer(c, setTheme(c, false), m) }, size[0], size[1])
+			tester := ui.NewTester(func() { s.renderNativeImageViewer(setTheme(false), m) }, float32(size[0]), float32(size[1]))
 			canvas, found := tester.Find("图片画布")
 			if !found || math.Abs(float64(canvas.W-m.imageViewportWidth)) > 1 || math.Abs(float64(canvas.H-m.imageViewportHeight)) > 1 {
 				t.Fatalf("viewer viewport %vx%v does not match canvas %#v", m.imageViewportWidth, m.imageViewportHeight, canvas)
@@ -41,7 +41,7 @@ func TestNativeImageViewerUsesCanvasGeometry(t *testing.T) {
 			if imageBounds.Empty() || math.Abs(float64(centerX-(canvas.X+canvas.W/2))) > 1 || math.Abs(float64(centerY-(canvas.Y+canvas.H/2))) > 1 {
 				t.Fatalf("image %#v is not centered in canvas %#v", imageBounds, canvas)
 			}
-			tester.Scroll(canvas.X+canvas.W/2, canvas.Y+canvas.H/2, 0, -120)
+			tester.Scroll(ui.Point{X: canvas.X + canvas.W/2, Y: canvas.Y + canvas.H/2}, 0, -120)
 			if m.imageZoom <= 1 {
 				t.Fatal("zoom did not update")
 			}
@@ -50,16 +50,16 @@ func TestNativeImageViewerUsesCanvasGeometry(t *testing.T) {
 			if math.Abs(float64(m.imageZoom*fit-1)) > .001 || m.imageOffsetX != 0 || m.imageOffsetY != 0 {
 				t.Fatal("original size did not use centered canvas geometry")
 			}
-			tester.SetSize(1200, 800)
+			tester.Resize(1200, 800)
 			canvas, _ = tester.Find("图片画布")
 			fit = nativeImageFitScale(1136, 2690, canvas.W, canvas.H)
 			if math.Abs(float64(m.imageZoom*fit-1)) > .001 {
 				t.Fatal("resizing changed original-size pixels")
 			}
 			x, y := canvas.X+canvas.W/2, canvas.Y+canvas.H/2
-			tester.Press(x, y)
-			tester.Move(x, y+35)
-			tester.Release(x, y+35)
+			tester.Press(ui.Point{X: x, Y: y}, 0)
+			tester.MoveTo(ui.Point{X: x, Y: y + 35})
+			tester.Release(ui.Point{X: x, Y: y + 35})
 			if m.imageOffsetY <= 0 {
 				t.Fatal("canvas-relative drag did not pan the original image")
 			}
@@ -67,7 +67,7 @@ func TestNativeImageViewerUsesCanvasGeometry(t *testing.T) {
 			if m.imageZoom != 1 || m.imageOffsetX != 0 || m.imageOffsetY != 0 {
 				t.Fatal("fit did not reset zoom and offsets")
 			}
-			tester.SetSize(1100, 820)
+			tester.Resize(1100, 820)
 			canvas, _ = tester.Find("图片画布")
 			if m.imageViewportWidth != canvas.W || m.imageViewportHeight != canvas.H {
 				t.Fatal("resized viewport did not follow canvas")

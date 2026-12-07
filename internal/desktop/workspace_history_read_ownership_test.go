@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -16,7 +17,7 @@ func workspaceHistoryContinuationFixture() workspace.WorkspaceGitHistoryPage {
 }
 
 func workspaceHistoryReviewTester(s *app) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) { s.renderWorkspaceReviewPage(c, setTheme(c, false)) }, 1100, 760)
+	return ui.NewTester(func() { s.renderWorkspaceReviewPage(setTheme(false)) }, 1100, 760)
 }
 
 func TestWorkspaceHistoryExpandDuringPageReadsAnchoredMessage(t *testing.T) {
@@ -32,12 +33,12 @@ func TestWorkspaceHistoryExpandDuringPageReadsAnchoredMessage(t *testing.T) {
 				}
 				s.readWorkspaceHistoryPage(state, false)
 				page := waitWorkspaceHistoryRead(t, s, backend, "workspace.history")
-				tester := ui.NewTester(func(c *ui.Context) {
-					ui.Column(c).Fill().Children(func() {
+				tester := ui.NewTester(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 						if view == "history" {
-							s.renderWorkspaceCommitHistoryRow(c, setTheme(c, false), state, 0, state.Commits[0])
+							s.renderWorkspaceHistoryList(setTheme(false), state)
 						} else {
-							s.renderWorkspaceReviewCommitOption(c, setTheme(c, false), state, "fixture", state.Commits[0])
+							s.renderWorkspaceReviewCommitOption(setTheme(false), state, "fixture", state.Commits[0])
 						}
 					})
 				}, 700, 300)
@@ -280,8 +281,8 @@ func TestWorkspaceHistoryDialogPageErrorKeepsRowsAndOffersValidRetry(t *testing.
 			s.readWorkspaceHistoryPage(state, stage == "first-page")
 			page := waitWorkspaceHistoryRead(t, s, backend, "workspace.history")
 			finishWorkspaceHistoryReadResult(t, s, page, nil, errors.New("history dialog page failed"))
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() { s.renderWorkspaceCommitHistoryDialog(c, setTheme(c, false), state) })
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderWorkspaceCommitHistoryDialog(setTheme(false), state) })
 			}, 1100, 760)
 			if !tester.HasText("history dialog page failed") || !tester.HasText("重试提交历史") || tester.HasText("主分支之后没有提交。") {
 				t.Fatal("history dialog hid a page failure or presented it as a complete empty history")

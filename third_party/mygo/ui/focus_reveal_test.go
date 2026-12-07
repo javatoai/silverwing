@@ -1,215 +1,204 @@
-package ui_test
+package ui
 
 import (
 	"fmt"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
-// focusRows builds 50 rows in a scroll view 200 DIPs high, at the top of
-// the window, calling row for each.
-func focusRows(row func(c *ui.Context, i int, b ui.Element)) func(c *ui.Context) {
-	return func(c *ui.Context) {
-		ui.Scroll(c.Key("list")).Height(200).Children(func() {
-			for i := range 50 {
-				row(c, i, ui.Button(c.Key(i), fmt.Sprintf("Row %d", i)))
-			}
-		})
+// The control Tab brings to the edge of a scroll comes into view with
+// room for its focus ring, which reaches past its box, and no more: at
+// the scroll's foot as Tab goes down and at its top as Shift+Tab goes back
+// up, for a link, whose ring is around its text, and a check box, as for
+// a button. A control the view holds but for its ring shows whole, the
+// ring giving way.
+func TestTabBringsTheFocusRingIntoView(t *testing.T) {
+	var reach float32
+	ringOf := func() {
+		th := Current().Theme()
+		reach = th.FocusRingOffset + th.FocusRingWidth
+		if th.FocusRingWidth == 0 {
+			reach += 2 // the theme's default width
+		}
 	}
-}
-
-// inView reports whether the element showing s lies inside the 200 DIP
-// view, and its box.
-func inView(t *testing.T, tt *ui.Tester, s string) (ui.Rect, bool) {
-	t.Helper()
-	r, ok := tt.Find(s)
-	if !ok {
-		t.Fatalf("%s is not built", s)
+	page := func(content func()) func() {
+		return func() {
+			ringOf()
+			Column().Children(func() {
+				ScrollView().Style(style.Height(200)).Children(func() {
+					Box().Style(style.Height(300), style.NoShrink(true))
+					content()
+					Box().Style(style.Height(300), style.NoShrink(true))
+				})
+			})
+		}
 	}
-	return r, r.Y >= 0 && r.Y+r.H <= 200
-}
-
-// The app moving the focus to an element scrolls it into view, as little
-// as shows it, as Tab does and the web's focus() does (#1628): by Focus,
-// by a field bound with FocusBind, and by a Handle.
-func TestFocusScrollsTheElementIntoView(t *testing.T) {
-	target := -1
-	var bound int // the row's number plus one; zero for none
-	var handle ui.Handle
-	ways := map[string]struct {
-		row   func(c *ui.Context, i int, b ui.Element)
-		focus func()
+	focused := func(t *testing.T, tt *Tester, r AccessRole, name string) Rect {
+		t.Helper()
+		a, ok := tt.AccessByRole(r, name)
+		if !ok || !a.Focused {
+			t.Fatalf("%s: shown %v, focused %v", name, ok, a.Focused)
+		}
+		return a.Bounds
+	}
+	t.Run("buttons", func(t *testing.T) {
+		rows := focusRows(func(int, Element) {})
+		tt := NewTester(func() { ringOf(); rows() }, 400, 300)
+		for range 41 {
+			tt.Key(0, KeyTab)
+		}
+		if r := focused(t, tt, RoleButton, "Row 40"); r.Y+r.H+reach != 200 {
+			t.Errorf("Tab to Row 40 left it at y = %v..%v; want its ring's %v DIPs below it to end on the view's foot, at 200", r.Y, r.Y+r.H, reach)
+		}
+		for range 30 {
+			tt.Key(Shift, KeyTab)
+		}
+		if r := focused(t, tt, RoleButton, "Row 10"); r.Y-reach != 0 {
+			t.Errorf("Shift+Tab to Row 10 left it at y = %v..%v; want its ring's %v DIPs above it to start at the view's top", r.Y, r.Y+r.H, reach)
+		}
+	})
+	for _, tc := range []struct {
+		name    string
+		role    AccessRole
+		content func()
 	}{
-		"Focus": {
-			func(c *ui.Context, i int, b ui.Element) {
-				if i == target {
-					b.Focus()
-				}
-			},
-			func() { target = 40 },
-		},
-		"FocusBind": {
-			func(c *ui.Context, i int, b ui.Element) { b.FocusBind(&bound, i+1) },
-			func() { bound = 41 },
-		},
-		"Handle": {
-			func(c *ui.Context, i int, b ui.Element) {
-				if i == 40 {
-					b.Bind(&handle)
-				}
-			},
-			func() { handle.Focus() },
-		},
-	}
-	// Where Tab brings Row 40: as little as shows the button.
-	tab := ui.NewTester(focusRows(func(*ui.Context, int, ui.Element) {}), 400, 300)
-	for range 41 {
-		tab.Key(0, ui.KeyTab)
-	}
-	tabbed, in := inView(t, tab, "Row 40")
-	if !tab.Focused("Row 40") || !in {
-		t.Fatalf("Tab to Row 40 left it at %v", tabbed.Y)
-	}
-	for name, w := range ways {
-		t.Run(name, func(t *testing.T) {
-			target, bound, handle = -1, 0, ui.Handle{}
-			tt := ui.NewTester(focusRows(w.row), 400, 300)
-			tt.Frame()
-			if r, in := inView(t, tt, "Row 40"); in {
-				t.Fatalf("Row 40 shows at the start, at %v", r.Y)
-			}
-			w.focus()
-			tt.Frame()
-			tt.Frame()
-			r, in := inView(t, tt, "Row 40")
-			if !tt.Focused("Row 40") || !in {
-				t.Fatalf("focused Row 40 (%v) is at y = %v..%v, out of the 200 DIP view", tt.Focused("Row 40"), r.Y, r.Y+r.H)
-			}
-			if r.Y != tabbed.Y {
-				t.Errorf("Row 40 is at y = %v, where Tab brings it to %v", r.Y, tabbed.Y)
+		{"The guide", RoleLink, func() {
+			RichText(func() { Link("The guide", "https://example.com") })
+		}},
+		{"Remember me", RoleCheckBox, func() {
+			Checkbox(NewSignal(false), "Remember me")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := NewTester(page(tc.content), 400, 300)
+			tt.Key(0, KeyTab)
+			if r := focused(t, tt, tc.role, tc.name); r.Y+r.H+reach != 200 {
+				t.Errorf("Tab to %q below the view left it at y = %v..%v; want its ring's %v DIPs below it to end on the view's foot",
+					tc.name, r.Y, r.Y+r.H, reach)
 			}
 		})
 	}
+	t.Run("nearly as tall as the view", func(t *testing.T) {
+		for _, h := range []float32{194, 196, 198, 200} {
+			tt := NewTester(page(func() {
+				Button("Tall").Style(style.Height(h), style.NoShrink(true))
+			}), 400, 300)
+			tt.Key(0, KeyTab)
+			top, room := focused(t, tt, RoleButton, "Tall").Y, min(reach, (200-h)/2)
+			if top != room {
+				t.Errorf("Tab to a button %v DIPs tall left it at y = %v..%v; want it at %v..%v, whole, its ring %v DIPs each way",
+					h, top, top+h, room, room+h, room)
+			}
+		}
+	})
 }
 
-// Focus called in every frame scrolls the element into view once, as the
-// focus moves to it, and then leaves the user's scrolling alone.
+// Focus on the element that has the focus scrolls nothing: the view
+// stays where the user scrolled it.
 func TestFocusEveryFrameKeepsTheUserScroll(t *testing.T) {
-	target := -1
-	var s ui.ScrollState
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Scroll(c.Key("list")).Height(200).TrackScroll(&s).Children(func() {
-			for i := range 50 {
-				b := ui.Button(c.Key(i), fmt.Sprintf("Row %d", i))
-				if i == target {
-					b.Focus()
-				}
-			}
-		})
-	}, 400, 300)
+	var row40 Element
+	tt := NewTester(focusRows(func(i int, b Element) {
+		if i == 40 {
+			row40 = b
+		}
+	}), 400, 300)
+	row40.Focus()
 	tt.Frame()
-	target = 40
-	tt.Frame()
-	tt.Frame()
-	if _, in := inView(t, tt, "Row 40"); !in {
-		t.Fatalf("Focus didn't scroll Row 40 into view")
+	if _, in := rowShows(t, tt, "Row 40"); !in {
+		t.Fatal("Focus didn't scroll Row 40 into view")
 	}
 	// The user scrolls back to the top, the focus staying on Row 40.
-	tt.Move(100, 100)
-	tt.Scroll(100, 100, 0, -s.Y)
+	tt.MoveTo(Point{100, 100})
+	tt.Scroll(Point{100, 100}, 0, -10000)
+	row40.Focus()
 	tt.Frame()
-	tt.Frame()
-	if r, in := inView(t, tt, "Row 40"); in || s.Y != 0 || !tt.Focused("Row 40") {
-		t.Errorf("Focus again on the focused Row 40 scrolled the view back to %v (Row 40 at %v)", s.Y, r.Y)
+	if r, in := rowShows(t, tt, "Row 40"); in || !tt.Focused("Row 40") {
+		t.Errorf("Focus again on the focused Row 40 scrolled the view back (Row 40 at %v)", r.Y)
 	}
 }
 
-// A control that takes the focus as a grip beside it is pressed stays where
-// the user scrolled it, as one a click focuses does: Focus scrolls nothing
-// while a pointer button is held.
+// A control that takes the focus as a grip beside it is pressed stays
+// where the user scrolled it, as one a click focuses does: Focus scrolls
+// nothing while a pointer button is held.
 func TestFocusUnderAPressKeepsTheScroll(t *testing.T) {
-	var s ui.ScrollState
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Scroll(c.Key("page")).Height(200).TrackScroll(&s).Children(func() {
-			ui.Box(c).Height(150).Shrink(0)
-			// 150 to 250 of a view 200 high: its lower half is out of view.
-			line := ui.Box(c.Key("line")).Height(100).Shrink(0).Focusable().Label("Line")
-			grip := ui.Box(c.Key("grip")).Absolute().Top(150).Left(0).Width(20).Height(100)
-			if _, _, held := grip.Dragged(); held {
-				line.Focus()
-			}
-			ui.Box(c).Height(400).Shrink(0)
+	var sc Element
+	tt := NewTester(func() {
+		Column().Children(func() {
+			sc = ScrollView().Style(style.Height(200)).Children(func() {
+				Box().Style(style.Height(150), style.NoShrink(true))
+				// 150 to 250 of a view 200 high: its lower half is out of view.
+				line := Box().Style(style.Height(100), style.NoShrink(true)).Focusable().Label("Line")
+				Box().Style(abs(0, 150, 20, 100)).OnPress(func(down bool) {
+					if down {
+						line.Focus()
+					}
+				})
+				Box().Style(style.Height(400), style.NoShrink(true))
+			})
 		})
 	}, 400, 300)
-	tt.Frame()
-	tt.Press(10, 180)
-	tt.Frame()
+	tt.Press(Point{10, 180}, 0)
 	tt.Frame()
 	if !tt.Focused("Line") {
 		t.Fatal("the press on the grip didn't focus the line")
 	}
-	if s.Y != 0 {
-		t.Errorf("the press scrolled the view to %v", s.Y)
+	if _, y := tt.e.scrollOffset(tt.e.x(sc.node())); y != 0 {
+		t.Errorf("the press scrolled the view to %v", y)
 	}
-	tt.Release(10, 180)
+	tt.Release(Point{10, 180})
 }
 
-// FocusOptions' PreventScroll gives the focus without scrolling, as the
-// web's focus({ preventScroll: true }) does, also through a field that
-// gives the focus to its input; Focus without it scrolls.
-func TestFocusPreventScroll(t *testing.T) {
+// AutoFocus gives FocusOptions' PreventScroll on, also through a field
+// that gives the focus to its input.
+func TestAutoFocusAndHandlePreventScroll(t *testing.T) {
 	for _, field := range []bool{false, true} {
 		for _, prevent := range []bool{false, true} {
 			t.Run(fmt.Sprintf("field=%v/prevent=%v", field, prevent), func(t *testing.T) {
-				var s ui.ScrollState
-				var query string
-				ask, focused := false, false
-				tt := ui.NewTester(func(c *ui.Context) {
-					ui.Scroll(c.Key("scroll")).Height(100).Width(200).TrackScroll(&s).Children(func() {
-						ui.Box(c.Key("space")).Height(300).Width(100).Shrink(0)
-						var e ui.Element
-						if field {
-							e = ui.SearchField(c.Key("q"), &query).Width(150)
-						} else {
-							e = ui.Button(c.Key("b"), "Below")
-						}
-						if ask {
-							e.Focus(ui.FocusOptions{PreventScroll: prevent})
-							ask = false
-						}
-						focused = e.Focused()
+				var sc, e Element
+				tt := NewTester(func() {
+					Column().Children(func() {
+						sc = ScrollView().Style(style.Height(100), style.Width(200)).Children(func() {
+							Box().Style(style.Height(300), style.Width(100), style.NoShrink(true))
+							if field {
+								e = SearchField(NewSignal("")).Label("q")
+							} else {
+								e = Button("Below")
+							}
+							e.AutoFocus(FocusOptions{PreventScroll: prevent})
+						})
 					})
 				}, 400, 300)
 				tt.Frame()
-				if s.Y != 0 || focused {
-					t.Fatalf("at the start: offset %v, focused %v", s.Y, focused)
+				if !e.FocusWithin() {
+					t.Fatal("the element did not get the focus")
 				}
-				ask = true
-				tt.Frame()
-				tt.Frame()
-				if !focused {
-					t.Error("the element did not get the focus")
+				_, y := tt.e.scrollOffset(tt.e.x(sc.node()))
+				if prevent && y != 0 {
+					t.Errorf("PreventScroll scrolled to %v", y)
 				}
-				if prevent && s.Y != 0 {
-					t.Errorf("PreventScroll scrolled to %v", s.Y)
-				}
-				if !prevent && s.Y <= 0 {
-					t.Errorf("Focus left the offset at %v, out of view", s.Y)
+				if !prevent && y <= 0 {
+					t.Errorf("without PreventScroll, the offset stayed at %v", y)
 				}
 			})
 		}
 	}
 }
 
-// Focus takes at most one FocusOptions.
+// Focus and AutoFocus take at most one FocusOptions.
 func TestFocusTwoOptionsPanic(t *testing.T) {
-	defer func() {
-		if r := recover(); r != "ui: Focus takes at most one FocusOptions" {
-			t.Errorf("recovered %v", r)
-		}
-	}()
-	ui.NewTester(func(c *ui.Context) {
-		ui.Box(c).Focus(ui.FocusOptions{}, ui.FocusOptions{})
-	}, 100, 100)
+	for name, fn := range map[string]func(e Element){
+		"Focus":     func(e Element) { e.Focus(FocusOptions{}, FocusOptions{}) },
+		"AutoFocus": func(e Element) { e.AutoFocus(FocusOptions{}, FocusOptions{}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			want := "ui: " + name + " takes at most one FocusOptions"
+			defer func() {
+				if r := recover(); r != want {
+					t.Errorf("recovered %v, want %q", r, want)
+				}
+			}()
+			NewTester(func() { fn(Box()) }, 100, 100)
+		})
+	}
 }

@@ -74,5 +74,6 @@ type WorkspaceGitHealth struct {
 	Issue               WorkspaceGitIssue
 	ActualBranch        *string
 	ExpectedBranch      *string
+	SoleRemote          string `json:",omitempty"`
 	DirtyFiles          []WorkspaceGitFileChange
 }

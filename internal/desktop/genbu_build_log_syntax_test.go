@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 	code "github.com/egoist/mygo/ui/editor"
 )
 
@@ -55,15 +55,15 @@ func TestGenbuBuildLogKeywordColors(t *testing.T) {
 
 func TestGenbuBuildLogThemeContrast(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		theme := genbuBuildLogTheme(colors(dark))
-		seen := map[ui.Color]bool{theme.Text: true}
+		theme := genbuBuildLogTheme(dark)
+		seen := map[s.Color]bool{theme.Text: true}
 		for _, kind := range []code.TokenKind{buildLogInfo, buildLogSuccess, buildLogWarning, buildLogFailure, buildLogMuted} {
 			color := theme.Tokens[kind].Color
 			if seen[color] {
 				t.Fatalf("dark=%v: keyword token %d uses the same color as another log category", dark, kind)
 			}
 			seen[color] = true
-			for _, background := range []ui.Color{theme.Background, theme.ActiveLine.Over(theme.Background)} {
+			for _, background := range []s.Color{theme.Background, theme.ActiveLine.Over(theme.Background)} {
 				a, b := genbuBuildLogLuminance(color), genbuBuildLogLuminance(background)
 				if contrast := (max(a, b) + .05) / (min(a, b) + .05); contrast < 4.5 {
 					t.Fatalf("dark=%v: keyword token %d has contrast %.2f", dark, kind, contrast)
@@ -73,7 +73,7 @@ func TestGenbuBuildLogThemeContrast(t *testing.T) {
 	}
 }
 
-func genbuBuildLogLuminance(color ui.Color) float64 {
+func genbuBuildLogLuminance(color s.Color) float64 {
 	linear := func(channel uint8) float64 {
 		srgb := float64(channel) / 255
 		if srgb <= .04045 {

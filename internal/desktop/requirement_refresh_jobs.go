@@ -164,7 +164,7 @@ func (s *app) startRequirementRefresh(url string) {
 		}
 	}
 	backend := s.backend
-	window.Invalidate()
+	s.refreshRequirementDesktop()
 	go func() {
 		defer func() { cancel(); state.mu.Lock(); delete(state.running, job); close(job.done); state.mu.Unlock() }()
 		result := executeRequirementRefresh(backend, job)
@@ -172,7 +172,7 @@ func (s *app) startRequirementRefresh(url string) {
 			return
 		}
 		applied := make(chan struct{})
-		window.Update(func() { defer close(applied); s.finishRequirementRefresh(job, result) })
+		s.postDesktop(window, func() { defer close(applied); s.finishRequirementRefresh(job, result) })
 		select {
 		case <-applied:
 		case <-ctx.Done():

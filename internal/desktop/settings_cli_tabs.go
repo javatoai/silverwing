@@ -1,6 +1,9 @@
 package desktop
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 var settingsCLITabs = []struct{ tool, label string }{
 	{"git", "Git"}, {"codex", "Codex"}, {"meegle", "Meegle"}, {"lark", "Lark"},
@@ -39,32 +42,31 @@ func (s *app) settingsContentKey() string {
 	return key
 }
 
-func (s *app) renderSettingsCLITabs(c *ui.Context, p palette) {
-	previous := s.currentSettingsCLITool()
-	selected := 0
-	for i, item := range settingsCLITabs {
-		if item.tool == previous {
-			selected = i
-		}
-	}
-	tabs := ui.TabsBase(c.Key("settings-cli-tabs"), &selected, len(settingsCLITabs))
-	tabs.List.FillWidth().MinHeight(36).Wrap().Gap(4).Label("命令行工具").Children(func() {
+func (s *app) renderSettingsCLITabs(p palette) {
+	active := func() int {
 		for i, item := range settingsCLITabs {
-			tab := tabs.Tab(i).Height(34).Padding(0, 12).Radius(8).Label(item.label).FocusRing(true)
-			fg := p.muted
-			if i == selected {
-				tab.Background(p.selected)
-				fg = p.blue
-				if s.dark {
-					fg = p.text
-				}
-			} else if tab.Hovered() {
-				tab.Background(p.soft)
+			if item.tool == s.currentSettingsCLITool() {
+				return i
 			}
-			tab.Children(func() { label(c, item.label, 12, fg).FontWeight(500) })
+		}
+		return 0
+	}
+	selected := ui.NewSignal(active())
+	if s.settingsUnit.state.view != nil {
+		ui.Watch(func() int {
+			s.observeSettingsView()
+			return active()
+		}, func(i, _ int) { selected.Set(i) })
+	}
+	tabs := ui.TabsBase(selected)
+	tabs.List.Key("settings-cli-tabs").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(36), style.Wrap(true), style.Gap(4)).
+		Label("命令行工具").OnChange(func() {
+		if index := selected.Peek(); index >= 0 && index < len(settingsCLITabs) && !s.navigateSettingsPage("cli-"+settingsCLITabs[index].tool, "") {
+			selected.Set(active())
+		}
+	}).Children(func() {
+		for i, item := range settingsCLITabs {
+			s.renderSettingsNativeTab(p, tabs.Tab(), i, item.label, selected)
 		}
 	})
-	if next := settingsCLITabs[selected].tool; next != previous {
-		s.navigateSettingsPage("cli-"+next, "")
-	}
 }

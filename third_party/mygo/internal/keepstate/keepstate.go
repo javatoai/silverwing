@@ -173,7 +173,7 @@ func (w *walk) keepable(t reflect.Type) bool {
 func validKey(t reflect.Type) bool {
 	switch t.Kind() {
 	case reflect.String, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		return true
 	}
 	return false
@@ -239,6 +239,14 @@ func (w *walk) encode(v reflect.Value, depth int) (any, bool) {
 		}
 		return out, true
 	case reflect.Pointer:
+		if sv, ok := signalValue(v); ok {
+			// What a signal holds, not the signal.
+			if w.seen[v.UnsafePointer()] {
+				return nil, false
+			}
+			w.seen[v.UnsafePointer()] = true
+			return w.encode(sv, depth+1)
+		}
 		if !w.followed(v.Type().Elem()) {
 			return nil, false
 		}
@@ -272,13 +280,24 @@ func (w *walk) encode(v reflect.Value, depth int) (any, bool) {
 	return nil, false
 }
 
+// signalValue returns the value v, a pointer to a signal of package
+// reactive (ui.Signal), holds, for a state of signals to be kept as its
+// values are: false for another pointer, or no signal.
+func signalValue(v reflect.Value) (reflect.Value, bool) {
+	t := v.Type().Elem()
+	if t.Kind() != reflect.Struct || t.PkgPath() != ownModule+"/internal/reactive" || !strings.HasPrefix(t.Name(), "Signal[") || v.IsNil() {
+		return reflect.Value{}, false
+	}
+	return reachable(v.Elem().FieldByName("value")), true
+}
+
 func keyString(k reflect.Value) (string, bool) {
 	switch k.Kind() {
 	case reflect.String:
 		return k.String(), true
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return strconv.FormatInt(k.Int(), 10), true
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		return strconv.FormatUint(k.Uint(), 10), true
 	}
 	return "", false
@@ -295,7 +314,7 @@ func keyValue(t reflect.Type, s string) (reflect.Value, bool) {
 			return k, false
 		}
 		k.SetInt(n)
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		n, err := strconv.ParseUint(s, 10, t.Bits())
 		if err != nil {
 			return k, false
@@ -396,6 +415,14 @@ func (w *walk) decode(v reflect.Value, tree any, depth int) {
 			v.Set(out)
 		}
 	case reflect.Pointer:
+		if sv, ok := signalValue(v); ok {
+			// Read back before the views read it, as KeepState does: no
+			// binding follows it yet.
+			if tree != nil {
+				w.decode(sv, tree, depth+1)
+			}
+			return
+		}
 		if !w.followed(v.Type().Elem()) {
 			return
 		}

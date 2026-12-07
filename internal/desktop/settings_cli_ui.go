@@ -1,8 +1,10 @@
 package desktop
 
 import (
+	"encoding/json"
 	"fmt"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 
@@ -10,73 +12,122 @@ import (
 	"time"
 )
 
-func (s *app) settingsCLI(c *ui.Context, p palette) {
+func (s *app) settingsCLI(p palette) {
 	tool, title, pathKey := s.cliSettingsTarget()
 	if tool == "" {
 		return
 	}
-	s.renderSettingsCLI(c, p, tool, title, pathKey)
+	s.renderSettingsCLI(p, tool, title, pathKey)
 }
 
-func (s *app) renderSettingsCLI(c *ui.Context, p palette, tool, title, pathKey string) {
+func (s *app) renderSettingsCLI(p palette, tool, title, pathKey string) {
 	optional := desktopHasOptionalCLI(tool)
-	enabled := !optional || s.optionalCLIScope(tool).enabled
-	reveal := ui.Local(c.Root(), settingsRevealKey{}, func() settingsRevealState { return settingsRevealState{} })
-	match := reveal.active && (reveal.target == title+" 状态" || !enabled && reveal.target == title+" 可执行文件")
-	active := reveal.active
-	if match {
-		reveal.active = false
+	enabled := func() bool {
+		s.observeSettingsView()
+		return !optional || s.optionalCLIScope(tool).enabled
 	}
-	group := ui.Column(c.Key("settings-cli-group-" + tool)).FillWidth().MinWidth(0).Gap(14).Children(func() {
+	group := ui.Column().Key("settings-cli-group-"+tool).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(14)).Children(func() {
 		if optional {
-			s.settingsOptionalCLISwitch(c, p, tool, title, enabled)
+			s.settingsOptionalCLISwitch(p, tool, title)
 		}
-		if !enabled {
-			return
-		}
-		settingsHelpCardWithActions(c, p, title+" 状态", "", func() {
-			if optional && s.optionalCLIStatus(tool).Phase == application.OptionalCLIUnavailable {
-				if settingsCardAction(c, p, "optional-cli-retry-"+tool, "refresh", "重新检测") {
-					s.requestSettingsCLIStatus(tool, true)
+		ui.Show(enabled, func() {
+			settingsHelpCardWithActions(p, title+" 状态", "", func() {
+				if optional {
+					ui.Show(func() bool {
+						s.observeSettingsView()
+						return s.optionalCLIStatus(tool).Phase == application.OptionalCLIUnavailable
+					}, func() {
+						settingsCardAction(p, "optional-cli-retry-"+tool, "refresh", "重新检测").OnClick(func() {
+							s.requestSettingsCLIStatus(tool, true)
+						})
+					})
+				}
+				ui.Show(func() bool {
+					s.observeSettingsView()
+					return !optional || s.optionalCLIReady(tool)
+				}, func() { s.settingsCLIToolsMenu(p, tool, title) })
+			}, func() {
+				ui.DynamicOn(func() settingsCLIStatusViewKey { return s.settingsCLIStatusViewKey(tool) }, func(settingsCLIStatusViewKey) {
+					s.settingsCLIStatusDetails(p, tool)
+				})
+				if tool == "meegle" {
+					type authView struct {
+						status           settingsCLIStatusViewKey
+						session, request string
+					}
+					ui.DynamicOn(func() authView {
+						var request string
+						if s.toolsUnit.state.cliJobs != nil {
+							if job := s.toolsUnit.state.cliJobs.requests["auth:"+tool]; job != nil {
+								request = job.action.Kind
+							}
+						}
+						session, _ := json.Marshal(s.settingsUnit.state.settingsCLISessions[tool])
+						return authView{s.settingsCLIStatusViewKey(tool), string(session), request}
+					}, func(authView) { s.settingsCLIAuth(p, tool) })
+				}
+			})
+			settingsHelpCard(p, title+" 命令路径", "留空时自动探测，也可以手动选择；更改后自动保存。", func() {
+				s.settingsConfigPathRow(p, pathKey, title+" 可执行文件", "留空时自动探测", false)
+				type discovery struct {
+					status settingsCLIStatusViewKey
+					path   string
+				}
+				ui.DynamicOn(func() discovery { return discovery{s.settingsCLIStatusViewKey(tool), s.cliConfiguredPath(tool)} }, func(v discovery) {
+					if optional {
+						s.settingsCLICommandActions(p, tool, v.status.optional.Command)
+						return
+					}
+					if !v.status.checking {
+						s.settingsCLIPathDiscoveryHint(p, tool)
+					}
+					status := s.settingsUnit.state.settingsCLIStatus[tool]
+					command := firstNonEmpty(mapString(status, "command"), mapString(status, "commandPath"))
+					s.settingsCLICommandActions(p, tool, command)
+				})
+			})
+		})
+	})
+	settingsReveal(group, p, title+" 状态")
+	ui.Watch(enabled, func(active, _ bool) {
+		if !active {
+			if view := settingsViews[ui.Current()]; view != nil {
+				target := view.reveal.Peek()
+				if target.title == title+" 可执行文件" && target.pending && target.ready && !view.revealHandled(target) {
+					group.ScrollIntoView(ui.ScrollIntoViewOptions{Align: style.Start})
+					view.markRevealHandled(target)
 				}
 			}
-			if !optional || s.optionalCLIReady(tool) {
-				s.settingsCLIToolsMenu(c, p, tool, title)
-			}
-		}, func() {
-			s.settingsCLIStatusDetails(c, p, tool)
-			if tool == "meegle" {
-				s.settingsCLIAuth(c, p, tool)
-			}
-		})
-		settingsHelpCard(c, p, title+" 命令路径", "留空时自动探测，也可以手动选择；更改后自动保存。", func() {
-			s.settingsConfigPathRow(c, p, pathKey, title+" 可执行文件", "留空时自动探测", false)
-			if optional {
-				s.settingsCLICommandActions(c, p, tool, s.optionalCLIStatus(tool).Command)
-				return
-			}
-			if s.toolsUnit.state.cliJobs == nil || s.toolsUnit.state.cliJobs.requests["status:"+tool] == nil {
-				s.settingsCLIPathDiscoveryHint(c, p, tool)
-			}
-			status := s.settingsUnit.state.settingsCLIStatus[tool]
-			command := firstNonEmpty(mapString(status, "command"), mapString(status, "commandPath"))
-			s.settingsCLICommandActions(c, p, tool, command)
-		})
-
+		}
 	})
-	if match {
-		reveal.active = active
-		settingsReveal(c, group, p, reveal.target)
-	}
 	if tool == "meegle" {
-		s.settingsMeegleProjects(c, p)
+		s.settingsMeegleProjects(p)
 	}
 }
 
-func (s *app) settingsCLIStatusDetails(c *ui.Context, p palette, tool string) {
+type settingsCLIStatusViewKey struct {
+	status, err string
+	optional    application.OptionalCLIStatus
+	checking    bool
+}
+
+func (s *app) settingsCLIStatusViewKey(tool string) settingsCLIStatusViewKey {
+	s.observeSettingsView()
+	data, _ := json.Marshal(s.settingsUnit.state.settingsCLIStatus[tool])
+	key := settingsCLIStatusViewKey{status: string(data), err: s.settingsUnit.state.settingsCLIErrors[tool]}
+	if desktopHasOptionalCLI(tool) {
+		key.optional = s.optionalCLIStatus(tool)
+	}
+	if jobs := s.toolsUnit.state.cliJobs; jobs != nil {
+		key.checking = jobs.requests["status:"+tool] != nil
+	}
+	return key
+}
+
+func (s *app) settingsCLIStatusDetails(p palette, tool string) {
 	status := s.settingsUnit.state.settingsCLIStatus[tool]
 	if desktopHasOptionalCLI(tool) {
-		s.settingsOptionalCLIStatus(c, p, tool)
+		s.settingsOptionalCLIStatus(p, tool)
 		if tool != "lark" || !s.optionalCLIReady(tool) {
 			return
 		}
@@ -88,37 +139,37 @@ func (s *app) settingsCLIStatusDetails(c *ui.Context, p palette, tool string) {
 		if jobs := s.toolsUnit.state.cliJobs; jobs != nil && jobs.requests["status:"+tool] != nil {
 			state, color = "检测中…", p.muted
 		}
-		settingsToolStatusRow(c, p, "命令状态", state, color)
+		settingsToolStatusRow(p, "命令状态", state, color)
 		if version := strings.TrimSpace(mapString(status, "version")); version != "" && tool != "git" {
-			settingsToolStatusRow(c, p, "版本", version, p.text)
+			settingsToolStatusRow(p, "版本", version, p.text)
 		}
 	}
 	if tool == "lark" && dataBool(status, "installed") {
 		name := firstNonEmpty(mapString(status, "userName"), "未取得本地身份")
-		settingsToolStatusRow(c, p, "当前用户", name, p.text)
+		settingsToolStatusRow(p, "当前用户", name, p.text)
 		userState := map[string]string{"expired": "已过期（本地身份可用）", "valid": "有效", "ready": "有效"}[mapString(status, "userState")]
 		if userState == "" {
 			userState = "未确认"
 		}
-		settingsToolStatusRow(c, p, "个人登录", userState, p.muted)
+		settingsToolStatusRow(p, "个人登录", userState, p.muted)
 		bot, color := "不可用", p.amber
 		if dataBool(status, "botReady") {
 			bot, color = "可用", p.green
 		}
-		settingsToolStatusRow(c, p, "通知机器人", bot, color)
+		settingsToolStatusRow(p, "通知机器人", bot, color)
 		if message := mapString(status, "authenticationError"); message != "" {
-			settingsToolStatusRow(c, p, "身份检查", message, p.amber)
+			settingsToolStatusRow(p, "身份检查", message, p.amber)
 		}
 	}
 	if source := mapString(status, "source"); source != "" {
 		if tool != "lark" {
-			settingsToolStatusRow(c, p, "来源", cliStatusSourceLabel(source), p.text)
+			settingsToolStatusRow(p, "来源", cliStatusSourceLabel(source), p.text)
 		}
 	}
 	if message := mapString(status, "error"); message != "" {
-		settingsToolStatusRow(c, p, "检测错误", message, p.amber)
+		settingsToolStatusRow(p, "检测错误", message, p.amber)
 	} else if message := s.settingsUnit.state.settingsCLIErrors[tool]; message != "" {
-		settingsToolStatusRow(c, p, "检测错误", message, p.amber)
+		settingsToolStatusRow(p, "检测错误", message, p.amber)
 	}
 }
 
@@ -136,14 +187,14 @@ func cliAuthLinkRemaining(session map[string]any) string {
 
 // settingsCLICommandActions only explains a resolved command that differs from
 // the configured executable. Command actions live in the card's menu.
-func (s *app) settingsCLICommandActions(c *ui.Context, p palette, tool, command string) {
+func (s *app) settingsCLICommandActions(p palette, tool, command string) {
 	if !desktopCLIJobSupported(tool) {
 		return
 	}
 	if strings.TrimSpace(command) == "" || sameTaskRepositoryPath(s.cliConfiguredPath(tool), command) {
 		return
 	}
-	label(c, "实际命令："+command, 10, p.muted).Wrap().Selectable()
+	label("实际命令："+command, 10, p.muted).Style(style.Wrap(true)).Selectable()
 }
 
 func cliStatusSourceLabel(source string) string {
@@ -153,19 +204,20 @@ func cliStatusSourceLabel(source string) string {
 	return "未确认"
 }
 
-func (s *app) settingsCLIAuth(c *ui.Context, p palette, tool string) {
+func (s *app) settingsCLIAuth(p palette, tool string) {
+	c := ui.Current()
 	if s.toolsUnit.state.cliJobs != nil {
 		if request := s.toolsUnit.state.cliJobs.requests["auth:"+tool]; request != nil && (request.action.Kind == "cli.auth.start" || request.action.Kind == "cli.auth.logout") {
 			message := "正在生成授权链接…"
 			if request.action.Kind == "cli.auth.logout" {
 				message = "正在退出登录…"
 			}
-			label(c, message, 11, p.muted)
-			if action(c, "cli-auth-cancel-init-"+tool, "close", "取消", p, false) {
+			label(message, 11, p.muted)
+			actionButton("cli-auth-cancel-init-"+tool, "close", "取消", p, false).OnClick(func() {
 				request.userCancelled = true
 				request.cancel()
 				s.settingsUnit.state.settingsOutput = "已请求取消登录操作，正在等待进程清理。"
-			}
+			})
 			return
 		}
 	}
@@ -197,56 +249,81 @@ func (s *app) settingsCLIAuth(c *ui.Context, p palette, tool string) {
 	case "NOT_CHECKED":
 		statusLabel, statusColor = "未检查", p.muted
 	}
-	settingsToolStatusRow(c, p, "登录状态", statusLabel, statusColor)
+	settingsToolStatusRow(p, "登录状态", statusLabel, statusColor)
 	if errorText := mapString(status, "authenticationError"); errorText != "" {
-		settingsToolStatusRow(c, p, "登录检查", errorText, p.amber)
+		settingsToolStatusRow(p, "登录检查", errorText, p.amber)
 	}
 	if authState != "AUTHENTICATED" && authState != "NOT_INSTALLED" {
-		if action(c, "cli-auth-start-"+tool, "launch", "登录 Meegle CLI", p, true) {
+		actionButton("cli-auth-start-"+tool, "launch", "登录 Meegle CLI", p, true).OnClick(func() {
 			s.act("cli.auth.start", "", "", "", "", "", map[string]any{"tool": "meegle", "host": "project.feishu.cn"})
-		}
+		})
 	}
 	if session := s.settingsUnit.state.settingsCLISessions[tool]; len(session) > 0 {
 		state := mapString(session, "state")
 		if tool == "meegle" {
-			label(c, "设备码状态："+cliAuthStateLabel(state), 10, cliAuthStateColor(state, p))
+			label("设备码状态："+cliAuthStateLabel(state), 10, cliAuthStateColor(state, p))
 		}
 		if userCode := mapString(session, "userCode"); userCode != "" {
-			label(c, "验证码："+userCode, 15, p.text).FontWeight(600).Selectable()
+			label("验证码："+userCode, 15, p.text).Style(style.FontWeight(600)).Selectable()
 		}
 		if url := mapString(session, "authorizationUrl"); url != "" {
-			ui.Row(c).Gap(7).Children(func() {
-				if action(c, "cli-auth-open-"+tool, "launch", "打开授权页", p, false) {
+			ui.Row().Style(style.Gap(7)).Children(func() {
+				actionButton("cli-auth-open-"+tool, "launch", "打开授权页", p, false).OnClick(func() {
 					mygo.Shell.OpenExternal(url)
-				}
-				if action(c, "cli-auth-copy-"+tool, "copy", "复制授权链接", p, false) {
-					s.copyTextToClipboard(c.Services(), url, "授权链接已复制")
-				}
-				if userCode := mapString(session, "userCode"); userCode != "" && action(c, "cli-auth-copy-code-"+tool, "copy", "复制验证码", p, false) {
-					s.copyTextToClipboard(c.Services(), userCode, "验证码已复制")
+				})
+				actionButton("cli-auth-copy-"+tool, "copy", "复制授权链接", p, false).OnClick(func() {
+					s.copyTextToClipboard(c, url, "授权链接已复制")
+				})
+				{
+					userCode := mapString(session, "userCode")
+					if userCode != "" {
+						actionButton("cli-auth-copy-code-"+tool, "copy", "复制验证码", p, false).OnClick(func() {
+							s.copyTextToClipboard(c, userCode, "验证码已复制")
+						})
+					}
 				}
 			})
 		}
-		if tool == "meegle" {
-			if remaining := cliAuthLinkRemaining(session); remaining != "" {
-				label(c, "授权链接剩余 "+remaining, 10, p.muted)
-			}
+		if tool == "meegle" && dataInt64(session, "expiresAtEpochMillis") > 0 {
+			renderSettingsCLIAuthRemaining(p, c, session)
 		}
 		if errorText := mapString(session, "error"); errorText != "" {
-			label(c, errorText, 10, p.amber).LineHeight(1.4).Selectable()
+			label(errorText, 10, p.amber).Style(style.LineHeight(1.4)).Selectable()
 		}
 		if state == "AUTHORIZATION_PENDING" || state == "CONFIRMING" {
-			ui.Row(c).Gap(7).Children(func() {
-				if action(c, "cli-auth-check-"+tool, "refresh", "检查授权状态", p, false) {
+			ui.Row().Style(style.Gap(7)).Children(func() {
+				actionButton("cli-auth-check-"+tool, "refresh", "检查授权状态", p, false).OnClick(func() {
 					s.act("cli.auth.session", "", "", "", "", "", map[string]any{"tool": tool, "sessionId": mapString(session, "sessionId")})
-				}
-				if action(c, "cli-auth-cancel-"+tool, "close", "取消登录", p, false) {
+				})
+				actionButton("cli-auth-cancel-"+tool, "close", "取消登录", p, false).OnClick(func() {
 					s.settingsUnit.stopCLIAuthPoll(tool)
 					s.act("cli.auth.cancel", "", "", "", "", "", map[string]any{"tool": tool, "sessionId": mapString(session, "sessionId")})
-				}
+				})
 			})
 		}
 	}
+}
+
+func renderSettingsCLIAuthRemaining(p palette, c *ui.Context, session map[string]any) {
+	remaining := ui.NewSignal(cliAuthLinkRemaining(session))
+	var cancel func()
+	var update func()
+	update = func() {
+		text := cliAuthLinkRemaining(session)
+		remaining.Set(text)
+		if text != "0分00秒" {
+			cancel = c.After(time.Second, update)
+		}
+	}
+	if remaining.Peek() != "0分00秒" {
+		cancel = c.After(time.Second, update)
+	}
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
+		}
+	})
+	ui.Text(func() string { return "授权链接剩余 " + remaining.Get() }).Style(style.FontSize(10), style.TextColor(p.muted))
 }
 
 func (s *app) applyCLIAuthResult(action application.Action, result application.ActionResult) {
@@ -300,7 +377,7 @@ func (s *app) scheduleCLIAuthPoll(tool string, session map[string]any) {
 		if s.win == nil || s.win.IsDestroyed() {
 			return
 		}
-		s.win.Update(func() {
+		s.postDesktop(s.win, func() {
 			current := s.settingsUnit.state.settingsCLISessions[tool]
 			if mapString(current, "sessionId") != sessionID || (mapString(current, "state") != "AUTHORIZATION_PENDING" && mapString(current, "state") != "CONFIRMING") {
 				return
@@ -321,7 +398,7 @@ func cliAuthStateLabel(state string) string {
 	return map[string]string{"AUTHORIZATION_PENDING": "等待浏览器授权", "CONFIRMING": "正在确认登录", "AUTHENTICATED": "已登录", "EXPIRED": "授权已过期", "FAILED": "授权失败", "CANCELLED": "已取消"}[state]
 }
 
-func cliAuthStateColor(state string, p palette) ui.Color {
+func cliAuthStateColor(state string, p palette) style.Color {
 	if state == "AUTHENTICATED" {
 		return p.green
 	}

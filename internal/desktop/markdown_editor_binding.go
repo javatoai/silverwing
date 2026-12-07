@@ -169,6 +169,7 @@ func (s *app) resetInstructionMarkdownEditor(state *markdownEditorState, source 
 		state.liveVersion = state.live.Buffer().Version()
 		state.liveFramework = nil
 		state.doc.SyncExternal(source)
+		s.pruneLiveMarkdownImages(state)
 		return
 	}
 	s.cancelInstructionMarkdownDrafts(state)

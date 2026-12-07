@@ -1,18 +1,19 @@
 package desktop
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func compactState(c *ui.Context, text string, p palette) {
+func compactState(text string, p palette) {
 	if text == "" {
 		text = "未标记"
 	}
 	bg, fg := statusBadgeColors(text, p)
-	ui.Box(c).Shrink(0).Padding(2, 7).Radius(20).Border(1, p.line).Background(bg).Children(func() { label(c, text, 11, fg).NoWrap() })
+	ui.Box().Style(s.NoShrink(true), s.Padding(2, 7), s.Radius(20), s.BorderWidth(1), s.BorderColor(p.line), s.Background(bg)).Children(func() { label(text, 11, fg).Style(s.NoWrap(true)) })
 }
 
-func statusBadgeColors(text string, p palette) (ui.Color, ui.Color) {
+func statusBadgeColors(text string, p palette) (s.Color, s.Color) {
 	bg, fg := p.soft, p.muted
 	switch statusColorCategory(text) {
 	case "planning":
@@ -29,54 +30,49 @@ func statusBadgeColors(text string, p palette) (ui.Color, ui.Color) {
 	return bg, fg
 }
 
-func summaryTextButton(c *ui.Context, key, text string, color ui.Color, disabled bool) bool {
-	b := ui.ButtonBase(c.Key(key)).Padding(0, 2).Label(text).Tooltip(text).Disabled(disabled)
-	b.Children(func() { label(c, text, 11, color).SingleLine() })
-	return b.Clicked()
-}
-
-func iconButton(c *ui.Context, key, image, name string, p palette) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).Width(34).Height(34).Radius(20).Center().Label(name).Tooltip(name)
-	if b.Hovered() {
-		b.Background(p.soft)
-	}
-	b.Children(func() { icon(c, image, 18, p.text) })
+func summaryTextButton(key, text string, color s.Color, disabled bool) ui.Element {
+	b := ui.ButtonBase().Key(key).Style(s.Padding(0, 2)).Label(text).Tooltip(text).Disabled(disabled)
+	b.Children(func() { label(text, 11, color).Style(s.SingleLine(true)) })
 	return b
 }
 
-func primaryActionButton(c *ui.Context, key, image, text string, p palette, disabled bool) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).Row().Shrink(0).Height(34).Padding(0, 12).Gap(6).
-		Radius(20).AlignItems(ui.Center).Label(text).Disabled(disabled)
-	bg, fg := ui.Hex("#356AE6"), ui.Hex("#FFFFFF")
-	switch {
-	case disabled:
-		bg, fg = p.soft, p.muted
-	case b.Pressed():
-		bg = ui.Hex("#2454C6")
-	case b.Hovered():
-		bg = ui.Hex("#285CD3")
+func iconButton(key, image, name string, p palette) ui.Element {
+	return iconButtonRunning(key, image, name, p, false, false)
+}
+
+func primaryActionButton(key, image, text string, p palette, disabled bool) ui.Element {
+	b := ui.ButtonBase().Key(key).Label(text).Disabled(disabled).Style(
+		s.Direction(s.Horizontal), s.NoShrink(true), s.Height(34), s.Padding(0, 12),
+		s.Gap(6), s.Radius(20), s.Align(s.Center),
+		s.Background(s.Hex("#356AE6")),
+		s.Hover(s.Background(s.Hex("#285CD3"))),
+		s.Pressed(s.Background(s.Hex("#2454C6"))),
+		s.FocusVisible(s.BorderWidth(2), s.BorderColor(p.text)),
+		s.Disabled(s.Background(p.soft)),
+	)
+	fg := s.Hex("#FFFFFF")
+	if disabled {
+		fg = p.muted
 	}
-	if b.Focused() {
-		b.Border(2, p.text)
-	}
-	b.Background(bg).Children(func() {
+	b.Children(func() {
 		if image != "" {
-			icon(c, image, 16, fg)
+			icon(image, 16, fg)
 		}
-		label(c, text, 13, fg).NoWrap()
+		label(text, 13, fg).Style(s.NoWrap(true))
 	})
 	return b
 }
 
-func iconButtonDisabled(c *ui.Context, key, image, name string, p palette, disabled bool) ui.Element {
-	return iconButtonRunning(c, key, image, name, p, disabled, false)
+func iconButtonDisabled(key, image, name string, p palette, disabled bool) ui.Element {
+	return iconButtonRunning(key, image, name, p, disabled, false)
 }
 
-func iconButtonRunning(c *ui.Context, key, image, name string, p palette, disabled, running bool) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).Width(34).Height(34).Radius(20).Center().Label(name).Tooltip(name).Disabled(disabled)
-	if b.Hovered() && !disabled {
-		b.Background(p.soft)
-	}
+func iconButtonRunning(key, image, name string, p palette, disabled, running bool) ui.Element {
+	b := ui.ButtonBase().Key(key).Label(name).Tooltip(name).Disabled(disabled).Style(
+		s.Width(34), s.Height(34), s.Radius(20), s.Align(s.Center), s.Justify(s.Center),
+		s.Hover(s.Background(p.soft)), s.FocusVisible(s.BorderWidth(1), s.BorderColor(p.blue)),
+		s.Disabled(s.Background(s.Transparent)),
+	)
 	color := p.text
 	if disabled {
 		color = p.muted
@@ -86,26 +82,26 @@ func iconButtonRunning(c *ui.Context, key, image, name string, p palette, disabl
 	}
 	b.Children(func() {
 		if running {
-			ui.Spinner(c).Size(18, 18).TextColor(color).Label("合并中")
+			ui.Spinner().Style(s.Width(18), s.Height(18), s.TextColor(color)).Label("合并中")
 		} else {
-			icon(c, image, 18, color)
+			icon(image, 18, color)
 		}
 	})
 	return b
 }
 
-func iconGroup(c *ui.Context, p palette, children func()) {
-	ui.Row(c).Padding(2, 3).Background(p.surface).Border(1, p.line).Radius(12).Children(children)
+func iconGroup(p palette, children func()) {
+	ui.Row().Style(s.Padding(2, 3), s.Background(p.surface), s.BorderWidth(1), s.BorderColor(p.line), s.Radius(12)).Children(children)
 }
 
-func sectionHeading(c *ui.Context, p palette, image, title, hint string) {
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			icon(c, image, 17, p.muted)
-			label(c, title, 15, p.text).FontWeight(600)
+func sectionHeading(p palette, image, title, hint string) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			icon(image, 17, p.muted)
+			label(title, 15, p.text).Style(s.FontWeight(600))
 		})
 		if hint != "" {
-			label(c, hint, 11, p.muted).Padding(0, 25)
+			label(hint, 11, p.muted).Style(s.Padding(0, 25))
 		}
 	})
 }

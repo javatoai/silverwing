@@ -34,10 +34,11 @@ func (scope MaterialsGitScope) AcquireRepositoryLock() (func(), error) {
 }
 
 type MaterialsGitSyncStatus struct {
-	LastSuccess string `json:"lastSuccess"`
-	Error       string `json:"error"`
-	Paused      bool   `json:"paused"`
-	Changed     bool   `json:"-"`
+	LastSuccess string                `json:"lastSuccess"`
+	Error       string                `json:"error"`
+	Paused      bool                  `json:"paused"`
+	Conflict    *MaterialsGitConflict `json:"conflict,omitempty"`
+	Changed     bool                  `json:"-"`
 }
 
 type materialsGitBinding struct {
@@ -99,8 +100,20 @@ func (s *MaterialsGitSyncService) load(scope MaterialsGitScope) (materialsGitBin
 	if err != nil {
 		return state, err
 	}
-	err = json.Unmarshal(data, &state)
-	return state, err
+	if err = json.Unmarshal(data, &state); err != nil {
+		return state, err
+	}
+	if scope.RepositoryRole != "" && state.Paused && state.Error == documentsCheckoutMismatch {
+		// Older builds saved one generic reason for checkout mismatches and
+		// failed Git reads. Let the next sync recheck the checkout before writes.
+		state.Paused, state.Error = false, ""
+	}
+	if !state.Paused {
+		state.Conflict = nil
+	} else if state.Conflict == nil {
+		state.Conflict = legacyMaterialsGitConflict(state)
+	}
+	return state, nil
 }
 
 func (s *MaterialsGitSyncService) save(scope MaterialsGitScope, state materialsGitBinding) error {
@@ -142,15 +155,14 @@ func (s *MaterialsGitSyncService) run(ctx context.Context, scope MaterialsGitSco
 		}
 	}
 	if !readOnly && materialsGitCheckedMutation(args) {
-		root, err := s.Git.RunContext(ctx, scope.Root, time.Minute, true, true, "rev-parse", "--show-toplevel")
-		if err != nil {
+		if err := s.verifyDocumentsCheckoutPath(ctx, scope, "工作区根目录", "--show-toplevel", scope.Root); err != nil {
 			return process.Result{}, err
 		}
 		branch, err := s.Git.RunContext(ctx, scope.Root, time.Minute, true, true, "symbolic-ref", "--short", "HEAD")
 		if err != nil {
 			return process.Result{}, err
 		}
-		if !samePath(strings.TrimSpace(root.Stdout), scope.Root) || strings.TrimSpace(branch.Stdout) != scope.Branch {
+		if strings.TrimSpace(branch.Stdout) != scope.Branch {
 			return process.Result{}, errors.New("资料仓库身份或当前分支已变化，请重新核对后恢复同步")
 		}
 	}
@@ -249,12 +261,15 @@ func (s *MaterialsGitSyncService) Sync(ctx context.Context, scope MaterialsGitSc
 		state.Changed = true
 		if err == nil {
 			state.LastSuccess, state.Error, state.Paused = time.Now().UTC().Format(time.RFC3339), "", false
+			state.Conflict = nil
 		} else if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrMaterialsGitScopeChanged) {
 			state.Error = err.Error()
 			state.Paused = !materialsGitRetryable(err)
+			state.Conflict = materialsGitConflictFromError(err)
 		}
 		if saveErr := s.save(scope, state); saveErr != nil {
 			state.Paused, state.Error = true, "保存 Git 同步状态失败："+saveErr.Error()
+			state.Conflict = nil
 			return errors.Join(err, errors.New(state.Error))
 		}
 		return err
@@ -320,7 +335,8 @@ func (s *MaterialsGitSyncService) syncLocked(ctx context.Context, scope Material
 		return err
 	}
 	if operation != "" {
-		return fmt.Errorf("仓库存在未完成的 %s 操作，请使用 Git 工具处理并提交后重新检查", operation)
+		err := fmt.Errorf("仓库存在未完成的 %s 操作，请使用 Git 工具处理并提交后重新检查", operation)
+		return s.materialsGitOperationConflict(ctx, scope, err)
 	}
 	url, hasOrigin, err := s.optional(ctx, scope, "remote", "get-url", "origin")
 	if err != nil {
@@ -413,8 +429,8 @@ func (s *MaterialsGitSyncService) syncLocked(ctx context.Context, scope Material
 			args = append(args, "--allow-unrelated-histories")
 		}
 		args = append(args, remote)
-		if _, err := s.run(ctx, scope, false, args...); err != nil {
-			return fmt.Errorf("合并远端更新失败，本地修改已保留，请使用 Git 工具处理后重新检查：%w", err)
+		if result, err := s.run(ctx, scope, false, args...); err != nil {
+			return fmt.Errorf("%s：%w", materialsGitMergeFailure, s.materialsGitMergeConflict(ctx, scope, result, err))
 		}
 	}
 	state.Initializing = false
@@ -653,8 +669,12 @@ func (s *MaterialsGitSyncService) confirmMaterialsGitRemote(ctx context.Context,
 }
 
 func materialsGitRetryable(err error) bool {
-	if process.IsCleanupFailure(err) {
+	if process.IsCleanupFailure(err) || errors.Is(err, errDocumentsCheckoutMismatch) || materialsGitConflictFromError(err) != nil {
 		return false
+	}
+	var metadataRead *documentsMetadataReadError
+	if errors.As(err, &metadataRead) {
+		return true
 	}
 	if errors.Is(err, storage.ErrLockBusy) || errors.Is(err, context.DeadlineExceeded) {
 		return true

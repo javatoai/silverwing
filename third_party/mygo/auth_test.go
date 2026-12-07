@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestAuthHandler(t *testing.T) {
@@ -130,10 +131,28 @@ func TestClientCertificateHandler(t *testing.T) {
 	}
 }
 
+func TestHandlesClientCertificates(t *testing.T) {
+	w, _ := testWindow(t, WindowOptions{Hidden: true})
+	h := &windowHandler{w}
+	if h.HandlesClientCertificates() {
+		t.Error("a window with no handler answers client certificates")
+	}
+	w.Page().SetClientCertificateHandler(func(ClientCertificateRequest) ClientCertificateResponse {
+		return ClientCertificateResponse{}
+	})
+	if !h.HandlesClientCertificates() {
+		t.Error("a window with a handler does not answer client certificates")
+	}
+	w.Page().SetClientCertificateHandler(nil)
+	if h.HandlesClientCertificates() {
+		t.Error("a window whose handler went away still answers client certificates")
+	}
+}
+
 // The page of a web view in native UI has handlers of its own.
 func TestWebViewAuthHandlers(t *testing.T) {
-	show := true
-	_, v, _, fv := webViewWindow(t, &show)
+	show := ui.NewSignal(true)
+	_, v, _, fv := webViewWindow(t, show)
 	v.Page().SetAuthHandler(func(AuthRequest) AuthResponse { return AuthResponse{Username: "u", Password: "p"} })
 	v.Page().SetCertificateErrorHandler(func(CertificateError) bool { return true })
 	if r := onMainValue(func() platform.AuthResponse { return fv.H.AuthRequested(platform.AuthRequest{Host: "h"}) }); r.Username != "u" {

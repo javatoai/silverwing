@@ -43,7 +43,7 @@ type taskFilesDirectoryState struct {
 type taskFilesPosition struct {
 	reader     markdownui.ReaderViewState
 	code       code.ScrollPosition
-	scroll     ui.ScrollState
+	scroll     *ui.ScrollState
 	page, zoom int
 }
 
@@ -59,21 +59,22 @@ type taskFilesView struct {
 	positions                                     map[string]*taskFilesPosition
 	preview                                       *taskFilesPreview
 	tree                                          FileTreeState
-	treeWidth                                     float32
-	canvas                                        ui.Handle
+	treeWidth                                     *ui.Signal[float32]
+	changes                                       *ui.Signal[uint64]
 	revealPath                                    string
 	query, searchQuery                            string
 	searching, searchDone                         bool
 	search                                        application.TaskFilesSearchResult
 	searchError, operationError, operationMessage string
-	searchScroll                                  ui.ScrollState
+	searchScroll                                  *ui.ScrollState
 }
 
 type taskFilesController struct {
-	views   map[taskFilesIdentity]*taskFilesView
-	current *taskFilesView
-	jobs    taskFilesJobs
-	stopped bool
+	views        map[taskFilesIdentity]*taskFilesView
+	current      *taskFilesView
+	presentation *ui.Signal[*taskFilesView]
+	jobs         taskFilesJobs
+	stopped      bool
 }
 
 func (s *app) taskFilesIdentity() taskFilesIdentity {
@@ -93,7 +94,18 @@ func (s *app) taskFilesCurrent(view *taskFilesView) bool {
 
 func newTaskFilesView(identity taskFilesIdentity) *taskFilesView {
 	return &taskFilesView{identity: identity, directories: map[string]*taskFilesDirectoryState{},
-		expanded: map[string]bool{}, positions: map[string]*taskFilesPosition{}, treeWidth: fileTreeWidth}
+		expanded: map[string]bool{}, positions: map[string]*taskFilesPosition{},
+		treeWidth: ui.NewSignal(float32(fileTreeWidth)), changes: ui.NewSignal(uint64(0)), searchScroll: ui.NewScrollState()}
+}
+
+// A publication tells the current task's retained views to read the results of
+// a UI event or a validated result. It does not replace the mounted pane.
+func (view *taskFilesView) publish() {
+	view.changes.Update(func(value uint64) uint64 { return value + 1 })
+}
+
+func (view *taskFilesView) observe() {
+	_ = view.changes.Get()
 }
 
 func (view *taskFilesView) directory(relative string) *taskFilesDirectoryState {
@@ -108,7 +120,7 @@ func (view *taskFilesView) directory(relative string) *taskFilesDirectoryState {
 func (view *taskFilesView) position(relative string) *taskFilesPosition {
 	position := view.positions[relative]
 	if position == nil {
-		position = &taskFilesPosition{zoom: 100}
+		position = &taskFilesPosition{zoom: 100, scroll: ui.NewScrollState()}
 		view.positions[relative] = position
 	}
 	return position
@@ -134,7 +146,35 @@ func (view *taskFilesView) entry(relative string) (application.TaskFileEntry, bo
 	return application.TaskFileEntry{}, false
 }
 
-func (s *app) enterTaskFiles() { s.ensureTaskFilesCurrent() }
+func (s *app) enterTaskFiles() {
+	view := s.ensureTaskFilesCurrent()
+	s.taskFilesPresentation().Set(view)
+}
+
+func (s *app) taskFilesPresentation() *ui.Signal[*taskFilesView] {
+	unit := &s.taskFilesUnit
+	if unit.presentation == nil {
+		var view *taskFilesView
+		if s.taskFilesCurrent(unit.current) {
+			view = unit.current
+		}
+		unit.presentation = ui.NewSignal(view)
+	}
+	return unit.presentation
+}
+
+func (s *app) syncTaskFilesView() {
+	if !s.taskFilesPageActive() {
+		s.leaveTaskFiles()
+		if presentation := s.taskFilesUnit.presentation; presentation != nil {
+			presentation.Set(nil)
+		}
+		return
+	}
+	if s.taskFilesUnit.presentation != nil {
+		s.enterTaskFiles()
+	}
+}
 
 func (s *app) ensureTaskFilesCurrent() *taskFilesView {
 	if s.taskFilesUnit.stopped || !s.taskFilesPageActive() {
@@ -172,6 +212,7 @@ func (s *app) ensureTaskFilesCurrent() *taskFilesView {
 			s.openTaskFilePreview(view, view.opened, true)
 			view.selected = selected
 		}
+		view.publish()
 	}
 	return view
 }

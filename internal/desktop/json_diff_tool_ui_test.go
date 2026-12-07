@@ -19,6 +19,7 @@ func TestJSONDiffToolSharesInputsAndCopiesStructuredResult(t *testing.T) {
 	state.diffLeft, state.diffRight = left, right
 	state.diffWrap = false
 	state.diffOptions.IgnoreCase = true
+	s.publishDeveloperToolChange()
 	tester.Frame()
 	click := func(name string) {
 		t.Helper()
@@ -40,7 +41,7 @@ func TestJSONDiffToolSharesInputsAndCopiesStructuredResult(t *testing.T) {
 	}
 	click("左侧 JSON输入")
 	tester.Key(ui.Cmd, ui.KeyF)
-	if !state.diffInputHistory[0].search.open || !tester.HasText("查找文本") {
+	if _, shown := tester.Find("查找文本"); !state.diffInputHistory[0].search.open || !shown || !tester.Focused("查找文本") {
 		t.Fatal("JSON mode lost the native editor find shortcut")
 	}
 	tester.Key(0, ui.KeyEscape)
@@ -73,6 +74,7 @@ func TestJSONDiffToolSharesInputsAndCopiesStructuredResult(t *testing.T) {
 	}
 	s.cancelDeveloperToolJob("tool.diff")
 	state.handleResult(action, application.ActionResult{Data: result})
+	s.publishDeveloperToolChange()
 	tester.Frame()
 	for _, value := range []string{"$.data.name", "$.meta.timestamp", `"before"`, `"after"`} {
 		if !tester.HasText(value) {
@@ -98,7 +100,7 @@ func TestJSONDiffToolSharesInputsAndCopiesStructuredResult(t *testing.T) {
 }
 
 func TestJSONDiffToolLayoutAndVirtualResults(t *testing.T) {
-	_, state, tester := diffToolbarFixture(t, 360, false)
+	s, state, tester := diffToolbarFixture(t, 360, false)
 	state.diffJSONMode = true
 	state.diffJSONResult.Changed = 800
 	for index := range state.diffJSONResult.Changed {
@@ -106,8 +108,9 @@ func TestJSONDiffToolLayoutAndVirtualResults(t *testing.T) {
 			Path: fmt.Sprintf("$[%d]", index), Kind: tools.JSONDiffChanged, Left: "null", Right: "false",
 		})
 	}
+	s.publishDeveloperToolChange()
 	for _, width := range []int{360, 1100} {
-		tester.SetSize(width, 640)
+		tester.Resize(float32(width), 640)
 		for _, name := range []string{"文本模式", "JSON 模式", "比较", "复制差异", "忽略字段输入", "左侧 JSON输入", "右侧 JSON输入", "变更", "路径", "旧值", "新值", "$[0]", "null", "false"} {
 			bounds, visible := tester.Find(name)
 			if !visible || bounds.W <= 0 || bounds.H <= 0 || bounds.X < 0 || bounds.X+bounds.W > float32(width)+.5 || bounds.Y < 0 || bounds.Y+bounds.H > 640 {
@@ -120,6 +123,7 @@ func TestJSONDiffToolLayoutAndVirtualResults(t *testing.T) {
 		captureDesktopTestFrame(t, tester, fmt.Sprintf("json-diff-%d", width))
 	}
 	state.diffJSONResult = tools.JSONDiffResult{}
+	s.publishDeveloperToolChange()
 	tester.Frame()
 	if !tester.HasText("没有结构差异") || tester.HasText("$[0]") {
 		t.Fatal("an equal result still shows prior differences")

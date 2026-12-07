@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,12 +16,12 @@ func newServiceEditorModuleDeleteTester(state *serviceEditorState) (*app, *ui.Te
 		settingsUnit:  settingsController{state: settingsState{settingsBoolInputs: make(map[string]*bool)}},
 		workspaceUnit: workspaceController{state: workspaceState{serviceEditor: state}},
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill().Padding(12).Gap(8).Children(func() {
-			s.renderServiceEditorModules(c, p, state)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12), style.Gap(8)).Children(func() {
+			s.renderServiceEditorModules(p, state)
 		})
-		s.renderServiceModulePopup(c, p, state)
+		s.renderServiceModulePopup(p, state)
 	}, 1200, 5000)
 	return s, tester
 }
@@ -217,7 +218,7 @@ func TestServiceEditorDeleteFirstSiblingEntriesDoesNotPanic(t *testing.T) {
 	tests := []struct {
 		name   string
 		state  func() *serviceEditorState
-		render func(*app, *ui.Context, palette, *serviceEditorState)
+		render func(*app, palette, *serviceEditorState)
 		click  string
 		ids    func(*serviceEditorState) []string
 		want   string
@@ -229,8 +230,8 @@ func TestServiceEditorDeleteFirstSiblingEntriesDoesNotPanic(t *testing.T) {
 				state.copies = []copyRuleDraft{{id: "copy-first"}, {id: "copy-second"}}
 				return state
 			},
-			render: func(s *app, c *ui.Context, p palette, state *serviceEditorState) {
-				s.renderServiceEditorCopies(c, p, state)
+			render: func(s *app, p palette, state *serviceEditorState) {
+				s.renderServiceEditorCopies(p, state)
 			},
 			click: "删除复制规则",
 			ids: func(state *serviceEditorState) []string {
@@ -249,8 +250,8 @@ func TestServiceEditorDeleteFirstSiblingEntriesDoesNotPanic(t *testing.T) {
 				state.commands = []bootstrapCommandDraft{{id: "bootstrap-first"}, {id: "bootstrap-second"}}
 				return state
 			},
-			render: func(s *app, c *ui.Context, p palette, state *serviceEditorState) {
-				s.renderServiceEditorCommands(c, p, state)
+			render: func(s *app, p palette, state *serviceEditorState) {
+				s.renderServiceEditorCommands(p, state)
 			},
 			click: "删除初始化命令",
 			ids: func(state *serviceEditorState) []string {
@@ -272,9 +273,9 @@ func TestServiceEditorDeleteFirstSiblingEntriesDoesNotPanic(t *testing.T) {
 				settingsUnit:  settingsController{state: settingsState{settingsBoolInputs: make(map[string]*bool)}},
 				workspaceUnit: workspaceController{state: workspaceState{serviceEditor: state}},
 			}
-			tester := ui.NewTester(func(c *ui.Context) {
-				p := setTheme(c, false)
-				ui.Column(c).Fill().Padding(12).Gap(8).Children(func() { tt.render(s, c, p, state) })
+			tester := ui.NewTester(func() {
+				p := setTheme(false)
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12), style.Gap(8)).Children(func() { tt.render(s, p, state) })
 			}, 1400, 6000)
 			if err := tester.Click(tt.click); err != nil {
 				t.Fatalf("click first %s delete: %v", tt.name, err)

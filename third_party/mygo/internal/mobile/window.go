@@ -108,7 +108,7 @@ func (b *Backend) makeWindow(opts *platform.WindowOptions, h platform.WindowHand
 		ID: w.id, Surface: opts.Surface, OwnScene: opts.OwnScene, Schemes: opts.Schemes, Scripts: src, ScriptFlags: flags,
 		UserAgent: opts.UserAgent, UserAgentSuffix: opts.UserAgentSuffix, Inspectable: opts.DevTools,
 		Autoplay: opts.Autoplay, SwipeNavigation: opts.SwipeNavigation, PinchZoom: opts.PinchZoom,
-		ViewType: viewType, ViewArgs: viewArgs,
+		NoBackgroundThrottling: opts.NoBackgroundThrottling, ViewType: viewType, ViewArgs: viewArgs,
 	}
 	if parent != nil {
 		c.Parent = parent.id
@@ -220,6 +220,7 @@ func (w *window) SetActiveAppearance(bool)                   {}
 func (w *window) SetWindowButtonsTheme(string)               {}
 func (w *window) SetProgressBar(string, float64)             {}
 func (w *window) FlashFrame(bool)                            {}
+func (w *window) SetAspectRatio(float64)                     {}
 func (w *window) SetSkipTaskbar(bool)                        {}
 func (w *window) SetVisibleOnAllWorkspaces(bool)             {}
 func (w *window) SetIcon([]byte) error                       { return nil }

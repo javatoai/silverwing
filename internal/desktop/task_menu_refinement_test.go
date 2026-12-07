@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -131,7 +132,7 @@ func TestTaskMenuMigratesActionsAndKeepsTarget(t *testing.T) {
 				if state == nil || state.TaskID != target.id || len(state.Items) != 1 || !state.Items[0].Selected {
 					t.Fatal("non-current task could not open its merge confirmation")
 				}
-				confirmation := ui.NewTester(func(c *ui.Context) { s.renderWorkspaceMergeBatchDialog(c, setTheme(c, false)) }, 900, 600)
+				confirmation := ui.NewTester(func() { s.renderWorkspaceMergeBatchDialog(setTheme(false)) }, 900, 600)
 				if !confirmation.HasText(target.title) {
 					t.Fatal("merge confirmation does not identify the target task")
 				}
@@ -179,7 +180,7 @@ func TestTaskInstructionRefreshUsesRowContextMenu(t *testing.T) {
 				s.taskUnit.state.selected = 3
 			}
 			target := s.taskUnit.currentTask()
-			detail := ui.NewTester(func(c *ui.Context) { s.taskWorkspaceDetail(c, setTheme(c, false)) }, 1000, 600)
+			detail := ui.NewTester(func() { s.taskWorkspaceDetail(setTheme(false)) }, 1000, 600)
 			if _, found := detail.Find(regenerateTaskInstructionsLabel); found {
 				t.Fatal("detail toolbar still shows instruction refresh")
 			}
@@ -275,6 +276,7 @@ func TestPinnedTaskStatusIcon(t *testing.T) {
 			t.Fatalf("missing fixed-size pinned status: %+v, %v", bounds, ok)
 		}
 		s.taskNavigationFor().value.Recent = []string{taskNavigationKey(s.taskUnit.state.tasks[0])}
+		s.refreshDesktop()
 		tester.Frame()
 		if !tester.HasText(name) {
 			t.Fatal("legacy recent data hid the pinned task or its status")
@@ -288,13 +290,14 @@ func TestPinnedTaskStatusIcon(t *testing.T) {
 
 func TestWorkspaceCardOmitsPathRowAndKeepsOptionalCopy(t *testing.T) {
 	f := newWorkspaceCopyTooltipFixture(t, false)
-	tester := f.tester(1000, false, 0, false)
+	tester := ui.NewTester(func() { f.s.taskDetails(setTheme(false)) }, 1000, 560)
 	for _, text := range tester.Texts() {
 		if strings.Contains(text, f.w.Path) {
 			t.Fatalf("workspace path row is still visible: %q", text)
 		}
 	}
 	f.s.settingsUnit.state.configJSON = `{"tagEnabled":false,"showWorkspacePathActionGroup":true}`
+	f.s.refreshDesktop()
 	tester.Frame()
 	if err := tester.Click("复制工作区路径"); err != nil {
 		t.Fatal(err)
@@ -313,14 +316,13 @@ func TestTaskMenuRefinementVisuals(t *testing.T) {
 				s.taskUnit.state.tasks[0].title = "支付平台跨项目联调与异常场景修复的较长任务名称"
 				s.setTaskPinned(s.taskUnit.state.tasks[0], true)
 				s.setTaskPinned(s.taskUnit.state.tasks[1], true)
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.MenuScope(c, "task-refinement-visual")
-					ui.Row(c).Fill().Children(func() {
-						ui.Column(c).Width(float32(width)).Shrink(0).Children(func() { s.taskIndex(c, p) })
-						ui.Scroll(c).Grow(1).MinWidth(0).Padding(16).Children(func() { s.taskDetails(c, p) })
+				tester := ui.NewTester(func() {
+					ui.Current().SetMenuPresentation(ui.PopoverMenus)
+					p := setTheme(dark)
+					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+						ui.Column().Style(style.Width(float32(width)), style.NoShrink(true)).Children(func() { s.taskIndex(p) })
+						ui.ScrollView().Style(style.Grow(1), style.MinWidth(0), style.Padding(16)).Children(func() { s.taskDetails(p) })
 					})
-					ui.ThemedMenus(c, "task-refinement-visual")
 				}, 1100, 620)
 				for _, target := range []task{s.taskUnit.state.tasks[0], s.taskUnit.state.tasks[1]} {
 					bounds, ok := tester.Find("已置顶：" + target.title)

@@ -16,6 +16,7 @@ type settingsController struct {
 }
 
 type settingsState struct {
+	view                             *settingsView
 	configJSON                       string
 	configReads                      desktopConfigReadCache
 	autoSync                         bool

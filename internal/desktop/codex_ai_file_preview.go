@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 func (state *codexAIState) resetFilePreview() {
@@ -31,15 +31,15 @@ func (state *codexAIState) markdownFilePreview() *markdownEditorState {
 	return state.fileMarkdown
 }
 
-func (s *app) renderCodexAIFileContent(c *ui.Context, p palette, state *codexAIState) {
+func (s *app) renderCodexAIFileContent(p palette, state *codexAIState) {
 	markdown := state.markdownFilePreview()
 	if markdown != nil {
-		s.renderReadonlyMarkdownReaderContent(c, p, markdown)
+		s.renderReadonlyMarkdownReaderContent(p, markdown)
 		return
 	}
 	// The source tab retains MyGO's editor navigation, selection, and search.
 	// Clipboard copying uses fileContent above, never the editor's buffer text.
-	renderNativeCodePreview(c, p, &state.fileCodePreview,
+	renderNativeCodePreview(p, &state.fileCodePreview,
 		state.identity.key()+"\x00"+normalizeIdentityPath(state.filePath), state.filePath, state.fileContent,
-		"codex-ai-file-content-"+codexAIPathKey(state.filePath)).Grow(1).FillWidth()
+		"codex-ai-file-content-"+codexAIPathKey(state.filePath)).Style(style.Grow(1), style.Width(style.Fill))
 }

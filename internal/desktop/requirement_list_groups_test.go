@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -21,21 +22,21 @@ func TestRequirementGroupsFixedOrderAndStableProjection(t *testing.T) {
 		return item
 	}
 	items := []application.Requirement{
-		requirementGroupItem("othertask", "t"), requirementGroupItem("userstory", "s2"),
+		withStatus("othertask", "t", "未完成"), requirementGroupItem("userstory", "s2"),
 		withStatus("technical", "end-i", "已验收"),
 		requirementGroupItem("bug", "b2"), withStatus("technical", "i", "待验收"),
 		withStatus("userstory", "end-s", " closed "),
 		requirementGroupItem("custom", "x"), requirementGroupItem("userstory", "s1"),
 		withStatus("bug", "end-b", "DONE"), withStatus("othertask", "end-t", "已终止"),
 		requirementGroupItem(" BUG ", "b1"), requirementGroupItem("", "empty"),
-		withStatus("custom", "end-x", "已验收"),
+		withStatus("custom", "end-x", "已验收"), withStatus("othertask", "end-completed", " 已完成 "),
 	}
 	items[0].Title = "Story title must not change Task type"
 	items[6].TypeLabel = "User Story"
 	before := append([]application.Requirement(nil), items...)
 	groups := groupRequirementList(items)
 	wantNames := []string{"Story", "Technical", "Bug", "Task", "Other", "End"}
-	wantIDs := [][]string{{"s2", "s1"}, {"i"}, {"b2", "b1"}, {"t"}, {"x", "empty"}, {"end-i", "end-s", "end-b", "end-t", "end-x"}}
+	wantIDs := [][]string{{"s2", "s1"}, {"i"}, {"b2", "b1"}, {"t"}, {"x", "empty"}, {"end-i", "end-s", "end-b", "end-t", "end-x", "end-completed"}}
 	if len(groups) != len(wantNames) {
 		t.Fatal("missing groups", groups)
 	}
@@ -60,6 +61,54 @@ func TestRequirementGroupsFixedOrderAndStableProjection(t *testing.T) {
 	}
 }
 
+func TestRequirementGroupsStablePriority(t *testing.T) {
+	item := func(kind, id, prefix, status string) application.Requirement {
+		req := requirementGroupItem(kind, id)
+		req.Title = prefix + req.Title
+		req.Status = status
+		return req
+	}
+	items := []application.Requirement{
+		item("userstory", "story-no-p", "", ""),
+		item("userstory", "story-p1-first", "【P1-项目】", ""),
+		item("userstory", "story-p3-first", "【P3-项目】", ""),
+		item("bug", "bug-no-p", "", ""),
+		item("technical", "end-no-p", "", "已完成"),
+		item("userstory", "story-p3-second", "[p3]", ""),
+		item("userstory", "story-p2", "【P2】", ""),
+		item("bug", "bug-p1", "【p1-缺陷】", ""),
+		item("userstory", "story-p1-second", "[p1]", ""),
+		item("userstory", "story-unknown-p", "【P10】", ""),
+		item("userstory", "end-p1", "【P1】", "已完成"),
+		item("technical", "end-p2", "【P2】", "已验收"),
+	}
+	before := append([]application.Requirement(nil), items...)
+	groups := groupRequirementList(items)
+	want := []struct {
+		title string
+		ids   []string
+	}{
+		{"Story", []string{"story-p1-first", "story-p1-second", "story-p2", "story-p3-first", "story-p3-second", "story-no-p", "story-unknown-p"}},
+		{"Bug", []string{"bug-p1", "bug-no-p"}},
+		{"End", []string{"end-p1", "end-p2", "end-no-p"}},
+	}
+	if len(groups) != len(want) {
+		t.Fatalf("got %d groups, want %d", len(groups), len(want))
+	}
+	for i, group := range groups {
+		ids := make([]string, 0, len(group.items))
+		for _, item := range group.items {
+			ids = append(ids, item.ID)
+		}
+		if group.title != want[i].title || !reflect.DeepEqual(ids, want[i].ids) {
+			t.Errorf("group %d = %s %v, want %s %v", i, group.title, ids, want[i].title, want[i].ids)
+		}
+	}
+	if !reflect.DeepEqual(items, before) {
+		t.Fatal("priority sorting changed the source items")
+	}
+}
+
 func TestRequirementGroupsUISelectionHeadersAndMenus(t *testing.T) {
 	for _, width := range []int{180, 340} {
 		for _, dark := range []bool{false, true} {
@@ -74,14 +123,14 @@ func TestRequirementGroupsUISelectionHeadersAndMenus(t *testing.T) {
 					}
 					s.requirementUnit.state.selectedRequirement = 0
 					s.requirementUnit.state.selectedRequirementKey = requirementKey(s.requirementUnit.state.requirements[0])
+					const titlePrefix = "【项目-新增-M】"
+					s.requirementUnit.state.requirements[4].Title = titlePrefix + "Card s1"
 					s.requirementUnit.state.requirements[4].Status = "技术设计中"
 					s.requirementUnit.state.requirements[4].WorkItem.MySprintEstimateDays = refreshTestString("2.5")
 					s.requirementUnit.state.requirements[6].Status = "已验收"
-					v := ui.NewTester(func(c *ui.Context) {
-						ui.MenuScope(c, "group-menu")
-						ui.Column(c).Fill().Children(func() { s.requirementList(c, setTheme(c, dark), focused) })
-						ui.ThemedMenus(c, "group-menu")
-					}, width, 850)
+					v := ui.NewTester(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.requirementList(setTheme(dark), focused) })
+					}, float32(width), 850)
 					last := float32(-1)
 					for _, title := range []string{"Story · 2", "Technical · 1", "Bug · 1", "Task · 1", "Other · 1", "End · 1", "Card e"} {
 						r, ok := v.Find(title)
@@ -96,14 +145,25 @@ func TestRequirementGroupsUISelectionHeadersAndMenus(t *testing.T) {
 					if s.requirementUnit.state.selectedRequirement != 0 || !v.HasText("Card s1") || !v.HasText("Card s2") {
 						t.Fatal("header collapsed content or changed selection")
 					}
-					if !v.HasText("估时：2.5 天") || v.HasText("User Story") || !v.HasText("技术设计中") {
-						t.Fatal("card estimate or status lost")
+					card, cardFound := v.Find("Card s1")
+					estimate, estimateFound := v.Find("估时 2.5 天")
+					status, statusFound := v.Find("技术设计中")
+					if !cardFound || !estimateFound || !statusFound || !v.HasText("2.5") || v.HasText("User Story") || v.HasText(titlePrefix) {
+						t.Fatal("card layout lost content or displayed an extra label", v.Texts())
+					}
+					cardCenter := card.Y + card.H/2
+					statusGap := status.X - (estimate.X + estimate.W)
+					if statusGap < 0 || statusGap > 16 || cardCenter < estimate.Y || cardCenter > estimate.Y+estimate.H || cardCenter < status.Y || cardCenter > status.Y+status.H {
+						t.Fatalf("estimate and status should be adjacent on the card row: card=%+v estimate=%+v status=%+v", card, estimate, status)
 					}
 					if err := v.Click("Card s1"); err != nil {
 						t.Fatal(err)
 					}
 					if s.requirementUnit.state.selectedRequirement != 4 || s.requirementUnit.state.selectedRequirementKey != requirementKey(s.requirementUnit.state.requirements[4]) || s.requirementUnit.state.requirementsFocusedDetail != focused {
 						t.Fatal("grouped click selected display index instead of original item")
+					}
+					if s.requirementUnit.state.requirements[4].Title != titlePrefix+"Card s1" {
+						t.Fatal("card display changed the source title")
 					}
 					if err := v.RightClick("Card t"); err != nil {
 						t.Fatal(err)
@@ -121,8 +181,24 @@ func TestRequirementGroupsUISelectionHeadersAndMenus(t *testing.T) {
 	}
 }
 
+func TestRequirementCardTitle(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"【研发-技改-S】 修复联调流程", "修复联调流程"},
+		{"  [P1]【平台】修复联调流程  ", "【平台】修复联调流程"},
+		{"修复【平台】联调流程", "修复【平台】联调流程"},
+		{"  【研发-技改-S】  ", "  【研发-技改-S】  "},
+		{"[P1]", "[P1]"},
+		{"【研发-技改-S] 修复联调流程", "【研发-技改-S] 修复联调流程"},
+	} {
+		if got := requirementCardTitle(tc.raw); got != tc.want {
+			t.Errorf("requirementCardTitle(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
 func TestRequirementGroupsMoveSelectedCardToEndAfterRefresh(t *testing.T) {
 	s, backend, window := refreshTestFixture(t)
+	backend.metadataStatus = "已完成"
 	state := &s.requirementUnit.state
 	for i := range state.requirements {
 		state.requirements[i].Type = state.requirements[i].WorkItem.Type
@@ -130,8 +206,8 @@ func TestRequirementGroupsMoveSelectedCardToEndAfterRefresh(t *testing.T) {
 	state.requirements[1].Status = "开发中"
 	target := state.requirements[1]
 	state.requirements = append(state.requirements, requirementGroupItem("bug", "103"))
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.requirementList(c, setTheme(c, false), true) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.requirementList(setTheme(false), true) })
 	}, 340, 850)
 	if !tester.HasText("Story · 2") || tester.HasText("End · 1") {
 		t.Fatal("open items appeared in End before refresh")
@@ -147,6 +223,7 @@ func TestRequirementGroupsMoveSelectedCardToEndAfterRefresh(t *testing.T) {
 	}
 	close(backend.gate)
 	finishRefreshTest(t, window, job)
+	s.refreshRequirementDesktop()
 	tester.Frame()
 
 	bug, haveBug := tester.Find("Bug · 1")
@@ -169,8 +246,8 @@ func TestRequirementEndGroupFitsBottomAndSharesOverflow(t *testing.T) {
 		ended, requirementGroupItem("userstory", "first"), requirementGroupItem("userstory", "second"),
 		requirementGroupItem("othertask", "third"), requirementGroupItem("othertask", "fourth"),
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.requirementList(c, setTheme(c, false), false) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.requirementList(setTheme(false), false) })
 	}, 340, 720)
 	assertAtBottom := func() {
 		t.Helper()
@@ -183,7 +260,7 @@ func TestRequirementEndGroupFitsBottomAndSharesOverflow(t *testing.T) {
 	}
 	assertAtBottom()
 
-	tester.SetSize(340, 230)
+	tester.Resize(340, 230)
 	tester.Frame()
 	viewport, _ := tester.Find("Sprint 需求列表")
 	active, activeFound := tester.Find("Card first")
@@ -193,7 +270,7 @@ func TestRequirementEndGroupFitsBottomAndSharesOverflow(t *testing.T) {
 	if end, found := tester.Find("End · 1"); found && end.Y < viewport.Y+viewport.H {
 		t.Fatalf("End must follow all unfinished work when it cannot fit: viewport=%+v end=%+v", viewport, end)
 	}
-	tester.Scroll(viewport.X+viewport.W/2, viewport.Y+viewport.H/2, 0, 10000)
+	tester.Scroll(ui.Point{X: viewport.X + viewport.W/2, Y: viewport.Y + viewport.H/2}, 0, 10000)
 	assertAtBottom()
 	if err := tester.Click("Card ended"); err != nil {
 		t.Fatal(err)
@@ -202,6 +279,6 @@ func TestRequirementEndGroupFitsBottomAndSharesOverflow(t *testing.T) {
 		t.Fatal("scrolling and clicking the End card did not select its requirement")
 	}
 
-	tester.SetSize(340, 720)
+	tester.Resize(340, 720)
 	assertAtBottom()
 }

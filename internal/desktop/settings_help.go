@@ -3,6 +3,7 @@ package desktop
 import (
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,24 +17,30 @@ var settingsHelpImage = func() *ui.SVG {
 
 // Settings help is deliberately separate from settingsMuted: that renderer is
 // also used for empty states, progress and content outside the settings pages.
-func settingsHelpLabel(c *ui.Context, p palette, title, help string, size float32, weight int) {
-	settingsReveal(c, ui.Row(c).MinWidth(0).Gap(4).AlignItems(ui.Center), p, title).Children(func() {
-		if title != "" {
-			label(c, title, size, p.text).FontWeight(weight).MinWidth(0).Wrap()
-		}
+func settingsHelpLabel(p palette, title, help string, size float32, weight int) {
+	renderSettingsHelpLabel(p, title, size, weight, func() {
 		if strings.TrimSpace(help) != "" {
-			settingsHelp(c, p, title, help)
+			settingsHelp(p, title, help)
 		}
 	})
 }
 
-func settingsHelp(c *ui.Context, p palette, title, help string) {
-	button := ui.ButtonBase(c.Key("settings-help-" + title)).Width(24).Height(24).Shrink(0).Radius(6).Center().
+func renderSettingsHelpLabel(p palette, title string, size float32, weight int, help func()) {
+	settingsReveal(ui.Row().Style(s.MinWidth(0), s.Gap(4), s.Align(s.Center)), p, title).Children(func() {
+		if title != "" {
+			label(title, size, p.text).Style(s.FontWeight(s.Weight(weight)), s.MinWidth(0), s.Wrap(true))
+		}
+		help()
+	})
+}
+
+func settingsHelp[V ui.StringValue](p palette, title string, help V) {
+	button := ui.ButtonBase().Key("settings-help-"+title).Style(s.Width(24), s.Height(24), s.NoShrink(true), s.Radius(6), s.Align(s.Center), s.Justify(s.Center)).
 		Label(title + "说明").Description(help).FocusRing(true)
-	if button.Hovered() {
-		button.Background(p.soft)
-	}
-	button.Children(func() { ui.Icon(c, settingsHelpImage).Width(16).Height(16).TextColor(p.muted) })
+	button.Style(s.Hover(s.Background(p.soft)))
+	button.Children(func() {
+		ui.Icon(settingsHelpImage).Style(s.Width(16), s.Height(16), s.TextColor(p.muted))
+	})
 	button.Tooltip(help)
 }
 

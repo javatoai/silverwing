@@ -2,6 +2,7 @@ package editor
 
 import (
 	"sort"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -16,7 +17,7 @@ import (
 // accessView returns the part of the content the last frame showed, and
 // false when it did not paint the editor as built, as one out of view.
 func (ed *editor) accessView() (y0, y1 float64, ok bool) {
-	if ed.r.W <= 0 || ed.r.H <= 0 || ed.paintedBuild != ed.builds {
+	if ed.r.W <= 0 || ed.r.H <= 0 {
 		return 0, 0, false
 	}
 	if ed.o.fitContent {
@@ -137,8 +138,23 @@ func (ed *editor) accessLines(parent *platform.AccessNode, add func(platform.Acc
 	for line := ed.shown[0]; line <= min(ed.shown[1], h.n-1); line++ {
 		g := h.geometry(line)
 		if g.hidden {
-			// Collapsed: the separator over them is an element of its own.
-			line = h.hiddenSpan(line).to
+			// Collapsed: the separator over them is an element of its own,
+			// and the deleted lines standing on them, as without context
+			// lines or on a file deleted, whose empty text shows no line,
+			// are read as on a line shown.
+			span := h.hiddenSpan(line)
+			i := sort.Search(len(h.blocks), func(i int) bool { return h.blocks[i].line >= span.from })
+			for i < len(h.blocks) && h.blocks[i].line <= span.to {
+				at := h.blocks[i].line
+				above, below := h.blocksOf(at)
+				ag := h.geometry(at)
+				blocks(above, ag.top)
+				blocks(below, ag.below)
+				for i < len(h.blocks) && h.blocks[i].line == at {
+					i++
+				}
+			}
+			line = span.to
 			continue
 		}
 		above, below := h.blocksOf(line)
@@ -207,4 +223,30 @@ func lineNodeID(parent uint64, deleted bool, line int) uint64 {
 	x *= 0x94d049bb133111eb
 	x ^= x >> 31
 	return max(x, 1)
+}
+
+// accessibility describes the editor to assistive technology, while it
+// reads the window: a text area with its text, the newest selection in
+// runes, and where its lines in view are.
+func (ed *editor) accessibility(n *platform.AccessNode) {
+	n.States |= platform.AccessMultiline
+	if ed.o.readOnly {
+		n.States |= platform.AccessReadOnly
+	}
+	r := &ed.view.text
+	if r.Len() > 4<<20 {
+		// Assistive technology gets the lines in view of a very large text.
+		last := min(r.LineCount()-1, ed.anchorLine+200)
+		n.Value = ed.slice(r.LineStart(ed.anchorLine), r.LineEnd(last))
+		n.LineBoxes = ed.lineBoxes(ed.anchorLine, last)
+		return
+	}
+	n.Value = r.String()
+	n.LineBoxes = ed.lineBoxes(0, r.LineCount()-1)
+	p := ed.primary()
+	n.SelStart = utf8.RuneCountInString(n.Value[:min(p.start(), len(n.Value))])
+	n.SelEnd = n.SelStart + utf8.RuneCountInString(n.Value[min(p.start(), len(n.Value)):min(p.end(), len(n.Value))])
+	if n.Placeholder == "" {
+		n.Placeholder = ed.o.placeholder
+	}
 }

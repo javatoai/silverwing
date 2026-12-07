@@ -2,8 +2,10 @@ package desktop
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -27,39 +29,53 @@ func (state *serviceEditorState) selectModule(id string) {
 	}
 }
 
-func (s *app) renderServiceModuleTabs(c *ui.Context, p palette, state *serviceEditorState, selected int) {
-	previous := selected
-	labels := s.serviceModuleTabLabels(state.modules)
-	ui.ScrollHorizontal(c.Key("service-editor-module-tab-scroll-"+state.session)).FillWidth().MinWidth(0).Height(44).Shrink(0).Padding(2, 2, 8).Children(func() {
-		tabs := ui.TabsBase(c.Key("service-editor-module-tabs-"+state.session), &selected, len(labels))
-		tabs.List.Gap(4).Label("模块页签").Children(func() {
+func (s *app) renderServiceModuleTabs(p palette, state *serviceEditorState, index int) {
+	changed := s.desktopState().changes
+	selected := ui.NewSignal(index)
+	labels := ui.NewMemoFunc(func() []string {
+		_ = state.draftRevision().Get()
+		return s.serviceModuleTabLabels(state.modules)
+	}, slices.Equal)
+	ui.Watch(selected.Get, func(index, _ int) {
+		if index >= 0 && index < len(state.modules) && state.modules[index].id != state.selectedModuleID {
+			state.selectModule(state.modules[index].id)
+			s.refreshDesktop()
+		}
+	})
+	ui.Watch(changed.Get, func(_, _ uint64) { selected.Set(state.selectedModuleIndex()) })
+	ui.ScrollView().Key("service-editor-module-tab-scroll-"+state.session).Style(
+		style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.MinWidth(0),
+		style.Height(44), style.NoShrink(true), style.Padding(2, 2, 8),
+	).Children(func() {
+		tabs := ui.TabsBase(selected)
+		tabs.List.Key("service-editor-module-tabs-" + state.session).Style(style.Gap(4)).Label("模块页签").Children(func() {
 			for i, module := range state.modules {
-				title := labels[i]
-				c.Key("service-editor-module-tab-" + module.id)
-				tab := tabs.Tab(i).Height(34).MaxWidth(220).Padding(0, 12).Radius(8).Label(title).Tooltip(title).FocusRing(true)
-				fg := p.muted
-				weight := 500
-				if i == selected {
-					tab.Background(p.selected)
-					fg, weight = p.blue, 600
-					if s.dark {
-						fg = p.text
+				title := func() string {
+					names := labels.Get()
+					if i < len(names) {
+						return names[i]
 					}
-				} else if tab.Hovered() {
-					tab.Background(p.soft)
+					return module.name
 				}
-				tab.Children(func() { label(c, title, 12, fg).FontWeight(weight).MinWidth(0).SingleLine() })
-				if state.revealSelectedModule && module.id == state.selectedModuleID {
-					tab.ScrollIntoView()
-					state.revealSelectedModule = false
-				}
+				active := func() bool { return selected.Get() == i }
+				tab := tabs.Tab().Key("service-editor-module-tab-"+module.id).
+					Style(style.Height(34), style.MaxWidth(220), style.Padding(0, 12), style.Radius(8),
+						style.When(active, style.Background(p.selected)), style.Hover(style.Background(p.soft))).
+					Label(title).Tooltip(title).FocusRing(true)
+				tab.Children(func() {
+					ui.Text(title).Style(style.FontSize(12), style.TextColor(p.muted), style.FontWeight(500),
+						style.MinWidth(0), style.SingleLine(true),
+						style.When(active, style.TextColor(style.LightDark(p.blue, p.text)), style.FontWeight(600)))
+				})
+				ui.Watch(active, func(on, _ bool) {
+					if on && state.revealSelectedModule {
+						tab.ScrollIntoView(ui.ScrollIntoViewOptions{})
+						state.revealSelectedModule = false
+					}
+				})
 			}
 		})
 	})
-	if selected != previous {
-		state.selectModule(state.modules[selected].id)
-		c.Invalidate()
-	}
 }
 
 func (s *app) serviceModuleTabLabels(modules []serviceModuleDraft) []string {

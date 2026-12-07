@@ -77,6 +77,7 @@ func (s *app) openDragonQA(t task) {
 	}
 	state := &dragonQAViewState{scope: scope, open: true, syncComment: true}
 	s.taskUnit.state.dragonQA = state
+	defer s.refreshDesktop()
 	if running := s.taskUnit.state.dragonQAJobs[state.scope]; running != nil {
 		if running.receipt != nil && running.optionalCtx.Err() == nil {
 			state.result, state.loaded = *running.receipt, true
@@ -194,6 +195,7 @@ func (s *app) startDragonQAJob(window dragonQAWindow, state *dragonQAViewState, 
 	}
 	s.taskUnit.state.dragonQAJobs[scope] = running
 	state.err = ""
+	s.refreshDesktop()
 	ctx := context.Background()
 	if job == dragonQALoad {
 		ctx = optionalCtx
@@ -208,7 +210,7 @@ func (s *app) startDragonQAJob(window dragonQAWindow, state *dragonQAViewState, 
 		result, err := run(ctx)
 		stopObservation()
 		if !window.IsDestroyed() {
-			window.Update(func() { s.finishDragonQAJob(scope, running, result, err) })
+			s.postDesktop(window, func() { s.finishDragonQAJob(scope, running, result, err) })
 		}
 	}()
 }
@@ -228,7 +230,7 @@ func (s *app) observeDragonQAReceipt(ctx context.Context, window dragonQAWindow,
 			// This reads its local record so the link is available immediately.
 			result, err := backend.DragonQAStatus(ctx, scope.task)
 			if err == nil && result.TaskID == scope.task.TaskID && result.Phase == application.DragonQAApproved {
-				window.Update(func() { s.showDragonQAReceipt(scope, running, result) })
+				s.postDesktop(window, func() { s.showDragonQAReceipt(scope, running, result) })
 				return
 			}
 		}

@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -19,9 +20,28 @@ type readonlyMarkdownReaderState struct {
 	zoom             float32
 	propertiesWidth  float32
 
-	previewScroll  ui.ScrollState
-	sourceScroll   ui.ScrollState
+	previewScroll  *ui.ScrollState
+	sourceScroll   *ui.ScrollState
 	externalScroll *ui.ScrollState
+	view           *ui.Signal[readonlyReaderView]
+}
+
+type readonlyReaderView struct {
+	findOpen, sourceMode bool
+	zoom                 float32
+}
+
+func (r *readonlyMarkdownReaderState) presentation() *ui.Signal[readonlyReaderView] {
+	if r.view == nil {
+		r.view = ui.NewSignal(readonlyReaderView{r.findOpen, r.sourceMode, r.zoom})
+	}
+	return r.view
+}
+
+func (r *readonlyMarkdownReaderState) publish() {
+	if r.view != nil {
+		r.view.Set(readonlyReaderView{r.findOpen, r.sourceMode, r.zoom})
+	}
 }
 
 func ensureReadonlyMarkdownReader(state *markdownEditorState) *readonlyMarkdownReaderState {
@@ -54,10 +74,14 @@ func readonlyMarkdownReaderScroll(reader *readonlyMarkdownReaderState, sourceMod
 	if reader.externalScroll != nil {
 		return reader.externalScroll
 	}
+	scroll := &reader.previewScroll
 	if sourceMode {
-		return &reader.sourceScroll
+		scroll = &reader.sourceScroll
 	}
-	return &reader.previewScroll
+	if *scroll == nil {
+		*scroll = ui.NewScrollState()
+	}
+	return *scroll
 }
 
 func readonlyMarkdownReaderIdentity(state *markdownEditorState, sourceMode bool) string {
@@ -112,17 +136,16 @@ func readonlyMarkdownSourceLineKey(line int) string {
 	return fmt.Sprintf("readonly-markdown-source-line-%d", line)
 }
 
-func openReadonlyMarkdownFind(c *ui.Context, state *markdownEditorState) bool {
+func openReadonlyMarkdownFind(state *markdownEditorState) bool {
 	reader := ensureReadonlyMarkdownReader(state)
 	if reader == nil {
 		return false
 	}
 	prepareReadonlyMarkdownReaderFind(state, reader)
 	reader.findOpen = true
-	reader.find.navigation++
-	if c != nil {
-		reader.find.focus.Focus(c)
-	}
+	reader.find.navigate()
+	reader.publish()
+	reader.find.focusField()
 	return true
 }
 
@@ -143,6 +166,7 @@ func closeReadonlyMarkdownFind(state *markdownEditorState) {
 	}
 	reader.findOpen = false
 	reader.find.close()
+	reader.publish()
 }
 
 func setReadonlyMarkdownSourceMode(state *markdownEditorState, source bool) bool {
@@ -150,8 +174,9 @@ func setReadonlyMarkdownSourceMode(state *markdownEditorState, source bool) bool
 	if reader == nil || reader.sourceMode == source {
 		return false
 	}
-	reader.sourceMode = source
+	reader.sourceMode, state.sourceMode = source, source
 	prepareReadonlyMarkdownReaderFind(state, reader)
+	reader.publish()
 	return true
 }
 
@@ -162,34 +187,34 @@ func setReadonlyMarkdownZoom(state *markdownEditorState, delta float32) float32 
 	}
 	zoom := math.Round(float64(reader.zoom+delta)*10) / 10
 	reader.zoom = float32(math.Max(.7, math.Min(1.6, zoom)))
+	reader.publish()
 	return reader.zoom
 }
 
-func renderReadonlyMarkdownReaderFindBar(c *ui.Context, p palette, state *markdownEditorState, reader *readonlyMarkdownReaderState) {
+func renderReadonlyMarkdownReaderFindBar(p palette, state *markdownEditorState, reader *readonlyMarkdownReaderState) {
 	if reader == nil || !reader.findOpen {
 		return
 	}
 	f := &reader.find
-	ui.Row(c).Height(38).Shrink(0).Padding(0, 12).Gap(7).Background(p.soft).AlignItems(ui.Center).Children(func() {
-		query := f.query
-		input := ui.TextInput(c.Key(readonlyMarkdownInputKey(state)), &query).Grow(1).MinWidth(90).MaxWidth(250).Height(30).Padding(7).Placeholder("查找正文").Background(p.bg).Border(1, p.line).Radius(6).Bind(&f.focus)
-		input.OnChange(func() { f.set(f.identity, query, f.blocks) })
-		input.OnSubmit(func() { f.move(1) })
+	query := ui.NewSignal(f.query)
+	disabled := func() bool { f.revision(); return len(f.hits) == 0 }
+	ui.Row().Style(style.Height(38), style.NoShrink(true), style.Padding(0, 12), style.Gap(7), style.Background(p.soft), style.Align(style.Center)).Children(func() {
+		input := ui.TextInput(query).Placeholder("查找正文")
+		input.Element.Key(readonlyMarkdownInputKey(state)).Style(
+			style.Grow(1), style.MinWidth(90), style.MaxWidth(250), style.Height(30), style.Padding(7),
+			style.Background(p.bg), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(6),
+		).Label("查找正文")
+		f.bindField(input)
+		input.OnChange(func() { f.set(f.identity, query.Peek(), f.blocks) }).OnSubmit(func() { f.move(1) })
 		input.OnShortcut(0, ui.KeyEscape, func() { closeReadonlyMarkdownFind(state) })
-		if iconButtonDisabled(c, readonlyMarkdownInputKey(state)+"-previous", "chevron-left", "上一个结果 · Shift+F3", p, len(f.hits) == 0).Clicked() {
-			f.move(-1)
-		}
-		if iconButtonDisabled(c, readonlyMarkdownInputKey(state)+"-next", "chevron", "下一个结果 · F3", p, len(f.hits) == 0).Clicked() {
-			f.move(1)
-		}
-		label(c, documentFindStatus(f), 11, p.muted).NoWrap()
-		if f.truncated {
-			label(c, "仅统计前 10,000 处", 10, p.amber).NoWrap()
-		}
-		ui.Spacer(c)
-		if iconButton(c, readonlyMarkdownInputKey(state)+"-close", "close", "关闭查找", p).Clicked() {
-			closeReadonlyMarkdownFind(state)
-		}
+		iconButton(readonlyMarkdownInputKey(state)+"-previous", "chevron-left", "上一个结果 · Shift+F3", p).Disabled(disabled).OnClick(func() { f.move(-1) })
+		iconButton(readonlyMarkdownInputKey(state)+"-next", "chevron", "下一个结果 · F3", p).Disabled(disabled).OnClick(func() { f.move(1) })
+		ui.Text(func() string { return documentFindStatus(f) }).Style(style.FontSize(11), style.TextColor(p.muted), style.NoWrap(true))
+		ui.Show(func() bool { f.revision(); return f.truncated }, func() {
+			label("仅统计前 10,000 处", 10, p.amber).Style(style.NoWrap(true))
+		})
+		ui.Spacer()
+		iconButton(readonlyMarkdownInputKey(state)+"-close", "close", "关闭查找", p).OnClick(func() { closeReadonlyMarkdownFind(state) })
 	})
 }
 
@@ -202,36 +227,31 @@ func readonlyMarkdownInputKey(state *markdownEditorState) string {
 
 // renderReadonlyMarkdownReader shares the native Markdown AST renderer while
 // keeping reader interaction state detached from the task-material editor.
-func (s *app) renderReadonlyMarkdownReader(c *ui.Context, p palette, state *markdownEditorState) {
-	s.renderReadonlyMarkdownReaderWithMenu(c, p, state, nil)
+func (s *app) renderReadonlyMarkdownReader(p palette, state *markdownEditorState) {
+	s.renderReadonlyMarkdownReaderWithMenu(p, state, nil)
 }
 
 // renderReadonlyMarkdownReaderActions binds document actions to the native
 // selection menu. It reserves no title-row space.
-func (s *app) renderReadonlyMarkdownReaderActions(c *ui.Context, p palette, state *markdownEditorState, extraMenu func(*overflowMenuBuilder)) {
+func (s *app) renderReadonlyMarkdownReaderActions(p palette, state *markdownEditorState, extraMenu func(*overflowMenuBuilder)) {
 	reader := ensureReadonlyMarkdownReader(state)
 	if reader == nil {
 		return
 	}
 	prepareReadonlyMarkdownReaderFind(state, reader)
 	home := s.snapshot.Home
-	state.contextMenu = func(c *ui.Context, native *ui.Menu) {
+	state.contextMenu = func(_ *ui.Context, native *ui.Menu) {
 		if state.closed || home != s.snapshot.Home || isSkillMarkdownPreview(state) && !s.skillMarkdownPreviewCurrent(state) {
 			return
 		}
 		native.Separator()
 		menu := &overflowMenuBuilder{native: native}
-		if menu.Item("find", "查找正文 · Ctrl+F").Icon("search").Chosen() {
-			openReadonlyMarkdownFind(c, state)
-			reader.findFocusPending = true
-		}
+		menu.Item("find", "查找正文 · Ctrl+F").Icon("search").OnChoose(func() { openReadonlyMarkdownFind(state) })
 		label := "查看 Markdown 源码"
 		if reader.sourceMode {
 			label = "查看 Markdown 预览"
 		}
-		if menu.Item("toggle-markdown-mode", label).Icon("code").Chosen() {
-			setReadonlyMarkdownSourceMode(state, !reader.sourceMode)
-		}
+		menu.Item("toggle-markdown-mode", label).Icon("code").OnChoose(func() { setReadonlyMarkdownSourceMode(state, !reader.sourceMode) })
 		if extraMenu != nil {
 			menu.Separator()
 			extraMenu(menu)
@@ -240,137 +260,137 @@ func (s *app) renderReadonlyMarkdownReaderActions(c *ui.Context, p palette, stat
 }
 
 // A document owner may append its actions to the same native reading menu.
-func (s *app) renderReadonlyMarkdownReaderWithMenu(c *ui.Context, p palette, state *markdownEditorState, extraMenu func(*overflowMenuBuilder)) {
+func (s *app) renderReadonlyMarkdownReaderWithMenu(p palette, state *markdownEditorState, extraMenu func(*overflowMenuBuilder)) {
 	reader := ensureReadonlyMarkdownReader(state)
 	if reader == nil {
-		label(c, "Markdown 预览暂不可用。", 13, p.muted)
+		label("Markdown 预览暂不可用。", 13, p.muted)
 		return
 	}
-	s.renderReadonlyMarkdownReaderActions(c, p, state, extraMenu)
-	s.renderReadonlyMarkdownReaderContentWithInset(c, p, state, 0)
+	s.renderReadonlyMarkdownReaderActions(p, state, extraMenu)
+	s.renderReadonlyMarkdownReaderContentWithInset(p, state, 0)
 }
 
 // renderReadonlyMarkdownReaderContent renders only the find bar (when open)
 // and the scrollable document. Callers with a title row can render actions
 // there via renderReadonlyMarkdownReaderActions and avoid a floating control.
-func (s *app) renderReadonlyMarkdownReaderContent(c *ui.Context, p palette, state *markdownEditorState) {
-	s.renderReadonlyMarkdownReaderContentWithInset(c, p, state, 0)
+func (s *app) renderReadonlyMarkdownReaderContent(p palette, state *markdownEditorState) {
+	s.renderReadonlyMarkdownReaderContentWithInset(p, state, 0)
 }
 
-func (s *app) renderReadonlyMarkdownReaderContentWithInset(c *ui.Context, p palette, state *markdownEditorState, rightInset float32) {
+func (s *app) renderReadonlyMarkdownReaderContentWithInset(p palette, state *markdownEditorState, rightInset float32) {
 	reader := ensureReadonlyMarkdownReader(state)
 	if reader == nil {
-		label(c, "Markdown 预览暂不可用。", 13, p.muted)
+		label("Markdown 预览暂不可用。", 13, p.muted)
 		return
 	}
 	state.sourceMode = reader.sourceMode
 	prepareReadonlyMarkdownReaderFind(state, reader)
-	c.OnShortcut(ui.Ctrl, ui.KeyF, func() { openReadonlyMarkdownFind(c, state) })
-	c.OnShortcut(ui.Super, ui.KeyF, func() { openReadonlyMarkdownFind(c, state) })
-	c.OnShortcut(0, ui.KeyF3, func() { moveReadonlyMarkdownFind(state, 1) })
-	c.OnShortcut(ui.Shift, ui.KeyF3, func() { moveReadonlyMarkdownFind(state, -1) })
-	ui.Column(c).FillWidth().Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-		if reader.findOpen {
-			renderReadonlyMarkdownReaderFindBar(c, p, state, reader)
-			if reader.findFocusPending {
-				focused := reader.find.focus.Focused(c)
-				reader.find.focus.Focus(c)
-				if focused {
-					reader.findFocusPending = false
+	view := reader.presentation()
+	ui.Shortcut(ui.Cmd, ui.KeyF, func() { openReadonlyMarkdownFind(state) })
+	ui.Shortcut(0, ui.KeyF3, func() { moveReadonlyMarkdownFind(state, 1) })
+	ui.Shortcut(ui.Shift, ui.KeyF3, func() { moveReadonlyMarkdownFind(state, -1) })
+	ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+		ui.Show(func() bool { return view.Get().findOpen }, func() { renderReadonlyMarkdownReaderFindBar(p, state, reader) })
+		ui.DynamicOn(func() bool { return view.Get().sourceMode }, func(sourceMode bool) {
+			const leftPadding float32 = 26
+			rightPadding := leftPadding
+			if rightInset > 0 {
+				rightPadding = rightInset
+			}
+			scroll := readonlyMarkdownReaderScroll(reader, sourceMode)
+			preview := ui.ScrollView().Style(style.Width(style.Fill), style.MinWidth(0), style.Grow(1), style.MinHeight(0)).
+				TrackScroll(scroll)
+			if sourceMode {
+				preview.Style(style.Overflow(style.ScrollBoth))
+			}
+			if reader.externalScroll != nil {
+				s.watchReadingScroll(reader.externalScroll)
+			}
+			ui.Watch(preview.Size().Get, func(size, _ ui.Size) {
+				if size.Width > 0 {
+					reader.find.viewport = preview.Bounds()
+					reader.propertiesWidth = max(1, size.Width-leftPadding-rightPadding)
 				}
+			})
+			preview.ContextMenu(func(menu *ui.Menu) {
+				menu.EditItems()
+				if state.contextMenu != nil {
+					state.contextMenu(ui.Current(), menu)
+				}
+			}).OnScroll(func(event ui.ScrollEvent) bool {
+				if event.Mods&ui.Ctrl == 0 || event.DY == 0 {
+					return false
+				}
+				step := float32(-.1)
+				if event.DY < 0 {
+					step = .1
+				}
+				return setReadonlyMarkdownZoom(state, step) > 0
+			})
+			type displayedSource struct {
+				source string
+				zoom   float32
 			}
-		}
-		const leftPadding float32 = 26
-		rightPadding := leftPadding
-		if rightInset > 0 {
-			rightPadding = rightInset
-		}
-		// Tables and code blocks have their own horizontal scroll. Only the
-		// source view needs to scroll the entire document sideways.
-		var preview ui.Element
-		if reader.sourceMode {
-			preview = ui.ScrollBoth(c)
-		} else {
-			preview = ui.Scroll(c)
-		}
-		preview = preview.TrackScroll(readonlyMarkdownReaderScroll(reader, reader.sourceMode)).FillWidth().MinWidth(0).Grow(1).MinHeight(0)
-		preview.Draw(func(_ *ui.Painter, rect ui.Rect) {
-			reader.find.viewport = rect
-			width := max(1, rect.W-leftPadding-rightPadding)
-			if reader.propertiesWidth != width {
-				reader.propertiesWidth = width
-				c.Invalidate()
+			if sourceMode {
+				preview.Selectable().Style(style.Padding(15, max(float32(15), rightInset), 15, 15))
+			} else {
+				padding := []float32{18, leftPadding}
+				if rightInset > 0 {
+					padding = []float32{18, rightPadding, 26, leftPadding}
+				}
+				preview.Style(style.Padding(padding[0], padding[1:]...))
 			}
+			preview.Children(func() {
+				ui.DynamicOn(func() displayedSource {
+					s.desktopState().changes.Get()
+					return displayedSource{state.doc.Source(), view.Get().zoom}
+				}, func(content displayedSource) {
+					prepareReadonlyMarkdownReaderFind(state, reader)
+					if sourceMode {
+						// Only the source rows are replaced, never the tracked pane.
+						renderReadonlyMarkdownSourceRows(p, state, reader)
+						return
+					}
+					s.renderMarkdownPreview(p, state)
+				})
+			})
 		})
-		preview.ContextMenu(func(menu *ui.Menu) {
-			menu.EditItems()
-			if state.contextMenu != nil {
-				state.contextMenu(c, menu)
-			}
-		})
-		preview = preview.HandleInput(func(event ui.InputEvent) bool {
-			if event.Kind != ui.InputScroll || event.Mods&ui.Ctrl == 0 || event.DY == 0 {
-				return false
-			}
-			step := float32(-.1)
-			if event.DY < 0 {
-				step = .1
-			}
-			return setReadonlyMarkdownZoom(state, step) > 0
-		})
-		if reader.sourceMode {
-			renderReadonlyMarkdownSource(preview, c, p, state, reader, rightInset)
-			return
-		}
-		padding := []float32{18, leftPadding}
-		if rightInset > 0 {
-			// Preserve the document's normal top inset while keeping the text
-			// clear of the floating actions button.
-			padding = []float32{18, rightPadding, 26, leftPadding}
-		}
-		preview.Padding(padding...).Children(func() { s.renderMarkdownPreview(c, p, state) })
 	})
 }
 
-func renderReadonlyMarkdownSource(preview ui.Element, c *ui.Context, p palette, state *markdownEditorState, reader *readonlyMarkdownReaderState, rightInset float32) {
-	source := state.doc.Source()
-	zoom := clampMarkdownZoom(reader.zoom)
-	preview.Selectable().ContextMenu(func(menu *ui.Menu) {
+func renderReadonlyMarkdownSource(preview ui.Element, p palette, state *markdownEditorState, reader *readonlyMarkdownReaderState, rightInset float32) {
+	preview.ContextMenu(func(menu *ui.Menu) {
 		menu.EditItems()
 		if state.contextMenu != nil {
-			state.contextMenu(c, menu)
+			state.contextMenu(ui.Current(), menu)
 		}
-	}).Padding(15, max(float32(15), rightInset), 15, 15).Children(func() {
-		if strings.TrimSpace(source) == "" {
-			label(c, "（空）", scaleMarkdownSize(13, zoom), p.muted)
-			return
-		}
-		f := &reader.find
-		for index, offset := 0, 0; offset <= len(source); index++ {
-			end := strings.IndexByte(source[offset:], '\n')
-			lineEnd := len(source)
-			next := len(source) + 1
-			if end >= 0 {
-				lineEnd = offset + end
-				next = lineEnd + 1
-			}
-			line := source[offset:lineEnd]
-			if strings.HasSuffix(line, "\r") {
-				line = strings.TrimSuffix(line, "\r")
-			}
-			key := readonlyMarkdownSourceLineKey(index)
-			spans := f.spans(key, line, 0, p.text, nil)
+	}).Selectable().Style(style.Padding(15, max(float32(15), rightInset), 15, 15)).Children(func() {
+		renderReadonlyMarkdownSourceRows(p, state, reader)
+	})
+}
+
+func renderReadonlyMarkdownSourceRows(p palette, state *markdownEditorState, reader *readonlyMarkdownReaderState) {
+	source := state.doc.Source()
+	if strings.TrimSpace(source) == "" {
+		label("（空）", scaleMarkdownSize(13, clampMarkdownZoom(reader.zoom)), p.muted)
+		return
+	}
+	f := &reader.find
+	view := reader.presentation()
+	for _, block := range readonlyMarkdownSourceFindBlocks(source) {
+		text := ui.Spans(func() []ui.Span {
+			spans := f.spans(block.key, block.text, 0, p.text, nil)
 			if len(spans) == 0 {
 				spans = []ui.Span{{Text: " "}}
 			}
-			text := ui.RichText(c, spans...).Font("Consolas, monospace").FontSize(scaleMarkdownSize(13, zoom)).LineHeight(1.5).NoWrap().Selectable()
-			if f.shouldRevealRange(key, 0, maxInt(len(line), 1)) {
-				text.ScrollIntoView()
+			return spans
+		}).Style(style.Font("Consolas, monospace"), style.FontSize(func() float32 {
+			return scaleMarkdownSize(13, clampMarkdownZoom(view.Get().zoom))
+		}), style.LineHeight(1.5), style.NoWrap(true))
+		ui.Watch(f.revision, func(_, _ uint64) {
+			if f.shouldRevealRange(block.key, 0, maxInt(len(block.text), 1)) {
+				text.ScrollIntoView(ui.ScrollIntoViewOptions{})
 			}
-			if next > len(source) {
-				break
-			}
-			offset = next
-		}
-	})
+		})
+	}
 }

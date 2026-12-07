@@ -16,6 +16,7 @@ import (
 	"silverwing-go/internal/production"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -89,10 +90,10 @@ func TestProductionSameNameServicesShowAndSearchRepositoryIdentity(t *testing.T)
 	selection := production.Selection{GroupID: other.GroupID, ServiceID: other.ID}
 	s.releaseUnit.state.production.views[productionKey(selection)] = &productionView{Selection: selection}
 	for _, dark := range []bool{false, true} {
-		tester := ui.NewTester(func(c *ui.Context) {
-			p := setTheme(c, dark)
-			ui.Row(c).Fill().AlignItems(ui.Stretch).Background(p.bg).Children(func() { s.sidebar(c, p, true); s.renderProductionPage(c, p) })
-		}, 960, 900)
+		tester := ui.NewTesterWith(func() {
+			p := setTheme(dark)
+			ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch), style.Background(p.bg)).Children(func() { s.sidebar(p, true); s.renderProductionPage(p) })
+		}, float32(960), float32(900), ui.TesterOptions{Now: time.Now()})
 		for _, text := range []string{"示例服务 · synthetic-repo", "示例服务 · synthetic-overseas"} {
 			if !tester.HasText(text) {
 				t.Fatalf("same-name service identity not visible: %s", text)
@@ -117,9 +118,13 @@ func TestProductionSameNameServicesShowAndSearchRepositoryIdentity(t *testing.T)
 			}
 		}
 	}
+	tester := ui.NewTesterWith(func() { s.renderProductionPage(setTheme(false)) }, 960, 900, ui.TesterOptions{Now: time.Now()})
+	if err := tester.Focus("搜索生产发布服务"); err != nil {
+		t.Fatal(err)
+	}
 	for _, query := range []string{"service-other", "synthetic-overseas", "overseas-repo", "repo-two"} {
-		*s.input("production-service-query", "") = query
-		tester := ui.NewTester(func(c *ui.Context) { s.renderProductionPage(c, setTheme(c, false)) }, 960, 900)
+		tester.Key(ui.Cmd, ui.KeyA)
+		tester.Type(query)
 		if !tester.HasText("示例服务 · synthetic-overseas") || tester.HasText("示例服务 · synthetic-repo") {
 			t.Fatalf("repository/service search %q did not isolate target", query)
 		}
@@ -260,18 +265,22 @@ func TestProductionLayoutThemesAndWidths(t *testing.T) {
 						b.Intent = &production.Intent{Kind: "feature", Step: "feature", Merge: &production.Merge{TargetBranch: b.ReleaseBranch, SourceSHA: strings.Repeat("d", 40), Worktree: "C:/synthetic/production-worktrees/batch/merge", Conflicts: []string{"src/long-directory/示例文件.go"}}}
 						s.releaseUnit.state.production.batches[0] = b
 					}
-					tester := ui.NewTester(func(c *ui.Context) {
-						p := setTheme(c, dark)
-						ui.MenuScope(c, s.popupMenuScope())
-						ui.Row(c).Fill().AlignItems(ui.Stretch).Background(p.bg).Children(func() { s.sidebar(c, p, true); s.renderProductionPage(c, p) })
-						ui.ThemedMenus(c, s.popupMenuScope())
-					}, width, 900)
+					tester := ui.NewTesterWith(func() {
+						p := setTheme(dark)
+						ui.Current().SetMenuPresentation(ui.PopoverMenus)
+						ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch), style.Background(p.bg)).Children(func() { s.sidebar(p, true); s.renderProductionPage(p) })
+					}, float32(width), float32(900), ui.TesterOptions{Now: time.Now()})
 					control := "合并到 release"
 					if conflict {
 						control = "校验并继续"
 					}
-					if !tester.HasText("生产发布") || !tester.HasText(control) {
+					if !tester.HasText(control) {
 						t.Fatalf("missing production controls: %s", control)
+					}
+					footer := productionAlignmentRect(t, tester, productionHistoryClearLabel)
+					search := productionAlignmentRect(t, tester, "搜索生产发布服务")
+					if footer.X < search.X || footer.X+footer.W > search.X+search.W || footer.Y+footer.H != 880 {
+						t.Fatalf("clear action is outside the all-services footer: search=%+v footer=%+v", search, footer)
 					}
 					for _, name := range []string{"搜索生产发布服务", control, "构建 Tag"} {
 						// Independent cards may put the last action below the initial
@@ -310,12 +319,11 @@ func TestProductionCreateLayout(t *testing.T) {
 				s, v, _ := productionFixture(t)
 				s.releaseUnit.state.production.batches = nil
 				v.BatchID = ""
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.MenuScope(c, s.popupMenuScope())
-					ui.Row(c).Fill().AlignItems(ui.Stretch).Background(p.bg).Children(func() { s.sidebar(c, p, true); s.renderProductionPage(c, p) })
-					ui.ThemedMenus(c, s.popupMenuScope())
-				}, width, 900)
+				tester := ui.NewTesterWith(func() {
+					p := setTheme(dark)
+					ui.Current().SetMenuPresentation(ui.PopoverMenus)
+					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch), style.Background(p.bg)).Children(func() { s.sidebar(p, true); s.renderProductionPage(p) })
+				}, float32(width), float32(900), ui.TesterOptions{Now: time.Now()})
 				for _, name := range []string{"release 分支名", "创建 release"} {
 					rect, ok := tester.Find(name)
 					if !ok || rect.W <= 0 || rect.X+rect.W > float32(width)+1 {

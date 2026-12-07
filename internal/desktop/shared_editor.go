@@ -5,6 +5,7 @@ import (
 
 	"silverwing-go/internal/tools"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -119,11 +120,6 @@ func (e *jsonToolState) setPendingSourceSelection(start, end int) {
 	e.selectionEnd = projectedOffset(e.projection, end)
 	e.pendingSelection = true
 	e.pendingFocus = true
-}
-
-func (s *app) applyJSONEditorChange(state *toolPageState, editor ui.Element) {
-	selectionStart, selectionEnd := editor.TextSelection()
-	s.applyJSONEditorChangeAt(state, selectionStart, selectionEnd)
 }
 
 func (s *app) applyJSONEditorChangeAt(state *toolPageState, selectionStart, selectionEnd int) {
@@ -408,19 +404,25 @@ func replaceRuneRange(source string, start, end int, replacement string) string 
 	return string(runes[:start]) + replacement + string(runes[end:])
 }
 
-func jsonEditorIconButton(c *ui.Context, key, name, glyph string, p palette, enabled, active bool) bool {
-	b := ui.ButtonBase(c.Key(key)).Width(28).Height(28).Center().Radius(6).Label(name).Tooltip(name).Disabled(!enabled)
-	fg, bg := p.muted, p.soft
-	if enabled {
-		fg = p.text
-		if active {
-			fg, bg = p.blue, p.selected
-		} else if b.Hovered() {
-			bg = p.surface
-		}
-	}
-	b.Background(bg).Children(func() {
-		icon(c, glyph, 16, fg)
+func jsonEditorIconButton(key, name, glyph string, p palette, enabled, active bool) ui.Element {
+	return reactiveJSONEditorIconButton(key, name, glyph, p, func() bool { return enabled }, func() bool { return active })
+}
+
+func reactiveJSONEditorIconButton(key, name, glyph string, p palette, enabled, active func() bool) ui.Element {
+	button := ui.ButtonBase().Key(key).Label(name).Tooltip(name).Disabled(func() bool { return !enabled() }).Style(
+		style.Width(28), style.Height(28), style.Align(style.Center), style.Justify(style.Center), style.Radius(6),
+		style.Background(p.soft), style.Hover(style.Background(p.surface)), style.When(active, style.Background(p.selected)),
+	)
+	button.Children(func() {
+		ui.Icon(icons[glyph]).Style(style.Width(16), style.Height(16), style.TextColor(func() style.Color {
+			if !enabled() {
+				return p.muted
+			}
+			if active() {
+				return p.blue
+			}
+			return p.text
+		}))
 	})
-	return b.Clicked()
+	return button
 }

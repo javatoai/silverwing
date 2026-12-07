@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -199,6 +200,18 @@ func TestNotificationSenderSnapshot(t *testing.T) {
 	}
 }
 
+func TestNotificationSendersSupported(t *testing.T) {
+	t.Cleanup(func() { fb.NotificationSenders = false })
+	fb.NotificationSenders = false
+	if NotificationSendersSupported() {
+		t.Fatal("NotificationSendersSupported = true when backend reports false")
+	}
+	fb.NotificationSenders = true
+	if !NotificationSendersSupported() {
+		t.Fatal("NotificationSendersSupported = false when backend reports true")
+	}
+}
+
 // TestNotificationImage: the image reaches the backend as it was when the
 // notification was made, as the app may reuse its buffer, and a
 // notification without one gives the backend none.
@@ -217,6 +230,16 @@ func TestNotificationImage(t *testing.T) {
 	if got := fb.Notification(plain.ID()); got.Image != nil {
 		t.Errorf("a notification without an image gave the backend %v", got.Image)
 	}
+}
+
+func TestNotificationImageConcurrent(t *testing.T) {
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			_ = NewNotification(NotificationOptions{Title: "img", Image: []byte{0x89, 'P', 'N', 'G'}})
+		})
+	}
+	wg.Wait()
 }
 
 // TestNotificationIDs: a notification has the ID the app gives it, or one

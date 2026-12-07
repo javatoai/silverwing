@@ -164,6 +164,7 @@ func TestUATManualTagSearchSkipsDefaultSelection(t *testing.T) {
 	page := application.ActionResult{Data: production.GenbuTagPage{Page: 1, PageSize: 10, Total: 1,
 		Items: []production.GenbuTagItem{{Tag: resultTag, CreatedAt: "2026-11-17 17:41:51"}}}}
 	s.finishUATTagSearch(d, false, page, nil)
+	publishTagTestState(s)
 	tester.Frame()
 	if err := tester.Click(uatReleaseLabel); err != nil {
 		t.Fatal(err)
@@ -209,6 +210,7 @@ func TestUATTagSearchKeepsSelectedReleaseTarget(t *testing.T) {
 		Page: 1, PageSize: 10, Total: 1,
 		Items: []production.GenbuTagItem{{Tag: "3.3.34"}},
 	}}, nil)
+	publishTagTestState(s)
 	tester.Frame()
 	if err := tester.Click(uatReleaseLabel); err != nil {
 		t.Fatal(err)

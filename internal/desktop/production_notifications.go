@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-
-	"github.com/egoist/mygo/ui"
 )
 
 func (s *app) productionProgressCurrent(state *productionUIState, v *productionView, request *productionWorker) bool {
@@ -23,7 +21,7 @@ func (s *app) productionProgressCurrent(state *productionUIState, v *productionV
 
 // Use the shared native toast viewport so progress never participates in the
 // page's layout. Each cancel action owns one request, even across navigation.
-func (s *app) renderProductionProgressNotifications(c *ui.Context) {
+func (s *app) renderProductionProgressNotifications() {
 	const prefix = "production-progress-"
 	active := make(map[string]bool)
 	if state := s.releaseUnit.state.production; state != nil {
@@ -50,7 +48,7 @@ func (s *app) renderProductionProgressNotifications(c *ui.Context) {
 			}
 			scope := fmt.Sprintf("%s%p", prefix, view)
 			active[scope] = true
-			s.operationNotifications.progress(c, scope, title, fmt.Sprintf("%p", request), "取消", func() {
+			s.operationNotifications.progress(scope, title, fmt.Sprintf("%p", request), "取消", func() {
 				if s.productionProgressCurrent(state, view, request) {
 					request.cancel()
 				}
@@ -59,7 +57,7 @@ func (s *app) renderProductionProgressNotifications(c *ui.Context) {
 	}
 	for scope := range s.operationNotifications.shown {
 		if strings.HasPrefix(scope, prefix) && !active[scope] {
-			s.operationNotifications.progress(c, scope, "", "", "", nil)
+			s.operationNotifications.progress(scope, "", "", "", nil)
 		}
 	}
 }

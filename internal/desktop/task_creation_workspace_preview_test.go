@@ -46,10 +46,11 @@ func TestTaskCreationWorkspacePreviewLocatesModule(t *testing.T) {
 		service.ID, service.DisplayName = fmt.Sprintf("extra-%02d", i), fmt.Sprintf("Sample service %02d", i)
 		state.config.Services = append(state.config.Services, service)
 	}
+	tester.Publish()
 	tester.Frame()
 	viewport, _ = tester.Find("任务服务列表")
 	scrollTaskCreationRight(t, tester, viewport, 10000)
-	if state.serviceListScroll.Y <= 0 {
+	if state.serviceListScroll.Y() <= 0 {
 		t.Fatal("right pane should have scrolled past the editable module")
 	}
 	if err := tester.Click("定位模块：fixture-service · API"); err != nil {
@@ -71,6 +72,7 @@ func TestTaskCreationFailureShowsReasonAndLocatesModule(t *testing.T) {
 	reason := "分支已在其他工作树检出：D:/tasks/" + strings.Repeat("local-worktree/", 12) + "service"
 	progress.services[0].modules[0].failure = reason
 	s.taskCreationActionError(application.Action{Kind: "task.create-preview", Payload: map[string]any{"taskCreateToken": state.token}}, errors.New(reason))
+	tester.Publish()
 	tester.Frame()
 	if tester.HasText("创建前预检失败："+reason) || taskCreationProgressFailureSummary(progress) != "" {
 		t.Fatal("preflight should show the module failure only once")
@@ -92,6 +94,7 @@ func TestTaskCreationWorkspacePreviewFollowsDraft(t *testing.T) {
 	s, tester := taskCreationCompactFixture(t, 1100, false, 2)
 	state := s.taskUnit.state.taskCreation
 	s.setTaskCreationServiceSelected("service", false)
+	tester.Publish()
 	tester.Frame()
 
 	const previewLabel = "待创建工作区"
@@ -126,10 +129,10 @@ func TestTaskCreationWorkspacePreviewFollowsDraft(t *testing.T) {
 	if err := tester.Click("克隆分支选择器"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.Click("origin/develop"); err != nil {
+	if err := tester.Click("develop"); err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{"API-edited · Worktree", "feature/preview_check", "origin/develop"} {
+	for _, text := range []string{"API-edited · Worktree", "feature/preview_check", "develop"} {
 		r, found := tester.Find(text)
 		if !found || r.X+r.W > services.X || r.Y < preview.Y || r.Y+r.H > footer.Y {
 			t.Fatalf("workspace preview missing updated draft text %q in left pane: %+v", text, r)
@@ -186,6 +189,7 @@ func TestTaskCreationWorkspacePreviewYieldsToProgress(t *testing.T) {
 	state.phase = "preview"
 	state.creationProgress = newTaskCreationProgressState(s, state, state.progressGeneration)
 	state.creationProgress.mode = "preflight"
+	tester.Publish()
 	tester.Frame()
 	if tester.HasText("待创建工作区") || !tester.HasText("预检进度") || !tester.HasText("已完成 0/2 个模块") {
 		t.Fatal("preflight progress should take the workspace preview's place")
@@ -195,11 +199,13 @@ func TestTaskCreationWorkspacePreviewYieldsToProgress(t *testing.T) {
 	state.creationProgress.finished = true
 	state.creationProgress.failure = "预检失败"
 	state.creationProgress.signature = s.taskCreationSignature()
+	tester.Publish()
 	tester.Frame()
 	if tester.HasText("待创建工作区") || !tester.HasText("预检未完成") {
 		t.Fatal("the relevant preflight result should remain visible")
 	}
 	state.moduleData["service"]["api"].TargetBranch = "feature/retry-worktree"
+	tester.Publish()
 	tester.Frame()
 	if !tester.HasText("待创建工作区") || !tester.HasText("feature/retry-worktree") {
 		t.Fatal("editing after a failed preflight should show the revised workspace list")

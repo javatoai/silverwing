@@ -2,12 +2,13 @@ package desktop
 
 import (
 	"fmt"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/tools"
 	"strconv"
 )
 
-func (s *app) renderDiffRows(c *ui.Context, p palette, state *toolPageState) {
+func (s *app) renderDiffRows(p palette, state *toolPageState) {
 	rows := state.diffResult.Rows
 	hunkByRow := make(map[int]int)
 	for index, hunk := range state.diffResult.Hunks {
@@ -30,7 +31,7 @@ func (s *app) renderDiffRows(c *ui.Context, p palette, state *toolPageState) {
 					if !exists {
 						hunk = -1
 					}
-					s.renderDiffRow(c, p, rows[visible], visible, state, hunk)
+					s.renderDiffRow(p, rows[visible], visible, state, hunk)
 				}
 				index = end
 				continue
@@ -38,22 +39,20 @@ func (s *app) renderDiffRows(c *ui.Context, p palette, state *toolPageState) {
 			context := min(max(0, state.diffOptions.ContextLines), len(rows))
 			if end-index > context*2+1 && !state.diffExpandedEqual[index] {
 				for visible := index; visible < index+context; visible++ {
-					s.renderDiffRow(c, p, rows[visible], visible, state, -1)
+					s.renderDiffRow(p, rows[visible], visible, state, -1)
 				}
 				folded := end - index - context*2
-				b := ui.ButtonBase(c.Key(fmt.Sprintf("diff-fold-%d", index))).FillWidth().Height(27).Padding(0, 10).Radius(3).Label(fmt.Sprintf("… %d 行相同内容已折叠，点击展开", folded))
-				if b.Hovered() {
-					b.Background(p.soft)
-				}
+				b := ui.ButtonBase().Key(fmt.Sprintf("diff-fold-%d", index)).Style(style.Width(style.Fill), style.Height(27), style.Padding(0, 10), style.Radius(3)).Label(fmt.Sprintf("… %d 行相同内容已折叠，点击展开", folded))
+				b.Style(style.Hover(style.Background(p.soft)))
 				b.Children(func() {
-					label(c, fmt.Sprintf("… %d 行相同内容已折叠，点击展开", folded), 10, p.muted).Font("Consolas")
+					label(fmt.Sprintf("… %d 行相同内容已折叠，点击展开", folded), 10, p.muted).Style(style.Font("Consolas"))
 				})
-				if b.Clicked() {
+				b.OnClick(func() {
 					state.diffExpandedEqual[index] = true
-					c.Invalidate()
-				}
+					s.publishDeveloperToolChange()
+				})
 				for visible := end - context; visible < end; visible++ {
-					s.renderDiffRow(c, p, rows[visible], visible, state, -1)
+					s.renderDiffRow(p, rows[visible], visible, state, -1)
 				}
 				index = end
 				continue
@@ -63,18 +62,18 @@ func (s *app) renderDiffRows(c *ui.Context, p palette, state *toolPageState) {
 		if !exists {
 			hunk = -1
 		}
-		s.renderDiffRow(c, p, row, index, state, hunk)
+		s.renderDiffRow(p, row, index, state, hunk)
 		index++
 	}
 }
 
-func (s *app) renderDiffRow(c *ui.Context, p palette, row tools.DiffRow, index int, state *toolPageState, hunk int) {
-	b := ui.Row(c.Key(fmt.Sprintf("diff-row-%d", index))).FillWidth().MinHeight(25).AlignItems(ui.Stretch)
+func (s *app) renderDiffRow(p palette, row tools.DiffRow, index int, state *toolPageState, hunk int) {
+	b := ui.Row().Key(fmt.Sprintf("diff-row-%d", index)).Style(style.Width(style.Fill), style.MinHeight(25), style.Align(style.Stretch))
 	if hunk >= 0 && hunk == state.diffActiveHunk {
-		b.BorderWidth(0, 0, 0, 2).BorderColor(p.blue)
+		b.Style(style.BorderWidth(0, 0, 0, 2), style.BorderColor(p.blue))
 	}
 	if state.diffScrollPending && index == state.diffScrollRow {
-		b.ScrollIntoView()
+		b.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		state.diffScrollPending = false
 	}
 	b.Children(func() {
@@ -85,13 +84,13 @@ func (s *app) renderDiffRow(c *ui.Context, p palette, row tools.DiffRow, index i
 		if row.Kind == "ADDED" || row.Kind == "CHANGED" {
 			rightKind = "ADDED"
 		}
-		renderFilteredDiffCell(c, p, row.Left, leftKind, state.diffWrap)
-		ui.Box(c).Width(1).Shrink(0).Background(p.line)
-		renderFilteredDiffCell(c, p, row.Right, rightKind, state.diffWrap)
+		renderFilteredDiffCell(p, row.Left, leftKind, state.diffWrap)
+		ui.Box().Style(style.Width(1), style.NoShrink(true), style.Background(p.line))
+		renderFilteredDiffCell(p, row.Right, rightKind, state.diffWrap)
 	})
 }
 
-func renderFilteredDiffCell(c *ui.Context, p palette, line *tools.DiffLine, kind string, wrap bool) {
+func renderFilteredDiffCell(p palette, line *tools.DiffLine, kind string, wrap bool) {
 	bg, marker := p.surface, " "
 	if kind == "REMOVED" {
 		bg, marker = p.danger.Alpha(.09), "−"
@@ -99,19 +98,19 @@ func renderFilteredDiffCell(c *ui.Context, p palette, line *tools.DiffLine, kind
 	if kind == "ADDED" {
 		bg, marker = p.greenBg, "+"
 	}
-	ui.Row(c).Grow(1).Basis(0).MinWidth(0).Padding(3, 6).Gap(5).Background(bg).AlignItems(ui.Start).Children(func() {
+	ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(3, 6), style.Gap(5), style.Background(bg), style.Align(style.Start)).Children(func() {
 		number, text := "", ""
 		var spans []tools.TextSpan
 		if line != nil {
 			number, text, spans = strconv.Itoa(line.Number), line.Text, line.ChangedSpans
 		}
-		label(c, number, 10, p.muted).Width(40).Shrink(0).Font("Consolas").TextAlign(ui.End)
-		label(c, marker, 11, diffMarkerColor(kind, p)).Width(12).Shrink(0)
-		renderDiffText(c, text, spans, kind, p, wrap)
+		label(number, 10, p.muted).Style(style.Width(40), style.NoShrink(true), style.Font("Consolas"), style.TextAlign(style.End))
+		label(marker, 11, diffMarkerColor(kind, p)).Style(style.Width(12), style.NoShrink(true))
+		renderDiffText(text, spans, kind, p, wrap)
 	})
 }
 
-func renderDiffText(c *ui.Context, text string, spans []tools.TextSpan, kind string, p palette, wrap bool) {
+func renderDiffText(text string, spans []tools.TextSpan, kind string, p palette, wrap bool) {
 	parts := make([]ui.Span, 0, len(spans)*2+1)
 	cursor := 0
 	for _, span := range spans {
@@ -120,7 +119,7 @@ func renderDiffText(c *ui.Context, text string, spans []tools.TextSpan, kind str
 		start = bounded(start, cursor, len(text))
 		end = bounded(end, start, len(text))
 		if start > cursor {
-			parts = append(parts, ui.Span{Text: text[cursor:start], Color: p.text})
+			parts = append(parts, ui.Span{Text: text[cursor:start], Style: style.TextColor(p.text)})
 		}
 		if end > start {
 			bg := p.selected
@@ -130,25 +129,25 @@ func renderDiffText(c *ui.Context, text string, spans []tools.TextSpan, kind str
 			} else if kind == "REMOVED" {
 				bg, fg = p.danger.Alpha(.22), p.text
 			}
-			parts = append(parts, ui.Span{Text: text[start:end], Color: fg, Background: bg})
+			parts = append(parts, ui.Span{Text: text[start:end], Style: style.Of(style.TextColor(fg), style.Background(bg))})
 		}
 		cursor = end
 	}
 	if cursor < len(text) {
-		parts = append(parts, ui.Span{Text: text[cursor:], Color: p.text})
+		parts = append(parts, ui.Span{Text: text[cursor:], Style: style.TextColor(p.text)})
 	}
 	if len(parts) == 0 {
-		parts = append(parts, ui.Span{Text: " ", Color: p.text})
+		parts = append(parts, ui.Span{Text: " ", Style: style.TextColor(p.text)})
 	}
-	e := ui.RichText(c, parts...).Grow(1).MinWidth(0).Font("Consolas, monospace").FontSize(12).Selectable()
+	e := ui.Spans(parts).Style(style.Grow(1), style.MinWidth(0), style.Font("Consolas, monospace"), style.FontSize(12)).Selectable()
 	if wrap {
-		e.Wrap()
+		e.Style(style.Wrap(true))
 	} else {
-		e.NoWrap()
+		e.Style(style.NoWrap(true))
 	}
 }
 
-func diffMarkerColor(kind string, p palette) ui.Color {
+func diffMarkerColor(kind string, p palette) style.Color {
 	switch kind {
 	case "ADDED":
 		return p.green

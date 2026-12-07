@@ -9,9 +9,13 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/editor"
 )
+
+const skillPreviewImageSource = "![preview](images/picture%20one.png)"
 
 type skillPreviewFileCall struct {
 	ctx            context.Context
@@ -35,14 +39,13 @@ func (f *fakeSkillPreviewFiles) ResolveLocalFile(ctx context.Context, root, rela
 
 // Build each preview through its actual result handler rather than binding a
 // synthetic markdown state directly. No resource files or native decoder are used.
-func skillPreviewResolverFixture(t *testing.T, kind string, files localPreviewFileResolver) (*app, *markdownEditorState, string) {
+func skillPreviewFixture(t *testing.T, kind, source string, files localPreviewFileResolver) (*app, *markdownEditorState, string) {
 	t.Helper()
 	s := &app{page: "settings"}
 	s.snapshot.Home = t.TempDir()
 	s.settingsUnit.previewFiles = files
 	container := t.TempDir()
 	root := filepath.Join(container, "example")
-	source := "![preview](images/picture%20one.png)"
 	var markdown *markdownEditorState
 	if kind == "local browser" {
 		s.settingsUnit.state.settingsPage = "skill-local"
@@ -72,12 +75,57 @@ func skillPreviewResolverFixture(t *testing.T, kind string, files localPreviewFi
 	return s, markdown, root
 }
 
+func TestLocalSkillPreviewCopyPropertyFeedback(t *testing.T) {
+	const description = "用 sw 构建测试 Tag，保留中文。"
+	const source = "---\nname: silverwing-tag\ndescription: " + description + "\n---\n\n# 正文\n"
+	for _, item := range []struct {
+		property string
+		want     string
+		failure  error
+	}{
+		{property: "name", want: "silverwing-tag"},
+		{property: "description", want: description},
+		{property: "name", want: "previous clipboard", failure: errors.New("clipboard busy")},
+	} {
+		name := item.property
+		if item.failure != nil {
+			name += "-failure"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, _, _ := skillPreviewFixture(t, "local browser", source, nil)
+			tester := ui.NewTester(func() {
+				p := setTheme(false)
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderSkillsBrowserPreview(p, s.ensureSkillsBrowser()) })
+				ui.Watch(s.desktopState().changes.Get, func(_, _ uint64) { s.renderOperationNotifications() })
+			}, 800, 500)
+			tester.SetLocale("zh-Hans")
+			tester.SetClipboard("previous clipboard")
+			if item.failure != nil {
+				tester.FailClipboard(item.failure)
+			}
+			if err := tester.Click("复制属性 " + item.property); err != nil {
+				t.Fatal(err)
+			}
+			if got := tester.Clipboard(); got != item.want {
+				t.Fatalf("clipboard = %q, want %q", got, item.want)
+			}
+			if item.failure == nil {
+				if !tester.HasText("已复制") || s.lastError != "" {
+					t.Fatalf("successful copy did not show the success toast: texts=%q", tester.Texts())
+				}
+			} else if !tester.HasText("复制失败：clipboard busy") || tester.HasText("已复制") {
+				t.Fatalf("failed copy did not show the failure toast: texts=%q", tester.Texts())
+			}
+		})
+	}
+}
+
 func TestSkillPreviewProductionBindersConsumeInjectedFileResolver(t *testing.T) {
 	for _, kind := range []string{"local browser", "skills.preview", "skills.files/preview"} {
 		t.Run(kind, func(t *testing.T) {
 			failure := errors.New("injected local resource rejection")
 			files := &fakeSkillPreviewFiles{err: failure}
-			s, markdown, root := skillPreviewResolverFixture(t, kind, files)
+			s, markdown, root := skillPreviewFixture(t, kind, skillPreviewImageSource, files)
 			if markdown.localPreviewFiles != files {
 				t.Fatal("production binder ignored the supplied resolver")
 			}
@@ -100,7 +148,7 @@ func TestSkillPreviewProductionBindersConsumeInjectedFileResolver(t *testing.T) 
 
 func TestSkillPreviewResolverResultAndFailureRemainAuthoritative(t *testing.T) {
 	files := &fakeSkillPreviewFiles{}
-	s, markdown, root := skillPreviewResolverFixture(t, "local browser", files)
+	s, markdown, root := skillPreviewFixture(t, "local browser", skillPreviewImageSource, files)
 	// This path deliberately does not exist. File authorization is the port's
 	// responsibility; the consumer must not construct a second filesystem service.
 	files.path = filepath.Join(root, "authorized-by-injected-resolver.png")
@@ -140,7 +188,7 @@ func TestSkillPreviewFiltersURLsAndPathsBeforeLocalResolution(t *testing.T) {
 	} {
 		t.Run(test.destination, func(t *testing.T) {
 			files := &fakeSkillPreviewFiles{}
-			s, markdown, _ := skillPreviewResolverFixture(t, "local browser", files)
+			s, markdown, _ := skillPreviewFixture(t, "local browser", skillPreviewImageSource, files)
 			path, remote, err := s.resolveSkillMarkdownImage(markdown, test.destination)
 			if len(files.calls) != 0 || path != "" || remote != test.remote || (err == nil) != test.remote {
 				t.Fatalf("URL/path validation was bypassed: path=%q remote=%t error=%v calls=%d", path, remote, err, len(files.calls))
@@ -154,7 +202,7 @@ func TestSkillPreviewRejectsInvalidOwnerBeforeAndAfterResolution(t *testing.T) {
 		for _, when := range []string{"before", "after", "closed"} {
 			t.Run(kind+"/"+when, func(t *testing.T) {
 				files := &fakeSkillPreviewFiles{}
-				s, markdown, root := skillPreviewResolverFixture(t, kind, files)
+				s, markdown, root := skillPreviewFixture(t, kind, skillPreviewImageSource, files)
 				files.path = filepath.Join(root, "image.png")
 				wantCalls := 0
 				switch when {

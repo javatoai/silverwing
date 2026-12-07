@@ -11,7 +11,8 @@ import (
 // slice when it adopts a result. Keep the sorted files and directory rows until
 // that snapshot, the query, or an explicit directory toggle changes them.
 type workspaceReviewFileNavigation struct {
-	Query string
+	Query     string
+	queryText *ui.Signal[string]
 
 	source        []workspace.CompareChange
 	sourceSession string
@@ -29,8 +30,6 @@ type workspaceReviewFileNavigation struct {
 	filteredFlatRows []workspaceReviewNavigationRow
 	filteredTreeRows []workspaceReviewNavigationRow
 	filteredExpanded map[string]bool
-	lists            map[string]*ui.ListState
-	filteredLists    map[string]*ui.ListState
 	filteredScrolls  map[string]*ui.ScrollState
 }
 
@@ -75,7 +74,6 @@ func workspaceReviewNavigation(state *workspaceHistoryState) *workspaceReviewFil
 			}
 			navigation.filteredTreeRows = nil
 			navigation.filteredExpanded = make(map[string]bool)
-			navigation.filteredLists = make(map[string]*ui.ListState)
 			navigation.filteredScrolls = make(map[string]*ui.ScrollState)
 		}
 		navigation.querySource = navigation.Query
@@ -186,25 +184,36 @@ func (navigation *workspaceReviewFileNavigation) toggleDirectory(state *workspac
 	}
 }
 
-func (navigation *workspaceReviewFileNavigation) listState(state *workspaceHistoryState) (*ui.ListState, *ui.ScrollState, string) {
-	view := firstNonEmpty(state.FileView, "tree")
-	if navigation.lists == nil {
-		navigation.lists = make(map[string]*ui.ListState)
+// query keeps the mounted input stable when the file result or view changes.
+func (navigation *workspaceReviewFileNavigation) query() *ui.Signal[string] {
+	if navigation.queryText == nil {
+		navigation.queryText = ui.NewSignal(navigation.Query)
 	}
+	return navigation.queryText
+}
+
+func (navigation *workspaceReviewFileNavigation) setQuery(state *workspaceHistoryState, query string) {
+	if navigation.Query == query {
+		return
+	}
+	navigation.Query = query
+	navigation.query().Set(query)
+	state.publishHistoryView()
+}
+
+func (navigation *workspaceReviewFileNavigation) scrollState(state *workspaceHistoryState) (*ui.ScrollState, string) {
+	view := firstNonEmpty(state.FileView, "tree")
 	if state.FileScrolls == nil {
 		state.FileScrolls = make(map[string]*ui.ScrollState)
 	}
-	lists, scrolls, suffix := navigation.lists, state.FileScrolls, view
+	scrolls, suffix := state.FileScrolls, view
 	if navigation.queryKey != "" {
-		lists, scrolls, suffix = navigation.filteredLists, navigation.filteredScrolls, view+"-filtered"
-	}
-	if lists[view] == nil {
-		lists[view] = &ui.ListState{}
+		scrolls, suffix = navigation.filteredScrolls, view+"-filtered"
 	}
 	if scrolls[view] == nil {
-		scrolls[view] = &ui.ScrollState{}
+		scrolls[view] = ui.NewScrollState()
 	}
-	return lists[view], scrolls[view], suffix
+	return scrolls[view], suffix
 }
 
 func workspaceReviewParentPath(value string) string {

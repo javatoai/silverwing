@@ -19,9 +19,16 @@ func catalogRuntimeDialogFixture(t *testing.T) *app {
 	s := taskServicesDesktopFixture(t)
 	s.page = "services"
 	s.taskUnit.state.tasks = nil
+	s.inputs = make(map[string]*string)
 	updateCatalogRuntimeService(t, s, "s1", func(service *domain.ServiceConfig) { service.Enabled = true })
 	updateCatalogRuntimeService(t, s, "s2", func(service *domain.ServiceConfig) { service.Enabled = true })
 	return s
+}
+
+func newCatalogRuntimeDialogTester(s *app) *ui.Tester {
+	return ui.NewTester(func() {
+		s.renderDesktopLayers(setTheme(false), s.desktopState())
+	}, 1000, 650)
 }
 
 func updateCatalogRuntimeService(t *testing.T, s *app, serviceID string, update func(*domain.ServiceConfig)) {
@@ -58,11 +65,7 @@ func expectCatalogRuntimeAction(t *testing.T, s *app, action application.Action,
 func TestCatalogRuntimeDialogsReadOnlyChosenServiceWithoutTask(t *testing.T) {
 	s := catalogRuntimeDialogFixture(t)
 	calls := genbuPendingReads(t, s)
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.renderTaskServiceDialog(c, p)
-		s.renderGenbuReadDialogs(c, p)
-	}, 1000, 650)
+	tester := newCatalogRuntimeDialogTester(s)
 	tester.Frame()
 	if len(s.taskServicesUnit.jobs) != 0 || s.catalogRuntimeEnvironment() != "uat" {
 		t.Fatal("the catalog queued a background query or entered in the wrong environment")
@@ -106,6 +109,7 @@ func TestCatalogRuntimeDialogsReadOnlyChosenServiceWithoutTask(t *testing.T) {
 		t.Fatal("the approval dialog did not replace the old service operation")
 	}
 	s.page = "settings"
+	s.refreshDesktop()
 	tester.Frame()
 	if approvals.ctx.Err() != context.Canceled || s.genbuApprovals != nil || s.catalogRuntimeEnvironment() != "uat" {
 		t.Fatal("leaving the catalog retained an approval read or a production selection")
@@ -119,7 +123,7 @@ func TestCatalogRuntimeRejectsChangedSavedMappingAndRetriesPodRead(t *testing.T)
 	if v == nil || v.dialog == nil || v.dialog.row.error == "" {
 		t.Fatal("failed initial Pod read did not open a retryable dialog")
 	}
-	tester := newTaskServiceConfigEditTester(s, 900, 650)
+	tester := newCatalogRuntimeDialogTester(s)
 	calls := genbuPendingReads(t, s)
 	if err := tester.Click("重试"); err != nil {
 		t.Fatal(err)
@@ -130,6 +134,7 @@ func TestCatalogRuntimeRejectsChangedSavedMappingAndRetriesPodRead(t *testing.T)
 	if s.taskServicesCurrent(v) {
 		t.Fatal("a stale result could still address the former Genbu service")
 	}
+	s.refreshDesktop()
 	tester.Frame()
 	if read.ctx.Err() != context.Canceled || v.dialog != nil {
 		t.Fatal("a saved mapping change kept the old Pod dialog and request")
@@ -165,7 +170,7 @@ func TestCatalogRuntimeUATApprovalAndPreviewLifecycle(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	tester := newTaskServiceConfigEditTester(s, 900, 650)
+	tester := newCatalogRuntimeDialogTester(s)
 	if err := tester.Click("提交配置审批"); err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +196,7 @@ func TestCatalogRuntimeUATApprovalAndPreviewLifecycle(t *testing.T) {
 	edit = bindTaskServiceConfigFixture(unsent, "config=latest\n")
 	edit.preview = taskServiceConfigPreviewFixture(edit)
 	s.page = "settings"
+	s.refreshDesktop()
 	tester.Frame()
 	discard := genbuAwaitRead(t, calls)
 	expectCatalogRuntimeAction(t, s, discard.action, "config-preview-discard", "s2", "uat", "alias-two")

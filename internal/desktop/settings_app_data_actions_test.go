@@ -48,10 +48,13 @@ func TestSettingsAppDataActionsUseCurrentHome(test *testing.T) {
 	root := test.TempDir()
 	backend := &settingsSystemBackend{actions: make(chan application.Action, 4)}
 	state := &app{
+		page:         "settings",
 		settingsUnit: settingsController{state: settingsState{configJSON: `{"taskRoot":"D:/tasks","repositoryRoot":"D:/repositories"}`}},
 		backend:      backend,
 	}
-	state.snapshot.Home = filepath.Join(root, "SilverWing 应用数据")
+	previousHome := filepath.Join(root, "SilverWing 应用数据")
+	state.snapshot.Home = previousHome
+	state.navigateSettingsPage("app-data", "")
 	test.Cleanup(func() {
 		deadline, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -59,8 +62,9 @@ func TestSettingsAppDataActionsUseCurrentHome(test *testing.T) {
 			test.Error(err)
 		}
 	})
-	tester := settingsSystemPageTester(state, 640, false, func(context *ui.Context, theme palette) {
-		state.settingsAppData(context, theme)
+	tester := settingsSystemPageTester(state, 640, false, func(theme palette) {
+		state.mountSettingsView()
+		state.settingsAppData(theme)
 	})
 	if err := tester.Click("复制路径"); err != nil {
 		test.Fatal(err)
@@ -69,7 +73,17 @@ func TestSettingsAppDataActionsUseCurrentHome(test *testing.T) {
 		test.Fatalf("application path copy changed its bytes or feedback: %q, %q", backend.clipboard, state.lastMessage)
 	}
 	state.snapshot.Home = filepath.Join(root, "另一个实例 数据目录")
+	state.publishSettingsView()
 	tester.Frame()
+	if !tester.HasText(state.snapshot.Home) || tester.HasText(previousHome) {
+		test.Fatalf("application data card did not update its visible directory to %q", state.snapshot.Home)
+	}
+	if err := tester.Click("复制路径"); err != nil {
+		test.Fatal(err)
+	}
+	if backend.clipboard != state.snapshot.Home {
+		test.Fatalf("application data action copied the old directory %q", backend.clipboard)
+	}
 	if err := tester.Click("打开目录"); err != nil {
 		test.Fatal(err)
 	}
@@ -94,7 +108,7 @@ func TestSettingsAppDataActionsUseCurrentHome(test *testing.T) {
 func TestSettingsSystemCopyFailureAndRecovery(test *testing.T) {
 	for _, scenario := range []struct {
 		name, button, text, feedback string
-		render                       func(*app, *ui.Context, palette)
+		render                       func(*app, palette)
 	}{
 		{"repository", "复制地址", silverwingRepositoryURL, "GitHub 仓库地址已复制", (*app).settingsAbout},
 		{"app-data", "复制路径", `C:\用户 数据\Silver Wing`, "应用数据目录路径已复制", (*app).settingsAppData},
@@ -103,8 +117,8 @@ func TestSettingsSystemCopyFailureAndRecovery(test *testing.T) {
 			backend := &settingsSystemBackend{actions: make(chan application.Action, 1), clipboard: "original", clipboardErr: errors.New("clipboard unavailable")}
 			state := &app{backend: backend, lastMessage: "previous success"}
 			state.snapshot.Home = scenario.text
-			tester := settingsSystemPageTester(state, 640, false, func(context *ui.Context, theme palette) {
-				scenario.render(state, context, theme)
+			tester := settingsSystemPageTester(state, 640, false, func(theme palette) {
+				scenario.render(state, theme)
 			})
 			if err := tester.Click(scenario.button); err != nil {
 				test.Fatal(err)
@@ -132,8 +146,8 @@ func TestSettingsAppDataMissingHomeDisablesActions(test *testing.T) {
 			backend := &settingsSystemBackend{actions: make(chan application.Action, 1), clipboard: "original"}
 			state := &app{backend: backend}
 			state.snapshot.Home = home
-			tester := settingsSystemPageTester(state, 360, false, func(context *ui.Context, theme palette) {
-				state.settingsAppData(context, theme)
+			tester := settingsSystemPageTester(state, 360, false, func(theme palette) {
+				state.settingsAppData(theme)
 			})
 			if !tester.HasText("应用数据目录尚未加载") {
 				test.Fatal("missing application data directory has no explanation")
@@ -189,9 +203,9 @@ func TestSettingsAppDataOpenFeedbackUsesExistingPipeline(test *testing.T) {
 			} else if state.systemOpenJobs.error != scenario.failure {
 				test.Fatalf("directory failure was lost: %q", state.systemOpenJobs.error)
 			}
-			ui.NewTester(func(context *ui.Context) {
-				setTheme(context, false)
-				state.renderOperationNotifications(context)
+			ui.NewTester(func() {
+				setTheme(false)
+				state.renderOperationNotifications()
 			}, 640, 400)
 			feedback := "success\x00应用数据目录已打开"
 			if scenario.failure != "" {

@@ -66,7 +66,7 @@ func (s *Service) InspectReleaseBranches(ctx context.Context, id string) (Batch,
 			readErr = errors.New("请先创建或复用当前批次的 release 分支")
 			return nil
 		}
-		p = Preview{Target: b.Target, ObservedAt: timestamp(), ProductionStatus: unknownStatus()}
+		p = Preview{Target: b.Target, SoleRemote: s.soleRemote(ctx, b.Target), ObservedAt: timestamp(), ProductionStatus: unknownStatus()}
 		var refs references
 		refs, readErr = s.lsRemote(ctx, b.Target, "--heads", b.Target.Remote)
 		if readErr != nil {

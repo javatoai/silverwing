@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"silverwing-go/internal/domain"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -52,6 +54,14 @@ type serviceEditorState struct {
 	copiesMode, commandsMode          string
 	exampleOpen                       bool
 	exampleTitle, exampleJSON         string
+	draftChanges                      *ui.Signal[uint64]
+}
+
+func (state *serviceEditorState) draftRevision() *ui.Signal[uint64] {
+	if state.draftChanges == nil {
+		state.draftChanges = ui.NewSignal(uint64(0))
+	}
+	return state.draftChanges
 }
 
 type serviceModuleDraft struct {
@@ -467,98 +477,138 @@ func (s *app) startNextServiceRepositoryChoice() {
 	}
 }
 
-func (s *app) renderServiceEditorDialog(c *ui.Context, p palette) {
-	s.observeServiceRepositoryChoiceScope()
+func (s *app) renderServiceEditorDialog(p palette) {
 	state := s.workspaceUnit.state.serviceEditor
-	if state == nil {
+	if state == nil || !s.dialogOpen {
 		return
 	}
-	if !s.dialogOpen {
-		state.modulePopup = nil
-		s.cancelServiceRepositoryChoiceReads()
-		return
-	}
-	if state.section == "genbu" && !s.integrationReady("genbu") {
-		state.section = "basic"
-	}
-	open := s.dialogOpen
-	if ui.DialogBase(c.Key("service-editor-dialog"), &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.36))
-		w, h := c.Size()
-		dialogWidth := min(float32(980), max(float32(320), w-32))
-		dialogHeight := min(float32(820), max(float32(240), h-32))
-		sidebarWidth := float32(150)
-		if dialogWidth < 680 {
-			sidebarWidth = 112
+	c := ui.Current()
+	shell := s.desktopState()
+	window := c.Size()
+	open := ui.NewSignal(true)
+	saving := func() bool { _ = shell.changes.Get(); return state.saving }
+	section := func() string {
+		_ = shell.changes.Get()
+		if state.section == "genbu" && !s.integrationReady("genbu") {
+			return "basic"
 		}
-		panel.Width(dialogWidth).Height(dialogHeight).MaxHeight(dialogHeight).Padding(18).Gap(12).Background(p.surface).Border(1, p.line).Radius(18).Disabled(state.saving)
-		panel.Children(func() {
-			ui.Row(c).Gap(10).Children(func() {
-				ui.Column(c).Grow(1).Gap(3).Children(func() {
-					label(c, "服务配置", 19, p.text).FontWeight(600)
-					label(c, firstNonEmpty(mapString(state.service, "displayName"), "新服务"), 11, p.muted).SingleLine()
+		return state.section
+	}
+	closeEditor := s.serviceAction(func() {
+		if state.modulePopup == nil {
+			s.dismissServiceEditor()
+		}
+	})
+	ui.Watch(shell.changes.Get, func(_, _ uint64) {
+		s.observeServiceRepositoryChoiceScope()
+		if state.section == "genbu" && !s.integrationReady("genbu") {
+			s.selectServiceEditorSection("basic")
+		}
+	})
+	width := func() float32 { return min(980, max(1, window.Get().Width-32)) }
+	height := func() float32 { return min(820, max(1, window.Get().Height-32)) }
+	ui.DialogBaseDismiss(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.36)))
+		panel.Key("service-editor-dialog").Style(
+			style.Width(width), style.Height(height), style.Padding(18), style.Gap(12),
+			style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(18),
+		).Disabled(saving).OnKey(func(event ui.KeyEvent) bool {
+			if event.Key == ui.KeyEscape && event.Mods == 0 {
+				closeEditor()
+				return true
+			}
+			return false
+		}).Children(func() {
+			ui.Row().Style(style.Gap(10)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Gap(3)).Children(func() {
+					label("服务配置", 19, p.text).Style(style.FontWeight(600))
+					label(firstNonEmpty(mapString(state.service, "displayName"), "新服务"), 11, p.muted).Style(style.SingleLine(true))
 				})
-				if state.saving {
-					pill(c, "保存中", p)
-				}
+				ui.Show(saving, func() { pill("保存中", p) })
 			})
-			ui.Divider(c)
-			ui.Row(c).Grow(1).MinHeight(0).Gap(12).AlignItems(ui.Stretch).Children(func() {
-				s.renderServiceEditorSectionSidebar(c, p, state, sidebarWidth)
-				key := "service-editor-content-" + state.session + "-" + state.section
-				var viewport ui.Element
-				if state.section == "modules" {
-					viewport = ui.Column(c.Key(key))
-				} else {
-					viewport = ui.Scroll(c.Key(key))
-				}
-				viewport.Grow(1).MinWidth(0).MinHeight(0).Padding(4, 4, 8, 2).Children(func() {
-					content := ui.Column(c).FillWidth().MaxWidth(720).Gap(12)
-					if state.section == "modules" {
-						content.Grow(1).MinHeight(0)
+			ui.Divider()
+			ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Gap(12), style.Align(style.Stretch)).Children(func() {
+				s.renderServiceEditorSectionSidebar(p, state, section, func() float32 {
+					if width() < 680 {
+						return 112
 					}
-					content.Children(func() {
-						s.renderServiceEditorSectionContent(c, p, state)
+					return 150
+				})
+				ui.DynamicOn(section, func(key string) {
+					var viewport ui.Element
+					if key == "modules" {
+						viewport = ui.Column()
+					} else {
+						viewport = ui.ScrollView()
+					}
+					viewport.Key("service-editor-content-"+state.session+"-"+key).
+						Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(4, 4, 8, 2)).Children(func() {
+						content := ui.Column().Style(style.Width(style.Fill), style.MaxWidth(720), style.Gap(12))
+						if key == "modules" {
+							content.Style(style.Grow(1), style.MinHeight(0))
+						}
+						content.Children(func() { s.renderServiceEditorSectionContent(p, state, key) })
 					})
 				})
 			})
-			ui.Divider(c)
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				label(c, "修改仅影响后续任务", 11, p.muted).Grow(1)
-				if action(c, "service-editor-cancel", "close", "取消", p, false) && !state.saving && state.modulePopup == nil {
-					s.dismissServiceEditor()
-				}
-				if action(c, "service-editor-save", "save", "保存配置", p, true) && !state.saving {
-					s.submitServiceEditor()
-				}
+			ui.Divider()
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				label("修改仅影响后续任务", 11, p.muted).Style(style.Grow(1))
+				action("service-editor-cancel", "close", "取消", p, false).Disabled(saving).OnClick(closeEditor)
+				action("service-editor-save", "save", "保存配置", p, true).Disabled(saving).OnClick(s.serviceAction(s.submitServiceEditor))
 			})
 		})
-	}).Dismissed() && state.modulePopup == nil {
-		s.dismissServiceEditor()
-	}
-	if state.exampleOpen {
-		ui.DialogBase(c.Key("service-editor-example-dialog"), &state.exampleOpen, func(backdrop, panel ui.Element) {
-			backdrop.Background(ui.RGBA(0, 0, 0, 0.4))
-			w, h := c.Size()
-			panel.Width(min(float32(760), max(float32(320), w-32))).Height(min(float32(650), max(float32(240), h-32))).Padding(18).Gap(12).Background(p.surface).Border(1, p.line).Radius(16)
-			panel.Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					label(c, state.exampleTitle+" JSON 示例", 16, p.text).Grow(1)
-					if action(c, "service-editor-example-copy", "copy", "复制示例", p, false) {
-						if s.copyTextToClipboard(c.Services(), state.exampleJSON, "JSON 示例已复制") {
-							state.exampleOpen = false
+	}, closeEditor)
+	s.renderServiceEditorExample(p, state)
+	s.renderServiceModulePopup(p, state)
+}
+
+func (s *app) renderServiceEditorExample(p palette, state *serviceEditorState) {
+	c := ui.Current()
+	window := c.Size()
+	shell := s.desktopState()
+	type example struct{ title, source string }
+	ui.DynamicOn(func() example {
+		_ = shell.changes.Get()
+		if !state.exampleOpen {
+			return example{}
+		}
+		return example{state.exampleTitle, state.exampleJSON}
+	}, func(value example) {
+		if value.title == "" {
+			return
+		}
+		open := ui.NewSignal(true)
+		dismiss := s.serviceAction(func() { state.exampleOpen = false })
+		ui.DialogBase(open, func(backdrop, panel ui.Element) {
+			backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.4)))
+			panel.Key("service-editor-example-dialog").Style(
+				style.Width(func() float32 { return min(760, max(1, window.Get().Width-32)) }),
+				style.Height(func() float32 { return min(650, max(1, window.Get().Height-32)) }),
+				style.Padding(18), style.Gap(12), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(16),
+			).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+					label(value.title+" JSON 示例", 16, p.text).Style(style.Grow(1))
+					action("service-editor-example-copy", "copy", "复制示例", p, false).OnClick(func() {
+						if s.copyTextToClipboard(c, value.source, "JSON 示例已复制") {
+							dismiss()
 						}
-					}
-					if action(c, "service-editor-example-close", "close", "关闭", p, false) {
-						state.exampleOpen = false
-					}
+					})
+					action("service-editor-example-close", "close", "关闭", p, false).OnClick(dismiss)
 				})
-				label(c, "示例仅供参考，查看或复制不会修改当前配置。", 11, p.muted)
-				ui.TextArea(c.Key("service-editor-example-json"), &state.exampleJSON).FillWidth().Grow(1).MinHeight(0).Padding(12).Font("Consolas").FontSize(12).Background(p.soft).Border(1, p.line).Radius(8).ReadOnly(true)
+				label("示例仅供参考，查看或复制不会修改当前配置。", 11, p.muted)
+				ui.TextArea(ui.NewSignal(value.source)).Key("service-editor-example-json").
+					Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Padding(12),
+						style.Font("Consolas"), style.FontSize(12), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8)).
+					ReadOnly(true)
 			})
 		})
-	}
-	s.renderServiceModulePopup(c, p, state)
+		ui.Watch(open.Get, func(visible, _ bool) {
+			if !visible {
+				dismiss()
+			}
+		})
+	})
 }
 
 func (s *app) selectServiceEditorSection(section string) {
@@ -579,45 +629,55 @@ func (s *app) selectServiceEditorSection(section string) {
 	}
 }
 
-func (s *app) renderServiceEditorSectionSidebar(c *ui.Context, p palette, state *serviceEditorState, width float32) {
-	ui.Scroll(c.Key("service-editor-sidebar-" + state.session)).Width(width).Shrink(0).MinHeight(0).Padding(6).Gap(4).Background(p.soft).Radius(12).Children(func() {
-		for _, section := range serviceEditorSections {
-			if section.id == "genbu" && !s.integrationReady("genbu") {
-				continue
+func (s *app) renderServiceEditorSectionSidebar(p palette, state *serviceEditorState, selected func() string, width func() float32) {
+	ui.ScrollView().Key("service-editor-sidebar-"+state.session).
+		Style(style.Width(width), style.NoShrink(true), style.MinHeight(0), style.Padding(6), style.Gap(4), style.Background(p.soft), style.Radius(12)).
+		Children(func() {
+			for _, section := range serviceEditorSections {
+				makeSection := func() {
+					active := func() bool { return selected() == section.id }
+					ui.ButtonBase().Key("service-editor-section-"+section.id).Style(
+						style.Width(style.Fill), style.Height(38), style.Padding(0, 10), style.Radius(9),
+						style.Hover(style.Background(p.soft)), style.When(active, style.Background(p.selected)),
+					).Label(section.title).OnClick(s.serviceAction(func() { s.selectServiceEditorSection(section.id) })).
+						Children(func() {
+							label(section.title, 12, p.text).Style(style.NoWrap(true), style.When(active, style.TextColor(p.blue)))
+						})
+				}
+				if section.id == "genbu" {
+					ui.Show(func() bool {
+						_ = s.desktopState().changes.Get()
+						return s.integrationReady("genbu")
+					}, makeSection)
+				} else {
+					makeSection()
+				}
 			}
-			selected := state.section == section.id
-			button := ui.ButtonBase(c.Key("service-editor-section-"+section.id)).FillWidth().Height(38).Padding(0, 10).Radius(9).Label(section.title)
-			if selected {
-				button.Background(p.selected)
-			}
-			button.Children(func() { label(c, section.title, 12, map[bool]ui.Color{true: p.blue, false: p.text}[selected]).NoWrap() })
-			if button.Clicked() {
-				s.selectServiceEditorSection(section.id)
-			}
-		}
-	})
+		})
 }
 
-func (s *app) renderServiceEditorSectionContent(c *ui.Context, p palette, state *serviceEditorState) {
-	switch state.section {
+func (s *app) renderServiceEditorSectionContent(p palette, state *serviceEditorState, section string) {
+	switch section {
 	case "basic":
-		s.renderServiceEditorBasic(c, p, state)
+		s.renderServiceEditorBasic(p, state)
 	case "tools":
-		s.renderServiceEditorTools(c, p, state)
+		s.renderServiceEditorTools(p, state)
 	case "git":
-		s.renderServiceEditorGit(c, p, state)
+		s.renderServiceEditorGit(p, state)
 	case "genbu":
-		s.renderServiceEditorGenbu(c, p, state)
+		s.renderServiceEditorGenbu(p, state)
 	case "modules":
-		s.renderServiceEditorModules(c, p, state)
+		s.renderServiceEditorModules(p, state)
 	case "copies":
-		s.renderServiceEditorCopies(c, p, state)
+		s.renderServiceEditorCopies(p, state)
 	case "commands":
-		s.renderServiceEditorCommands(c, p, state)
+		s.renderServiceEditorCommands(p, state)
 	}
-	if state.error != "" {
-		ui.Box(c).FillWidth().Padding(9, 11).Background(p.amberBg).Radius(8).Children(func() { label(c, state.error, 12, p.amber) })
-	}
+	message := func() string { _ = s.desktopState().changes.Get(); return state.error }
+	ui.Show(func() bool { return message() != "" }, func() {
+		ui.Box().Style(style.Width(style.Fill), style.Padding(9, 11), style.Background(p.amberBg), style.Radius(8)).
+			Children(func() { ui.Text(message).Style(style.FontSize(12), style.TextColor(p.amber)) })
+	})
 }
 
 func (s *app) dismissServiceEditor() {
@@ -694,51 +754,55 @@ func equalStrings(left, right []string) bool {
 	return true
 }
 
-func (s *app) renderServiceEditorBasic(c *ui.Context, p palette, state *serviceEditorState) {
-	sectionHeading(c, p, "repo", "基本信息", "修改服务名称与启用状态")
-	s.serviceEditorField(c, p, "name", "展示名称", mapString(state.service, "displayName"), false)
-	s.serviceEditorSwitch(c, p, "enabled", "启用服务", mapBool(state.service, "enabled", true))
-	label(c, "关闭后，新任务将无法选择此服务。", 11, p.muted)
+func (s *app) renderServiceEditorBasic(p palette, state *serviceEditorState) {
+	sectionHeading(p, "repo", "基本信息", "修改服务名称与启用状态")
+	s.serviceEditorField(p, "name", "展示名称", mapString(state.service, "displayName"), false)
+	s.serviceEditorSwitch(p, "enabled", "启用服务", mapBool(state.service, "enabled", true))
+	label("关闭后，新任务将无法选择此服务。", 11, p.muted)
 }
 
-func (s *app) renderServiceEditorTools(c *ui.Context, p palette, state *serviceEditorState) {
-	sectionHeading(c, p, "launch", "默认开发工具", "用于打开服务工作区")
+func (s *app) renderServiceEditorTools(p palette, state *serviceEditorState) {
+	sectionHeading(p, "launch", "默认开发工具", "用于打开服务工作区")
 	current := firstNonEmpty(mapString(state.service, "developmentTool"), "INTELLIJ_IDEA")
 	labels := map[string]string{"INTELLIJ_IDEA": "IntelliJ IDEA", "WEBSTORM": "WebStorm", "PYCHARM": "PyCharm", "VISUAL_STUDIO_CODE": "Visual Studio Code", "ANDROID_STUDIO": "Android Studio", "DEVECO_STUDIO": "DevEco Studio"}
-	for _, option := range developmentToolOptions() {
-		value := option
-		s.settingsChoice(c, p, "service-editor-tool-"+value, labels[value], *s.serviceEditorText("developmentTool", current) == value, func() { *s.serviceEditorText("developmentTool", current) = value })
+	draft := serviceDraftSignal(s, s.serviceEditorText("developmentTool", current))
+	for _, value := range developmentToolOptions() {
+		s.settingsBoundChoice(p, "service-editor-tool-"+value, labels[value],
+			func() bool { return draft.Get() == value }, func() { draft.Set(value) })
 	}
 }
 
-func (s *app) renderServiceEditorGit(c *ui.Context, p palette, state *serviceEditorState) {
-	ui.Column(c).FillWidth().Gap(5).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			icon(c, "branch", 17, p.muted)
-			label(c, "分支与提交", 15, p.text).FontWeight(600).Grow(1)
-			s.overflowMenu(c, p, "service-editor-git-more-"+state.session, "Git 配置更多操作", state.saving || state.choicesLoading || state.addressesLoading, func(menu *overflowMenuBuilder) {
-				if menu.Item("refresh-local", "刷新本地 Git 信息").Icon("refresh").Chosen() {
-					s.requestServiceRepositoryChoices("", true)
-					s.requestServiceRepositoryAddresses(true)
-				}
+func (s *app) renderServiceEditorGit(p palette, state *serviceEditorState) {
+	changed := s.desktopState().changes
+	ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			icon("branch", 17, p.muted)
+			label("分支与提交", 15, p.text).Style(style.FontWeight(600), style.Grow(1))
+			ui.DynamicOn(func() bool {
+				_ = changed.Get()
+				return state.saving || state.choicesLoading || state.addressesLoading
+			}, func(disabled bool) {
+				s.overflowMenu(p, "service-editor-git-more-"+state.session, "Git 配置更多操作", disabled, func(menu *overflowMenuBuilder) {
+					menu.Item("refresh-local", "刷新本地 Git 信息").Icon("refresh").OnChoose(s.serviceAction(func() {
+						s.requestServiceRepositoryChoices("", true)
+						s.requestServiceRepositoryAddresses(true)
+					}))
+				})
 			})
 		})
-		label(c, "模块可继承服务的默认分支，也可单独覆盖", 11, p.muted).Padding(0, 25)
+		label("模块可继承服务的默认分支，也可单独覆盖", 11, p.muted).Style(style.Padding(0, 25))
 	})
-	if !state.remotesLoaded && !state.choicesLoading && state.choicesError == "" {
-		s.requestServiceRepositoryChoices("", false)
-	}
-	if state.choicesLoading && !state.remotesLoaded {
-		label(c, "正在读取本地 Git 信息…", 10, p.muted)
-	}
-	if state.choicesError != "" && !state.remotesLoaded {
-		label(c, state.choicesError, 11, p.amber)
-	}
-	label(c, "仓库远程地址", 11, p.muted)
-	s.renderServiceRemoteAddresses(c, p, state)
-	s.serviceEditorBranchField(c, p, state, "masterBranch", "主分支", mapString(state.service, "masterBranch"))
-	s.serviceEditorBranchField(c, p, state, "testTagBaselineRef", "测试 Tag 默认目标", mapString(state.service, "testTagBaselineRef"))
-	s.serviceEditorField(c, p, "commitMessageTemplate", "提交信息模板", mapString(state.service, "commitMessageTemplate"), false)
+	ui.Show(func() bool { _ = changed.Get(); return state.choicesLoading && !state.remotesLoaded }, func() {
+		label("正在读取本地 Git 信息…", 10, p.muted)
+	})
+	ui.Show(func() bool { _ = changed.Get(); return state.choicesError != "" && !state.remotesLoaded }, func() {
+		ui.Text(func() string { _ = changed.Get(); return state.choicesError }).Style(style.FontSize(11), style.TextColor(p.amber))
+	})
+	label("仓库远程地址", 11, p.muted)
+	s.renderServiceRemoteAddresses(p, state)
+	s.serviceEditorBranchField(p, state, "masterBranch", "主分支", mapString(state.service, "masterBranch"))
+	s.serviceEditorBranchField(p, state, "testTagBaselineRef", "测试 Tag 默认目标", mapString(state.service, "testTagBaselineRef"))
+	s.serviceEditorField(p, "commitMessageTemplate", "提交信息模板", mapString(state.service, "commitMessageTemplate"), false)
 }
 
 func (s *app) requestServiceRepositoryAddresses(force bool) {
@@ -779,41 +843,61 @@ func (s *app) applyServiceRepositoryAddresses(action application.Action, result 
 	state.remoteAddresses = mapsFromData(dataValue(data, "remotes"))
 }
 
-func (s *app) renderServiceRemoteAddresses(c *ui.Context, p palette, state *serviceEditorState) {
-	ui.Column(c).FillWidth().Gap(7).Children(func() {
+func (s *app) renderServiceRemoteAddresses(p palette, state *serviceEditorState) {
+	c := ui.Current()
+	changed := s.desktopState().changes
+	message := func() string {
+		_ = changed.Get()
 		switch {
 		case state.addressesLoading:
-			label(c, "正在读取远程地址…", 11, p.muted)
+			return "正在读取远程地址…"
 		case state.addressesError != "":
-			label(c, state.addressesError, 11, p.amber)
-		case state.addressesLoaded && len(state.remoteAddresses) == 0:
-			label(c, "未配置远程地址。", 11, p.muted)
+			return state.addressesError
 		case !state.addressesLoaded:
-			label(c, "尚未读取远程地址。", 11, p.muted)
-		default:
-			for _, address := range state.remoteAddresses {
-				remote, gitURL := mapString(address, "remote"), mapString(address, "gitUrl")
-				purpose := " · 推送"
-				if dataBool(address, "fetch") && dataBool(address, "push") {
-					purpose = ""
-				} else if dataBool(address, "fetch") {
-					purpose = " · 拉取"
+			return "尚未读取远程地址。"
+		case len(state.remoteAddresses) == 0:
+			return "未配置远程地址。"
+		}
+		return ""
+	}
+	ui.Column().Style(style.Width(style.Fill), style.Gap(7)).Children(func() {
+		ui.Show(func() bool { return message() != "" }, func() {
+			ui.Text(message).Style(style.FontSize(11), style.TextColor(p.muted),
+				style.When(func() bool { _ = changed.Get(); return state.addressesError != "" }, style.TextColor(p.amber)))
+		}, func() {
+			type addressRow struct {
+				remote, url, purpose string
+				position             int
+			}
+			rows := func() []addressRow {
+				_ = changed.Get()
+				rows := make([]addressRow, 0, len(state.remoteAddresses))
+				for i, address := range state.remoteAddresses {
+					purpose := " · 推送"
+					if dataBool(address, "fetch") && dataBool(address, "push") {
+						purpose = ""
+					} else if dataBool(address, "fetch") {
+						purpose = " · 拉取"
+					}
+					rows = append(rows, addressRow{mapString(address, "remote"), mapString(address, "gitUrl"), purpose, i})
 				}
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					label(c, remote+purpose, 10, p.muted).Width(118).SingleLine()
-					label(c, gitURL, 11, p.text).Grow(1).MinWidth(0).SingleLine().Tooltip(gitURL).Selectable()
-					browserURL := gitRemoteBrowserURL(gitURL)
-					s.overflowMenu(c, p, "service-editor-remote-more-"+state.session+"-"+remote, "远程 "+remote+" 操作", state.saving, func(menu *overflowMenuBuilder) {
-						if menu.Item("open", "打开远程仓库").Icon("launch").Disabled(browserURL == "").Chosen() && browserURL != "" {
-							mygo.Shell.OpenExternal(browserURL)
-						}
-						if menu.Item("copy", "复制远程地址").Icon("copy").Disabled(strings.TrimSpace(gitURL) == "").Chosen() {
-							s.copyTextToClipboard(c.Services(), gitURL, "远程地址已复制")
-						}
+				return rows
+			}
+			ui.For(rows, func(row addressRow) int { return row.position }, func(row addressRow) {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					label(row.remote+row.purpose, 10, p.muted).Style(style.Width(118), style.SingleLine(true))
+					label(row.url, 11, p.text).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true)).Tooltip(row.url).Selectable()
+					browserURL := gitRemoteBrowserURL(row.url)
+					key := fmt.Sprintf("service-editor-remote-more-%s-%s-%d", state.session, row.remote, row.position)
+					s.overflowMenu(p, key, "远程 "+row.remote+" 操作", false, func(menu *overflowMenuBuilder) {
+						menu.Item("open", "打开远程仓库").Icon("launch").Disabled(browserURL == "").
+							OnChoose(func() { mygo.Shell.OpenExternal(browserURL) })
+						menu.Item("copy", "复制远程地址").Icon("copy").Disabled(strings.TrimSpace(row.url) == "").
+							OnChoose(func() { s.copyTextToClipboard(c, row.url, "远程地址已复制") })
 					})
 				})
-			}
-		}
+			})
+		})
 	})
 }
 
@@ -841,171 +925,232 @@ func gitRemoteBrowserURL(raw string) string {
 	return ""
 }
 
-func (s *app) renderServiceEditorGenbu(c *ui.Context, p palette, state *serviceEditorState) {
-	sectionHeading(c, p, "tag", "Genbu", "查看服务运行、配置和 Tag 状态，提交配置审批")
-	s.serviceEditorSwitch(c, p, "genbuProbeEnabled", "启用 Genbu 探测", mapBool(state.service, "genbuProbeEnabled", false))
-	if *s.serviceEditorBool("genbuProbeEnabled", mapBool(state.service, "genbuProbeEnabled", false)) {
-		s.serviceEditorField(c, p, "genbuServiceName", "Genbu 服务名", firstNonEmpty(mapString(state.service, "genbuServiceName"), mapString(state.service, "displayName")), false)
-	}
+func (s *app) renderServiceEditorGenbu(p palette, state *serviceEditorState) {
+	sectionHeading(p, "tag", "Genbu", "查看服务运行、配置和 Tag 状态，提交配置审批")
+	enabled := s.serviceEditorSwitch(p, "genbuProbeEnabled", "启用 Genbu 探测", mapBool(state.service, "genbuProbeEnabled", false))
+	ui.Show(enabled, func() {
+		s.serviceEditorField(p, "genbuServiceName", "Genbu 服务名", firstNonEmpty(mapString(state.service, "genbuServiceName"), mapString(state.service, "displayName")), false)
+	})
 }
 
-func (s *app) renderServiceEditorModules(c *ui.Context, p palette, state *serviceEditorState) {
-	sectionHeading(c, p, "code", "工作区模块", "")
-	if index := state.selectedModuleIndex(); index >= 0 {
-		state.selectModule(state.modules[index].id)
-		s.renderServiceModuleTabs(c, p, state, index)
-	}
-	ui.Row(c).FillWidth().Wrap().Gap(8).Children(func() {
-		if action(c, "service-editor-module-worktree", "plus", "添加 Worktree 模块", p, false) {
-			module := newServiceModuleDraft(newDesktopEditorID("module"), "default", "STANDARD_WORKTREE")
-			state.modules = append(state.modules, module)
-			state.selectModule(module.id)
-			c.Invalidate()
-		}
-		if action(c, "service-editor-module-clone", "plus", "添加克隆模块", p, false) {
-			module := newServiceModuleDraft(newDesktopEditorID("module"), "default", "INDEPENDENT_CLONE")
-			state.modules = append(state.modules, module)
-			state.selectModule(module.id)
-			c.Invalidate()
+func (s *app) renderServiceEditorModules(p palette, state *serviceEditorState) {
+	changed := s.desktopState().changes
+	sectionHeading(p, "code", "工作区模块", "")
+	ui.DynamicOn(func() string {
+		_ = changed.Get()
+		return strings.Join(moduleIDs(state.modules), "\x00")
+	}, func(_ string) {
+		if len(state.modules) > 0 {
+			s.renderServiceModuleTabs(p, state, state.selectedModuleIndex())
 		}
 	})
-	index := state.selectedModuleIndex()
-	if index < 0 {
-		label(c, "还没有工作区模块", 12, p.muted)
-		return
-	}
-	module := &state.modules[index]
-	remove := false
-	ui.Scroll(c.Key("service-editor-module-content-"+state.session+"-"+module.id)).FillWidth().Grow(1).MinHeight(0).Padding(0, 2, 8, 0).Children(func() {
-		remove = s.renderServiceModuleForm(c, p, state, module)
+	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8)).Children(func() {
+		add := func(strategy string) func() {
+			return s.serviceAction(func() {
+				module := newServiceModuleDraft(newDesktopEditorID("module"), "default", strategy)
+				state.modules = append(state.modules, module)
+				state.selectModule(module.id)
+			})
+		}
+		action("service-editor-module-worktree", "plus", "添加 Worktree 模块", p, false).
+			OnClick(add("STANDARD_WORKTREE"))
+		action("service-editor-module-clone", "plus", "添加克隆模块", p, false).
+			OnClick(add("INDEPENDENT_CLONE"))
 	})
-	if remove {
-		state.modules = removeServiceModule(state.modules, module.id)
-		state.selectModule(state.modules[min(index, len(state.modules)-1)].id)
-		c.Invalidate()
-	}
+	ui.DynamicOn(func() string {
+		_ = changed.Get()
+		if index := state.selectedModuleIndex(); index >= 0 {
+			return state.modules[index].id
+		}
+		return ""
+	}, func(moduleID string) {
+		module := findServiceModuleDraft(state.modules, moduleID)
+		if module == nil {
+			label("还没有工作区模块", 12, p.muted)
+			return
+		}
+		ui.ScrollView().Key("service-editor-module-content-"+state.session+"-"+moduleID).
+			Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Padding(0, 2, 8, 0)).
+			Children(func() { s.renderServiceModuleForm(p, state, module) })
+	})
 }
 
-func (s *app) renderServiceModuleForm(c *ui.Context, p palette, state *serviceEditorState, module *serviceModuleDraft) bool {
-	remove := false
-	ui.Column(c.Key("service-editor-module-form-"+module.id)).FillWidth().Padding(12).Gap(9).Background(p.soft).Border(1, p.line).Radius(10).Children(func() {
-		ui.Row(c).Gap(8).Children(func() {
-			label(c, "模块 ID · "+module.id, 9, p.muted).Grow(1).SingleLine()
-			remove = len(state.modules) > 1 && action(c, "service-editor-module-remove-"+module.id, "delete", "删除模块", p, false)
-		})
-		s.serviceEditorModuleField(c, p, module, "name", "模块名", module.name, false)
-		ui.Column(c).Gap(5).Children(func() {
-			label(c, "工作区策略", 11, p.muted)
-			ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
-				for _, strategy := range []struct{ id, title string }{{"STANDARD_WORKTREE", "Worktree"}, {"INDEPENDENT_CLONE", "独立克隆"}} {
-					id := strategy.id
-					s.settingsChoice(c, p, "service-editor-strategy-"+module.id+"-"+id, strategy.title, *s.serviceEditorModuleText(module, "strategy", module.strategy) == id, func() { *s.serviceEditorModuleText(module, "strategy", module.strategy) = id })
-				}
+func (s *app) renderServiceModuleForm(p palette, state *serviceEditorState, module *serviceModuleDraft) {
+	changed := s.desktopState().changes
+	ui.Column().Key("service-editor-module-form-"+module.id).Style(
+		style.Width(style.Fill), style.Padding(12), style.Gap(9), style.Background(p.soft),
+		style.BorderWidth(1), style.BorderColor(p.line), style.Radius(10),
+	).Children(func() {
+		ui.Row().Style(style.Gap(8)).Children(func() {
+			label("模块 ID · "+module.id, 9, p.muted).Style(style.Grow(1), style.SingleLine(true))
+			ui.Show(func() bool { _ = changed.Get(); return len(state.modules) > 1 }, func() {
+				action("service-editor-module-remove-"+module.id, "delete", "删除模块", p, false).OnClick(s.serviceAction(func() {
+					index := state.selectedModuleIndex()
+					if len(state.modules) <= 1 || index < 0 || state.modules[index].id != module.id {
+						return
+					}
+					state.modules = removeServiceModule(state.modules, module.id)
+					state.selectModule(state.modules[min(index, len(state.modules)-1)].id)
+				}))
 			})
 		})
-		inheritBranch := s.serviceEditorBool("module:"+module.id+":inherit-master", module.masterBranch == "")
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			label(c, "继承服务主分支", 11, p.text).Grow(1)
-			ui.Switch(c.Key("service-editor-inherit-master-"+module.id), inheritBranch)
-		})
-		if !*inheritBranch {
-			branchLabel := "模块主分支"
-			if *s.serviceEditorModuleText(module, "strategy", module.strategy) == string(domain.WorkspaceIndependentClone) {
-				branchLabel = "默认克隆分支"
+		s.serviceEditorModuleField(p, module, "name", "模块名", module.name, false)
+		strategy := serviceDraftSignal(s, s.serviceEditorModuleText(module, "strategy", module.strategy))
+		ui.Column().Style(style.Gap(5)).Children(func() {
+			label("工作区策略", 11, p.muted)
+			choices := []struct{ id, title, description string }{
+				{string(domain.WorkspaceStandardWorktree), "Worktree", "复用本地仓库，创建任务工作目录"},
+				{string(domain.WorkspaceIndependentClone), "独立克隆", "从远程克隆，在任务目录建立独立仓库"},
 			}
-			s.serviceEditorBranchField(c, p, state, "module:"+module.id+":masterBranch", branchLabel, module.masterBranch)
-		} else {
-			label(c, "当前继承："+*s.serviceEditorText("masterBranch", mapString(state.service, "masterBranch")), 10, p.muted)
-		}
-		ui.Divider(c)
-		s.renderServiceModulePopupButtons(c, p, state, module)
+			ui.RadioGroup(func() {
+				for _, choice := range choices {
+					ui.RadioBase(strategy, choice.id).Key("choice-service-editor-strategy-"+module.id+"-"+choice.id).
+						Label(choice.title).Description(choice.description).Style(
+						style.Direction(style.Vertical), style.Width(228), style.MaxWidth(style.Fill), style.MinHeight(50),
+						style.Align(style.Start), style.Justify(style.Center), style.Padding(7, 10), style.Gap(3),
+						style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8),
+						style.Cursor(style.CursorPointer), style.Checked(style.Background(p.selected), style.BorderColor(p.blue)),
+					).Children(func() {
+						label(choice.title, 12, p.text).Style(style.FontWeight(600))
+						label(choice.description, 11, p.muted).Style(style.Width(style.Fill), style.MinWidth(0))
+					})
+				}
+			}).Label("工作区策略").Style(style.Direction(style.Horizontal), style.Width(style.Fill), style.Wrap(true), style.Gap(8))
+		})
+		inherit := serviceDraftSignal(s, s.serviceEditorBool("module:"+module.id+":inherit-master", module.masterBranch == ""))
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			label("继承服务主分支", 11, p.text).Style(style.Grow(1))
+			ui.Switch(inherit, "").Key("service-editor-inherit-master-" + module.id).Label("继承服务主分支")
+		})
+		ui.Show(inherit, func() {
+			master := s.serviceEditorText("masterBranch", mapString(state.service, "masterBranch"))
+			ui.Text(func() string {
+				_ = changed.Get()
+				return "当前继承：" + displayGitRemoteRef(*master, soleGitRemote(state.remotes))
+			}).Style(style.FontSize(10), style.TextColor(p.muted))
+		}, func() {
+			ui.DynamicOn(func() bool { return strategy.Get() == string(domain.WorkspaceIndependentClone) }, func(clone bool) {
+				branchLabel := "模块主分支"
+				if clone {
+					branchLabel = "默认克隆分支"
+				}
+				s.serviceEditorBranchField(p, state, "module:"+module.id+":masterBranch", branchLabel, module.masterBranch)
+			})
+		})
+		ui.Divider()
+		s.renderServiceModulePopupButtons(p, state, module)
 	})
-	return remove
 }
 
-func (s *app) renderServiceEditorCopies(c *ui.Context, p palette, state *serviceEditorState) {
-	sectionHeading(c, p, "copy", "初始化复制规则", "创建工作区时从原始仓库复制相对路径，可选择是否覆盖目标")
-	s.renderBootstrapEditorModes(c, p, "copies")
-	if state.copiesMode == "json" {
-		jsonText := s.serviceEditorText("copies-json", s.bootstrapJSONExample("copies", state))
-		label(c, "JSON 仅包含复制规则数组；保存时会校验相对路径和字段。", 11, p.muted)
-		ui.TextArea(c.Key("service-editor-copies-json"), jsonText).FillWidth().Height(360).Padding(12).Font("Consolas").FontSize(12).Background(p.surface).Border(1, p.line).Radius(8)
-		return
-	}
-	var removeID string
-	for index := range state.copies {
-		rule := &state.copies[index]
-		ui.Column(c.Key("service-editor-copy-card-"+rule.id)).FillWidth().Padding(11).Gap(7).Background(p.soft).Border(1, p.line).Radius(9).Children(func() {
-			ui.Row(c).Gap(8).Children(func() {
-				label(c, "规则 "+fmt.Sprint(index+1), 11, p.text).Grow(1)
-				if action(c, "service-editor-copy-delete-"+rule.id, "delete", "删除复制规则", p, false) {
-					removeID = rule.id
+func (s *app) renderServiceEditorCopies(p palette, state *serviceEditorState) {
+	changed := s.desktopState().changes
+	sectionHeading(p, "copy", "初始化复制规则", "创建工作区时从原始仓库复制相对路径，可选择是否覆盖目标")
+	s.renderBootstrapEditorModes(p, "copies")
+	ui.Show(func() bool { _ = changed.Get(); return state.copiesMode == "json" }, func() {
+		s.renderBootstrapJSON(p, state, "copies", "JSON 仅包含复制规则数组；保存时会校验相对路径和字段。")
+	}, func() {
+		ui.For(func() []string { _ = changed.Get(); return copyIDs(state.copies) }, func(id string) string { return id }, func(id string) {
+			for _, rule := range state.copies {
+				if rule.id == id {
+					s.renderServiceCopyCard(p, state, rule)
+					break
 				}
-			})
-			s.serviceCopyField(c, p, rule, "source", "仓库内源路径", rule.source)
-			s.serviceCopyField(c, p, rule, "target", "工作区目标路径", rule.target)
-			ui.Row(c).FillWidth().Wrap().Gap(7).Children(func() {
-				if action(c, "service-editor-copy-file-"+rule.id, "file", "选择文件", p, false) {
-					s.pickServiceCopyPath(rule, false)
-				}
-				if action(c, "service-editor-copy-directory-"+rule.id, "folder", "选择目录", p, false) {
-					s.pickServiceCopyPath(rule, true)
-				}
-				overwrite := s.serviceEditorBool("copy:"+rule.id+":overwrite", mapBool(rule.raw, "overwrite", true))
-				ui.Switch(c.Key("service-editor-copy-overwrite-"+rule.id), overwrite).Label("允许覆盖")
-			})
+			}
 		})
-	}
-	if removeID != "" {
-		state.copies = removeCopyRule(state.copies, removeID)
-		c.Invalidate()
-	}
-	if action(c, "service-editor-copy-add", "plus", "添加复制规则", p, false) {
-		state.copies = append(state.copies, copyRuleDraft{raw: map[string]any{}, id: newDesktopEditorID("copy")})
-	}
+		action("service-editor-copy-add", "plus", "添加复制规则", p, false).OnClick(s.serviceAction(func() {
+			state.copies = append(state.copies, copyRuleDraft{raw: map[string]any{}, id: newDesktopEditorID("copy")})
+		}))
+	})
 }
 
-func (s *app) renderServiceEditorCommands(c *ui.Context, p palette, state *serviceEditorState) {
-	sectionHeading(c, p, "terminal", "初始化命令", "复制规则完成后按列表顺序执行；参数逐项传递，不经过 Shell")
-	s.renderBootstrapEditorModes(c, p, "commands")
-	if state.commandsMode == "json" {
-		jsonText := s.serviceEditorText("commands-json", s.bootstrapJSONExample("commands", state))
-		label(c, "JSON 仅包含初始化命令数组；参数逐项传递，不经过 Shell。", 11, p.muted)
-		ui.TextArea(c.Key("service-editor-commands-json"), jsonText).FillWidth().Height(360).Padding(12).Font("Consolas").FontSize(12).Background(p.surface).Border(1, p.line).Radius(8)
-		return
-	}
-	var removeID string
-	for index := range state.commands {
-		command := &state.commands[index]
-		commandFields := workspaceCommandDraft{raw: command.raw, id: command.id, name: command.name,
-			executable: command.executable, arguments: command.arguments, directory: command.directory, timeout: command.timeout}
-		ui.Column(c.Key("service-editor-bootstrap-command-card-"+command.id)).FillWidth().Padding(11).Gap(7).Background(p.soft).Border(1, p.line).Radius(9).Children(func() {
-			ui.Row(c).Gap(8).Children(func() {
-				label(c, "命令 "+fmt.Sprint(index+1), 11, p.text).Grow(1)
-				if action(c, "service-editor-bootstrap-command-delete-"+command.id, "delete", "删除初始化命令", p, false) {
-					removeID = command.id
+func (s *app) renderServiceCopyCard(p palette, state *serviceEditorState, rule copyRuleDraft) {
+	changed := s.desktopState().changes
+	ui.Column().Key("service-editor-copy-card-"+rule.id).Style(style.Width(style.Fill), style.Padding(11), style.Gap(7),
+		style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(9)).Children(func() {
+		ui.Row().Style(style.Gap(8)).Children(func() {
+			ui.Text(func() string {
+				_ = changed.Get()
+				return fmt.Sprintf("规则 %d", slices.Index(copyIDs(state.copies), rule.id)+1)
+			}).Style(style.FontSize(11), style.TextColor(p.text), style.Grow(1))
+			action("service-editor-copy-delete-"+rule.id, "delete", "删除复制规则", p, false).OnClick(s.serviceAction(func() {
+				state.copies = removeCopyRule(state.copies, rule.id)
+			}))
+		})
+		s.serviceCopyField(p, &rule, "source", "仓库内源路径", rule.source)
+		s.serviceCopyField(p, &rule, "target", "工作区目标路径", rule.target)
+		ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(7)).Children(func() {
+			action("service-editor-copy-file-"+rule.id, "file", "选择文件", p, false).OnClick(func() { s.pickServiceCopyPath(&rule, false) })
+			action("service-editor-copy-directory-"+rule.id, "folder", "选择目录", p, false).OnClick(func() { s.pickServiceCopyPath(&rule, true) })
+			overwrite := serviceDraftSignal(s, s.serviceEditorBool("copy:"+rule.id+":overwrite", mapBool(rule.raw, "overwrite", true)))
+			ui.Switch(overwrite, "").Key("service-editor-copy-overwrite-" + rule.id).Label("允许覆盖")
+		})
+	})
+}
+
+func (s *app) renderServiceEditorCommands(p palette, state *serviceEditorState) {
+	changed := s.desktopState().changes
+	sectionHeading(p, "terminal", "初始化命令", "复制规则完成后按列表顺序执行；参数逐项传递，不经过 Shell")
+	s.renderBootstrapEditorModes(p, "commands")
+	ui.Show(func() bool { _ = changed.Get(); return state.commandsMode == "json" }, func() {
+		s.renderBootstrapJSON(p, state, "commands", "JSON 仅包含初始化命令数组；参数逐项传递，不经过 Shell。")
+	}, func() {
+		ui.For(func() []string { _ = changed.Get(); return bootstrapCommandIDs(state.commands) },
+			func(id string) string { return id }, func(id string) {
+				for _, command := range state.commands {
+					if command.id == id {
+						s.renderBootstrapCommandCard(p, state, command)
+						break
+					}
 				}
 			})
-			s.serviceCommandField(c, p, "bootstrap", &commandFields, "name", "命令名称", command.name, false)
-			s.serviceCommandField(c, p, "bootstrap", &commandFields, "executable", "可执行程序", command.executable, false)
-			s.serviceCommandField(c, p, "bootstrap", &commandFields, "arguments", "参数（每行一个）", command.arguments, true)
-			s.serviceCommandField(c, p, "bootstrap", &commandFields, "directory", "工作目录", firstNonEmpty(command.directory, "."), false)
-			s.serviceCommandField(c, p, "bootstrap", &commandFields, "timeout", "超时（秒）", firstNonEmpty(command.timeout, "600"), false)
-			s.serviceCommandSwitch(c, p, "bootstrap", &commandFields, "enabled", "启用", mapBool(command.raw, "enabled", true))
-			preview := strings.Join(append([]string{*s.serviceCommandText("bootstrap", &commandFields, "executable", command.executable)}, nonBlankLines(*s.serviceCommandText("bootstrap", &commandFields, "arguments", command.arguments))...), " ")
-			label(c, "预览："+preview, 10, p.muted).SingleLine().Tooltip(preview)
-		})
-	}
-	if removeID != "" {
-		state.commands = removeBootstrapCommand(state.commands, removeID)
-		c.Invalidate()
-	}
-	if action(c, "service-editor-bootstrap-command-add", "plus", "添加初始化命令", p, false) {
-		state.commands = append(state.commands, bootstrapCommandDraft{raw: map[string]any{}, id: newDesktopEditorID("bootstrap-command"), directory: ".", timeout: "600"})
-	}
+		action("service-editor-bootstrap-command-add", "plus", "添加初始化命令", p, false).OnClick(s.serviceAction(func() {
+			state.commands = append(state.commands, bootstrapCommandDraft{
+				raw: map[string]any{}, id: newDesktopEditorID("bootstrap-command"), directory: ".", timeout: "600",
+			})
+		}))
+	})
 }
 
-func (s *app) renderBootstrapEditorModes(c *ui.Context, p palette, page string) {
+func (s *app) renderBootstrapCommandCard(p palette, state *serviceEditorState, command bootstrapCommandDraft) {
+	changed := s.desktopState().changes
+	fields := &workspaceCommandDraft{raw: command.raw, id: command.id, name: command.name,
+		executable: command.executable, arguments: command.arguments, directory: command.directory, timeout: command.timeout}
+	ui.Column().Key("service-editor-bootstrap-command-card-"+command.id).Style(style.Width(style.Fill), style.Padding(11), style.Gap(7),
+		style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(9)).Children(func() {
+		ui.Row().Style(style.Gap(8)).Children(func() {
+			ui.Text(func() string {
+				_ = changed.Get()
+				return fmt.Sprintf("命令 %d", slices.Index(bootstrapCommandIDs(state.commands), command.id)+1)
+			}).Style(style.FontSize(11), style.TextColor(p.text), style.Grow(1))
+			action("service-editor-bootstrap-command-delete-"+command.id, "delete", "删除初始化命令", p, false).
+				OnClick(s.serviceAction(func() { state.commands = removeBootstrapCommand(state.commands, command.id) }))
+		})
+		s.serviceCommandField(p, "bootstrap", fields, "name", "命令名称", command.name, false)
+		s.serviceCommandField(p, "bootstrap", fields, "executable", "可执行程序", command.executable, false)
+		s.serviceCommandField(p, "bootstrap", fields, "arguments", "参数（每行一个）", command.arguments, true)
+		s.serviceCommandField(p, "bootstrap", fields, "directory", "工作目录", firstNonEmpty(command.directory, "."), false)
+		s.serviceCommandField(p, "bootstrap", fields, "timeout", "超时（秒）", firstNonEmpty(command.timeout, "600"), false)
+		s.serviceCommandSwitch(p, "bootstrap", fields, "enabled", "启用", mapBool(command.raw, "enabled", true))
+		executable := s.serviceCommandText("bootstrap", fields, "executable", command.executable)
+		arguments := s.serviceCommandText("bootstrap", fields, "arguments", command.arguments)
+		preview := func() string {
+			_ = state.draftRevision().Get()
+			return strings.Join(append([]string{*executable}, nonBlankLines(*arguments)...), " ")
+		}
+		ui.Text(func() string { return "预览：" + preview() }).
+			Style(style.FontSize(10), style.TextColor(p.muted), style.SingleLine(true)).Tooltip(preview)
+	})
+}
+
+func (s *app) renderBootstrapJSON(p palette, state *serviceEditorState, page, hint string) {
+	draft := s.serviceEditorText(page+"-json", s.bootstrapJSONExample(page, state))
+	label(hint, 11, p.muted)
+	ui.TextArea(serviceDraftSignal(s, draft)).Key("service-editor-"+page+"-json").
+		Style(style.Width(style.Fill), style.Height(360), style.Padding(12), style.Font("Consolas"), style.FontSize(12),
+			style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8))
+}
+
+func (s *app) renderBootstrapEditorModes(p palette, page string) {
 	state := s.workspaceUnit.state.serviceEditor
 	if state == nil {
 		return
@@ -1015,57 +1160,70 @@ func (s *app) renderBootstrapEditorModes(c *ui.Context, p palette, page string) 
 	if page == "commands" {
 		mode, inputKey, title = &state.commandsMode, "commands-json", "初始化命令"
 	}
-	ui.Row(c).FillWidth().Wrap().Gap(7).AlignItems(ui.Center).Children(func() {
-		if action(c, "service-editor-"+page+"-form-mode", "", "表单配置", p, *mode == "form") {
-			if *mode != "form" {
-				text := *s.serviceEditorText(inputKey, "[]")
-				if page == "copies" {
-					drafts, err := parseBootstrapCopies(text, state.copies)
-					if err != nil {
-						state.error = err.Error()
-					} else {
-						state.copies = drafts
-						*mode = "form"
-						state.error = ""
+	changed := s.desktopState().changes
+	ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(7), style.Align(style.Center)).Children(func() {
+		ui.DynamicOn(func() string { _ = changed.Get(); return *mode }, func(current string) {
+			action("service-editor-"+page+"-form-mode", "", "表单配置", p, current == "form").
+				OnClick(s.serviceAction(func() {
+					if *mode != "form" {
+						s.serviceBootstrapToForm(page, state, mode, *s.serviceEditorText(inputKey, "[]"))
 					}
-				} else {
-					drafts, err := parseBootstrapCommands(text, state.commands)
-					if err != nil {
-						state.error = err.Error()
-					} else {
-						state.commands = drafts
-						*mode = "form"
-						state.error = ""
+				}))
+			action("service-editor-"+page+"-json-mode", "code", "高级 JSON", p, current == "json").
+				OnClick(s.serviceAction(func() {
+					if *mode != "json" {
+						s.serviceBootstrapToJSON(page, state, mode, inputKey)
 					}
-				}
-			}
-		}
-		if action(c, "service-editor-"+page+"-json-mode", "code", "高级 JSON", p, *mode == "json") {
-			if *mode != "json" {
-				var value any
-				var err error
-				if page == "copies" {
-					value, err = s.bootstrapCopyConfig(state)
-				} else {
-					value, err = s.bootstrapCommandConfig(state)
-				}
-				if err != nil {
-					state.error = err.Error()
-				} else if encoded, marshalErr := json.MarshalIndent(value, "", "  "); marshalErr != nil {
-					state.error = "无法生成 JSON 示例：" + marshalErr.Error()
-				} else {
-					s.setServiceEditorTextBaseline(inputKey, string(encoded))
-					*mode = "json"
-					state.error = ""
-				}
-			}
-		}
-		if action(c, "service-editor-"+page+"-example", "info", "查看示例", p, false) {
+				}))
+		})
+		action("service-editor-"+page+"-example", "info", "查看示例", p, false).OnClick(s.serviceAction(func() {
 			state.exampleTitle = title
 			state.exampleJSON = bootstrapEditorExample(page)
 			state.exampleOpen = true
-		}
+		}))
 	})
+}
+
+func (s *app) serviceBootstrapToForm(page string, state *serviceEditorState, mode *string, source string) {
+	if page == "copies" {
+		drafts, err := parseBootstrapCopies(source, state.copies)
+		if err != nil {
+			state.error = err.Error()
+			return
+		}
+		state.copies = drafts
+	} else {
+		drafts, err := parseBootstrapCommands(source, state.commands)
+		if err != nil {
+			state.error = err.Error()
+			return
+		}
+		state.commands = drafts
+	}
+	*mode = "form"
+	state.error = ""
+}
+
+func (s *app) serviceBootstrapToJSON(page string, state *serviceEditorState, mode *string, inputKey string) {
+	var value any
+	var err error
+	if page == "copies" {
+		value, err = s.bootstrapCopyConfig(state)
+	} else {
+		value, err = s.bootstrapCommandConfig(state)
+	}
+	if err != nil {
+		state.error = err.Error()
+		return
+	}
+	encoded, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		state.error = "无法生成 JSON 示例：" + err.Error()
+		return
+	}
+	s.setServiceEditorTextBaseline(inputKey, string(encoded))
+	*mode = "json"
+	state.error = ""
 }
 
 func bootstrapEditorExample(page string) string {
@@ -1108,75 +1266,143 @@ func (s *app) setServiceEditorTextBaseline(key, value string) {
 	state.initialText[storageKey] = value
 }
 
-func (s *app) serviceEditorField(c *ui.Context, p palette, key, title, initial string, multiline bool) {
+func serviceDraftSignal[T comparable](s *app, value *T) *ui.Signal[T] {
+	signal := ui.NewSignal(*value)
+	state := s.workspaceUnit.state.serviceEditor
+	ui.Watch(signal.Get, func(current, _ T) {
+		if *value != current {
+			*value = current
+			if state != nil {
+				state.draftRevision().Update(func(n uint64) uint64 { return n + 1 })
+			}
+		}
+	})
+	ui.Watch(s.desktopState().changes.Get, func(_, _ uint64) { signal.Set(*value) })
+	return signal
+}
+
+func (s *app) serviceEditorField(p palette, key, title, initial string, multiline bool) {
 	value := s.serviceEditorText(key, initial)
-	ui.Column(c).Gap(5).Children(func() {
-		label(c, title, 11, p.muted)
+	ui.Column().Style(style.Gap(5)).Children(func() {
+		label(title, 11, p.muted)
 		if multiline {
-			ui.TextArea(c.Key("service-editor-"+s.workspaceUnit.state.serviceEditor.session+"-"+key), value).FillWidth().Height(92).Padding(10).Background(p.surface).Border(1, p.line).Radius(7)
+			ui.TextArea(serviceDraftSignal(s, value)).Key("service-editor-"+s.workspaceUnit.state.serviceEditor.session+"-"+key).Style(style.Width(style.Fill), style.Height(92), style.Padding(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(7))
 		} else {
-			ui.TextInput(c.Key("service-editor-"+s.workspaceUnit.state.serviceEditor.session+"-"+key), value).FillWidth().Height(38).Placeholder(title)
+			ui.TextInput(serviceDraftSignal(s, value)).Placeholder(title).Key("service-editor-"+s.workspaceUnit.state.serviceEditor.session+"-"+key).Style(style.Width(style.Fill), style.Height(38))
 		}
 	})
 }
 
-func (s *app) serviceEditorSwitch(c *ui.Context, p palette, key, title string, initial bool) {
-	value := s.serviceEditorBool(key, initial)
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Padding(3, 0).Children(func() {
-		label(c, title, 12, p.text).Grow(1)
-		ui.Switch(c.Key("service-editor-switch-"+key), value)
+func (s *app) serviceEditorSwitch(p palette, key, title string, initial bool) *ui.Signal[bool] {
+	value := serviceDraftSignal(s, s.serviceEditorBool(key, initial))
+	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.Padding(3, 0)).Children(func() {
+		label(title, 12, p.text).Style(style.Grow(1))
+		ui.Switch(value, "").Key("service-editor-switch-" + key).Label(title)
 	})
+	return value
 }
 
-func (s *app) serviceEditorBranchField(c *ui.Context, p palette, state *serviceEditorState, key, title, initial string) {
+func (s *app) serviceEditorBranchField(p palette, state *serviceEditorState, key, title, initial string) {
 	value := s.serviceEditorText(key, initial)
-	s.renderServiceEditorBranchInput(c, p, state, value, title, "service-editor-branch-"+state.session+"-"+key)
+	s.renderServiceEditorBranchInput(p, state, value, title, "service-editor-branch-"+state.session+"-"+key)
 }
 
-func (s *app) renderServiceEditorBranchInput(c *ui.Context, p palette, state *serviceEditorState, value *string, title, key string) {
-	s.observeServiceRepositoryChoiceScope()
-	remote := branchRemote(*value)
-	branches, loaded, failed := s.serviceEditorBranchChoices(remote)
-	if !loaded && !failed && state.choicesError == "" && (state.section == "git" || state.section == "modules") {
-		s.requestServiceRepositoryChoices(remote, false)
+func (s *app) renderServiceEditorBranchInput(p palette, state *serviceEditorState, value *string, title, key string) {
+	changed := s.desktopState().changes
+	soleRemote := func() string {
+		_ = changed.Get()
+		return soleGitRemote(state.remotes)
 	}
-	ui.Column(c).Gap(5).Children(func() {
-		label(c, title, 11, p.muted)
-		combo := ui.ComboboxBase(c.Key(key), value)
-		combo.Input.FillWidth().Height(38).Padding(10, 30, 10, 10).Placeholder("remote/branch").Background(p.surface).Border(1, p.line).Radius(7).Label(title)
-		combo.Input.Draw(func(draw *ui.Painter, rect ui.Rect) {
-			var arrow ui.Path
-			arrow.MoveTo(rect.X+rect.W-21, rect.Y+17).LineTo(rect.X+rect.W-17, rect.Y+21).LineTo(rect.X+rect.W-13, rect.Y+17)
-			draw.StrokePath(&arrow, 1.5, p.muted)
-		})
+	input := ui.NewSignal(displayGitRemoteRef(*value, soleRemote()))
+	ui.Watch(changed.Get, func(_, _ uint64) {
+		input.Set(displayGitRemoteRef(*value, soleRemote()))
+	})
+	remote := func() string {
+		return firstNonEmpty(soleRemote(), branchRemote(input.Get()))
+	}
+	ui.Watch(func() string {
+		r := remote()
+		_, loaded, failed := s.serviceEditorBranchChoices(r)
+		if r == "" || loaded || failed || state.choicesError != "" || (state.section != "git" && state.section != "modules") {
+			return ""
+		}
+		return r
+	}, func(r, _ string) {
+		if r != "" {
+			s.requestServiceRepositoryChoices(r, false)
+			s.refreshDesktop()
+		}
+	})
+	ui.Column().Style(style.Gap(5)).Children(func() {
+		label(title, 11, p.muted)
+		combo := ui.ComboboxBase(input).HighlightFirstOnType()
+		combo.Input.Placeholder(func() string {
+			if soleRemote() != "" {
+				return "分支名"
+			}
+			return "remote/branch"
+		}).ReadOnly(func() bool { _ = changed.Get(); return state.choicesLoading && !state.remotesLoaded }).
+			Key(key).Label(title).OnChange(func() {
+			// Commit the edit or menu choice before a desktop refresh reads the draft.
+			qualified := qualifyGitBranchInput(input.Peek(), soleRemote())
+			if *value != qualified {
+				*value = qualified
+				state.draftRevision().Update(func(n uint64) uint64 { return n + 1 })
+			}
+		}).Style(style.Width(style.Fill), style.Height(38), style.Padding(0, 30, 0, 10),
+			style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(7))
+		drawTaskComboboxChevron(combo.Input.Element, p)
 		combo.Popup(func(panel ui.Element) {
-			panel.Padding(4).MaxHeight(240).Background(p.surface).Border(1, p.line).Radius(9).Shadow(0, 5, 16, 0, ui.RGBA(0, 0, 0, 0.14))
-			ui.Scroll(c).FillWidth().MaxHeight(228).Gap(2).Children(func() {
-				for _, branch := range branches {
-					if combo.Filtering() && !strings.Contains(strings.ToLower(branch), strings.ToLower(strings.TrimSpace(*value))) {
-						continue
+			panel.Style(style.Padding(4), style.MaxHeight(240), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(9),
+				style.Shadow(style.BoxShadow{Y: 5, Blur: 16, Color: style.RGBA(0, 0, 0, 0.14)}))
+			ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(228), style.Gap(2)).Children(func() {
+				choices := func() []string {
+					filter := strings.ToLower(strings.TrimSpace(combo.Filter()))
+					branches, _, _ := s.serviceEditorBranchChoices(remote())
+					names := make([]string, 0, len(branches))
+					for _, branch := range branches {
+						name := displayGitBranch(branch, soleRemote())
+						if strings.Contains(strings.ToLower(name), filter) {
+							names = append(names, name)
+						}
 					}
-					item := combo.Item(branch).FillWidth().Height(32).Padding(0, 9).Radius(6)
-					if item.Highlighted() {
-						item.Background(p.selected)
-					}
-					item.Children(func() { label(c, branch, 11, p.text).SingleLine() })
+					return names
 				}
+				ui.For(choices, func(name string) string { return name }, func(name string) {
+					combo.Item(name).Style(style.Width(style.Fill), style.Height(32), style.Padding(0, 9), style.Radius(6),
+						style.Checked(style.Background(p.selected))).
+						Children(func() { label(name, 11, p.text).Style(style.SingleLine(true)) })
+				})
 			})
 		})
-		if chosen, ok := combo.Chosen(); ok {
-			*value = chosen
-			state.activeRemote = branchRemote(chosen)
+		type status struct {
+			message string
+			failed  bool
 		}
-		if failed {
-			label(c, "本地分支读取失败，可在“更多”中刷新。", 10, p.amber)
-		} else if loaded && len(branches) == 0 {
-			label(c, "未发现本地分支，可手动输入。", 10, p.muted)
-		} else if state.choicesLoading && state.activeRemote == remote {
-			label(c, "读取本地分支…", 10, p.muted)
-		} else if containsString(state.pendingChoiceRemotes, remote) {
-			label(c, "等待读取本地分支…", 10, p.muted)
-		}
+		ui.DynamicOn(func() status {
+			r := remote()
+			branches, loaded, failed := s.serviceEditorBranchChoices(r)
+			switch {
+			case failed:
+				return status{"本地分支读取失败，可在“更多”中刷新。", true}
+			case loaded && len(branches) == 0:
+				return status{message: "未发现本地分支，可手动输入。"}
+			case state.choicesLoading && state.activeRemote == r:
+				return status{message: "读取本地分支…"}
+			case containsString(state.pendingChoiceRemotes, r):
+				return status{message: "等待读取本地分支…"}
+			}
+			return status{}
+		}, func(view status) {
+			if view.message == "" {
+				return
+			}
+			color := p.muted
+			if view.failed {
+				color = p.amber
+			}
+			label(view.message, 10, color)
+		})
 	})
 }
 
@@ -1184,14 +1410,14 @@ func (s *app) serviceEditorModuleText(module *serviceModuleDraft, field, initial
 	return s.serviceEditorText("module:"+module.id+":"+field, initial)
 }
 
-func (s *app) serviceEditorModuleField(c *ui.Context, p palette, module *serviceModuleDraft, key, title, initial string, multiline bool) {
+func (s *app) serviceEditorModuleField(p palette, module *serviceModuleDraft, key, title, initial string, multiline bool) {
 	value := s.serviceEditorModuleText(module, key, initial)
-	ui.Column(c).Gap(4).Children(func() {
-		label(c, title, 10, p.muted)
+	ui.Column().Style(style.Gap(4)).Children(func() {
+		label(title, 10, p.muted)
 		if multiline {
-			ui.TextArea(c.Key("service-editor-module-"+module.id+"-"+key), value).FillWidth().Height(72).Padding(9).Background(p.surface).Border(1, p.line).Radius(7)
+			ui.TextArea(serviceDraftSignal(s, value)).Key("service-editor-module-"+module.id+"-"+key).Style(style.Width(style.Fill), style.Height(72), style.Padding(9), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(7))
 		} else {
-			ui.TextInput(c.Key("service-editor-module-"+module.id+"-"+key), value).FillWidth().Height(36).Placeholder(title)
+			ui.TextInput(serviceDraftSignal(s, value)).Placeholder(title).Key("service-editor-module-"+module.id+"-"+key).Style(style.Width(style.Fill), style.Height(36))
 		}
 	})
 }
@@ -1200,31 +1426,31 @@ func (s *app) serviceCommandText(owner string, command *workspaceCommandDraft, f
 	return s.serviceEditorText(owner+":"+command.id+":"+field, initial)
 }
 
-func (s *app) serviceCommandField(c *ui.Context, p palette, owner string, command *workspaceCommandDraft, field, title, initial string, multiline bool) {
+func (s *app) serviceCommandField(p palette, owner string, command *workspaceCommandDraft, field, title, initial string, multiline bool) {
 	value := s.serviceCommandText(owner, command, field, initial)
-	ui.Column(c).Gap(4).Children(func() {
-		label(c, title, 10, p.muted)
+	ui.Column().Style(style.Gap(4)).Children(func() {
+		label(title, 10, p.muted)
 		if multiline {
-			ui.TextArea(c.Key("service-editor-"+owner+"-"+command.id+"-"+field), value).FillWidth().Height(74).Padding(9).Background(p.surface).Border(1, p.line).Radius(7)
+			ui.TextArea(serviceDraftSignal(s, value)).Key("service-editor-"+owner+"-"+command.id+"-"+field).Style(style.Width(style.Fill), style.Height(74), style.Padding(9), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(7))
 		} else {
-			ui.TextInput(c.Key("service-editor-"+owner+"-"+command.id+"-"+field), value).FillWidth().Height(36).Placeholder(title)
+			ui.TextInput(serviceDraftSignal(s, value)).Placeholder(title).Key("service-editor-"+owner+"-"+command.id+"-"+field).Style(style.Width(style.Fill), style.Height(36))
 		}
 	})
 }
 
-func (s *app) serviceCommandSwitch(c *ui.Context, p palette, owner string, command *workspaceCommandDraft, field, title string, initial bool) {
+func (s *app) serviceCommandSwitch(p palette, owner string, command *workspaceCommandDraft, field, title string, initial bool) {
 	value := s.serviceEditorBool(owner+":"+command.id+":"+field, initial)
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		label(c, title, 11, p.text).Grow(1)
-		ui.Switch(c.Key("service-editor-"+owner+"-"+command.id+"-"+field), value)
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		label(title, 11, p.text).Style(style.Grow(1))
+		ui.Switch(serviceDraftSignal(s, value), "").Key("service-editor-" + owner + "-" + command.id + "-" + field)
 	})
 }
 
-func (s *app) serviceCopyField(c *ui.Context, p palette, rule *copyRuleDraft, field, title, initial string) {
+func (s *app) serviceCopyField(p palette, rule *copyRuleDraft, field, title, initial string) {
 	value := s.serviceEditorText("copy:"+rule.id+":"+field, initial)
-	ui.Column(c).Gap(4).Children(func() {
-		label(c, title, 10, p.muted)
-		ui.TextInput(c.Key("service-editor-copy-"+rule.id+"-"+field), value).FillWidth().Height(36).Placeholder(title)
+	ui.Column().Style(style.Gap(4)).Children(func() {
+		label(title, 10, p.muted)
+		ui.TextInput(serviceDraftSignal(s, value)).Placeholder(title).Key("service-editor-copy-"+rule.id+"-"+field).Style(style.Width(style.Fill), style.Height(36))
 	})
 }
 
@@ -1555,14 +1781,15 @@ func (s *app) buildServiceEditorConfig() (map[string]any, error) {
 	name := strings.TrimSpace(*s.serviceEditorText("name", mapString(state.service, "displayName")))
 	masterBranch := strings.TrimSpace(*s.serviceEditorText("masterBranch", mapString(state.service, "masterBranch")))
 	testTagBaselineRef := strings.TrimSpace(*s.serviceEditorText("testTagBaselineRef", mapString(state.service, "testTagBaselineRef")))
+	soleRemote := soleGitRemote(state.remotes)
 	if serviceID == "" || repositoryID == "" || name == "" {
 		return nil, fmt.Errorf("服务 ID、名称和仓库均不能为空")
 	}
 	if masterBranch == "" || !validRemoteBranch(masterBranch) {
-		return nil, fmt.Errorf("主分支必须是 remote/branch 格式")
+		return nil, invalidServiceEditorBranch("主分支", soleRemote)
 	}
 	if testTagBaselineRef == "" || !validRemoteBranch(testTagBaselineRef) {
-		return nil, fmt.Errorf("测试 Tag 默认目标必须是 remote/branch 格式")
+		return nil, invalidServiceEditorBranch("测试 Tag 默认目标", soleRemote)
 	}
 	service["id"], service["repositoryId"], service["displayName"] = serviceID, repositoryID, name
 	service["masterBranch"], service["testTagBaselineRef"] = masterBranch, testTagBaselineRef
@@ -1625,13 +1852,13 @@ func (s *app) buildServiceEditorConfig() (map[string]any, error) {
 		} else {
 			branch := strings.TrimSpace(*s.serviceEditorText("module:"+id+":masterBranch", draft.masterBranch))
 			if !validRemoteBranch(branch) {
-				return nil, fmt.Errorf("模块 %s 主分支必须是 remote/branch 格式", name)
+				return nil, invalidServiceEditorBranch(fmt.Sprintf("模块 %s 主分支", name), soleRemote)
 			}
 			module["masterBranch"] = branch
 		}
 		draft.strategy = strategy
 		tag := s.readServiceModuleTagDraft(&draft)
-		target, err := tag.targetForSave()
+		target, err := tag.targetForSave(soleRemote)
 		if err != nil {
 			return nil, fmt.Errorf("模块 %s：%w", name, err)
 		}
@@ -1681,6 +1908,13 @@ func findServiceModuleDraft(modules []serviceModuleDraft, id string) *serviceMod
 func validRemoteBranch(value string) bool {
 	parts := strings.SplitN(strings.TrimSpace(value), "/", 2)
 	return len(parts) == 2 && strings.TrimSpace(parts[0]) != "" && strings.TrimSpace(parts[1]) != "" && !strings.ContainsAny(value, " \t\r\n")
+}
+
+func invalidServiceEditorBranch(field, soleRemote string) error {
+	if soleRemote != "" {
+		return fmt.Errorf("请填写有效的%s", field)
+	}
+	return fmt.Errorf("%s必须是 remote/branch 格式", field)
 }
 
 func (s *app) buildWorkspaceCommand(owner string, draft workspaceCommandDraft, module bool) (map[string]any, error) {

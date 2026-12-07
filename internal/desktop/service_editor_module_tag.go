@@ -6,6 +6,7 @@ import (
 
 	"silverwing-go/internal/domain"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -40,7 +41,7 @@ func (s *app) readServiceModuleTagDraft(module *serviceModuleDraft) serviceModul
 	}
 }
 
-func (d serviceModuleTagDraft) targetForSave() (*string, error) {
+func (d serviceModuleTagDraft) targetForSave(soleRemote string) (*string, error) {
 	switch domain.TagBuildMode(d.Mode) {
 	case domain.TagBuildCurrentBranch:
 		return nil, nil
@@ -50,7 +51,7 @@ func (d serviceModuleTagDraft) targetForSave() (*string, error) {
 		}
 		target := strings.TrimSpace(d.Target)
 		if !validRemoteBranch(target) {
-			return nil, fmt.Errorf("Tag 目标必须是 remote/branch 格式")
+			return nil, invalidServiceEditorBranch("Tag 目标", soleRemote)
 		}
 		if _, err := domain.ParseRemoteBranchRef(target); err != nil {
 			return nil, fmt.Errorf("Tag 目标分支：%w", err)
@@ -70,58 +71,76 @@ func (s *app) applyServiceModuleTagDraft(module *serviceModuleDraft, draft servi
 	*s.serviceEditorModuleText(module, "tagMessagePrefix", module.tagMessagePrefix) = draft.MessagePrefix
 }
 
-func (s *app) renderServiceModuleTagPopup(c *ui.Context, p palette, state *serviceEditorState, popup *serviceModulePopup) {
+func (s *app) renderServiceModuleTagPopup(p palette, state *serviceEditorState, popup *serviceModulePopup) {
 	draft := &popup.tag
-	switchRow := ui.Row(c.Key(popup.key+"-tag-enabled-row")).FillWidth().Gap(8).AlignItems(ui.Center).Padding(3, 0)
-	showDisabledDetails := ui.Local(switchRow, "show-disabled-details", func() bool { return false })
-	switchRow.Children(func() {
-		label(c, "启用测试 Tag", 12, p.text).Grow(1)
-		ui.Switch(c.Key(popup.key+"-tag-enabled"), &draft.Enabled).Label("启用测试 Tag")
-	})
-	// Keep correcting fields visible while the user finishes editing a rejected draft.
-	*showDisabledDetails = !draft.Enabled && (*showDisabledDetails || popup.err != "")
-	if !draft.Enabled && !*showDisabledDetails {
-		return
+	changed := s.desktopState().changes
+	enabled := serviceDraftSignal(s, &draft.Enabled)
+	mode := serviceDraftSignal(s, &draft.Mode)
+	inherit := serviceDraftSignal(s, &draft.InheritTarget)
+	ui.Row().Key(popup.key+"-tag-enabled-row").Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Padding(3, 0)).
+		Children(func() {
+			label("启用测试 Tag", 12, p.text).Style(style.Grow(1))
+			ui.Switch(enabled, "").Key(popup.key + "-tag-enabled").Label("启用测试 Tag")
+		})
+	// Keep rejected fields visible until the user has corrected the draft.
+	showDisabled := ui.NewSignal(false)
+	type validation struct {
+		enabled bool
+		error   string
+		version uint64
 	}
-
-	ui.Column(c).Gap(6).Children(func() {
-		label(c, "Tag 模式", 11, p.muted)
-		ui.Row(c).FillWidth().Wrap().Gap(6).Children(func() {
-			for _, choice := range []struct {
-				mode  domain.TagBuildMode
-				title string
-			}{
-				{domain.TagBuildMergeToTargetBranch, "合并到目标分支后构建"},
-				{domain.TagBuildCurrentBranch, "当前分支直接构建"},
-			} {
-				mode := string(choice.mode)
-				s.settingsChoice(c, p, popup.key+"-tag-mode-"+mode, choice.title, draft.Mode == mode, func() { draft.Mode = mode })
+	ui.Watch(func() validation {
+		_ = changed.Get()
+		return validation{enabled.Get(), popup.err, state.draftRevision().Get()}
+	}, func(snapshot, _ validation) {
+		showDisabled.Set(!snapshot.enabled && (showDisabled.Peek() || snapshot.error != ""))
+		if popup.err != "" {
+			if _, err := draft.targetForSave(soleGitRemote(state.remotes)); err == nil {
+				popup.err = ""
+				s.refreshDesktop()
 			}
+		}
+	})
+	ui.Show(func() bool { return enabled.Get() || showDisabled.Get() }, func() {
+		ui.Column().Style(style.Gap(6)).Children(func() {
+			label("Tag 模式", 11, p.muted)
+			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(6)).Children(func() {
+				for _, choice := range []struct {
+					mode  domain.TagBuildMode
+					title string
+				}{
+					{domain.TagBuildMergeToTargetBranch, "合并到目标分支后构建"},
+					{domain.TagBuildCurrentBranch, "当前分支直接构建"},
+				} {
+					key := string(choice.mode)
+					s.settingsBoundChoice(p, popup.key+"-tag-mode-"+key, choice.title,
+						func() bool { return mode.Get() == key }, func() { mode.Set(key) })
+				}
+			})
+		})
+		ui.Show(func() bool { return mode.Get() == string(domain.TagBuildMergeToTargetBranch) }, func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+				label("继承服务 Tag 目标", 11, p.text).Style(style.Grow(1))
+				ui.Switch(inherit, "").Key(popup.key + "-tag-inherit").Label("继承服务 Tag 目标")
+			})
+			ui.Show(inherit, func() {
+				ui.Text(func() string {
+					_ = changed.Get()
+					target := mapString(state.service, "testTagBaselineRef")
+					if edited := s.inputs[s.serviceEditorKey("testTagBaselineRef")]; edited != nil {
+						target = *edited
+					}
+					return "当前继承：" + displayGitRemoteRef(target, soleGitRemote(state.remotes))
+				}).Style(style.FontSize(10), style.TextColor(p.muted))
+			}, func() {
+				s.renderServiceEditorBranchInput(p, state, &draft.Target, "Tag 目标分支", popup.key+"-tag-target")
+			})
+		})
+		ui.Column().Style(style.Gap(4)).Children(func() {
+			const title = "Tag 信息前缀"
+			label(title, 11, p.muted)
+			ui.TextInput(serviceDraftSignal(s, &draft.MessagePrefix)).Placeholder(title).Key(popup.key+"-tag-prefix").
+				Style(style.Width(style.Fill), style.Height(36)).Label(title)
 		})
 	})
-	if draft.Mode == string(domain.TagBuildMergeToTargetBranch) {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			label(c, "继承服务 Tag 目标", 11, p.text).Grow(1)
-			ui.Switch(c.Key(popup.key+"-tag-inherit"), &draft.InheritTarget).Label("继承服务 Tag 目标")
-		})
-		if draft.InheritTarget {
-			target := mapString(state.service, "testTagBaselineRef")
-			if edited := s.inputs[s.serviceEditorKey("testTagBaselineRef")]; edited != nil {
-				target = *edited
-			}
-			label(c, "当前继承："+target, 10, p.muted)
-		} else {
-			s.renderServiceEditorBranchInput(c, p, state, &draft.Target, "Tag 目标分支", popup.key+"-tag-target")
-		}
-	}
-	ui.Column(c).Gap(4).Children(func() {
-		const title = "Tag 信息前缀"
-		label(c, title, 11, p.muted)
-		ui.TextInput(c.Key(popup.key+"-tag-prefix"), &draft.MessagePrefix).FillWidth().Height(36).Placeholder(title).Label(title)
-	})
-	if popup.err != "" {
-		if _, err := draft.targetForSave(); err == nil {
-			popup.err = ""
-		}
-	}
 }

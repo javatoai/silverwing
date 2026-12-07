@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,7 +22,7 @@ func TestEditorHeadingNavigationPreservesBufferModeSourceAndHistory(t *testing.T
 			if err := state.SetMode(mode); err != nil {
 				t.Fatal(err)
 			}
-			view := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, state, EditorOptions{}).Fill() }, 700, 350)
+			view := ui.NewTester(func() { MarkdownEditor(state, EditorOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 700, 350)
 			before := state.Snapshot()
 			if err := state.RevealLocation(0, 0, "api-v2--notes"); err != nil {
 				t.Fatal(err)
@@ -34,7 +35,7 @@ func TestEditorHeadingNavigationPreservesBufferModeSourceAndHistory(t *testing.T
 			if state.NativeState().Buffer() != buffer || state.Mode() != mode || state.Snapshot() != before {
 				t.Fatal("navigation replaced the buffer, mode, version or original bytes")
 			}
-			if mode == Preview && state.reader.scroll.Y <= 0 {
+			if mode == Preview && state.reader.scroll.Y() <= 0 {
 				t.Fatal("preview heading was not revealed in the viewport")
 			}
 			if !buffer.Undo() || buffer.OriginalText() != source {

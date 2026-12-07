@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/workspace"
@@ -13,11 +14,11 @@ import (
 
 func compactFilePreviewTester(state *workspaceHistoryState, width int, dark bool) *ui.Tester {
 	s := &app{}
-	return ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(8).Gap(7).Children(func() {
-			s.renderWorkspaceReviewPreview(c, setTheme(c, dark), state, "compact-preview-test")
+	return ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(8), style.Gap(7)).Children(func() {
+			s.renderWorkspaceReviewPreview(setTheme(dark), state, "compact-preview-test")
 		})
-	}, width, 540)
+	}, float32(width), 540)
 }
 
 func TestWorkspaceFileDiffHeaderUsesTwoWideRowsAndKeepsNarrowActions(t *testing.T) {
@@ -77,17 +78,17 @@ func TestWorkspaceFileDiffHeaderUsesTwoWideRowsAndKeepsNarrowActions(t *testing.
 // its allocated width; normal button backgrounds could hide that overdraw.
 func TestWorkspaceCompactSourceCaptionsDoNotPaintIntoActions(t *testing.T) {
 	state := &workspaceHistoryState{DiffBaseLabel: "release/" + strings.Repeat("m", 45), DiffTargetLabel: "release/" + strings.Repeat("n", 65)}
-	var background ui.Color
+	var background style.Color
 	var requiredWidth float32
-	view := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
+	view := ui.NewTester(func() {
+		p := setTheme(false)
 		background = p.soft
-		requiredWidth, _ = c.MeasureText(0, ui.Span{Text: state.DiffBaseLabel, Size: 10})
-		ui.Column(c).Fill().Background(p.surface).Children(func() {
-			workspaceDiffHeader(c, p, state, nil, .5, func(float32) {
-				ui.Box(c).Width(110).Height(24).Shrink(0).Label("导航空位")
+		requiredWidth = ui.ShapeRichText([]ui.Span{{Text: state.DiffBaseLabel}}, style.FontSize(10), 0).Width
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.surface)).Children(func() {
+			workspaceDiffHeader(p, state, nil, func() float32 { return .5 }, func(func() float32) {
+				ui.Box().Style(style.Width(110), style.Height(24), style.NoShrink(true)).Label("导航空位")
 			}, func() {
-				ui.Box(c).Width(110).Height(24).Shrink(0).Label("阅读空位")
+				ui.Box().Style(style.Width(110), style.Height(24), style.NoShrink(true)).Label("阅读空位")
 			})
 		})
 	}, 1000, 120)
@@ -128,6 +129,7 @@ func TestWorkspaceCompactHeaderKeepsSingleFileAndPendingBranches(t *testing.T) {
 	state.SelectedOldPath, state.SelectedPath = "old.java", "new.java"
 	state.SelectedKind = domain.WorkspaceGitRenamed
 	state.PreviewLoading = true
+	state.publishHistoryView()
 	view.Frame()
 	if !view.HasText("old.java → new.java") || !view.HasText("正在读取 Diff…") || view.HasText("左右对比") {
 		t.Fatal("pending renamed file lost its identity or exposed stale view controls")

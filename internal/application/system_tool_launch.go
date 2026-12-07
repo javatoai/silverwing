@@ -33,7 +33,7 @@ func (e *DevelopmentToolUnavailableError) Error() string {
 	if name == "" {
 		name = string(e.Tool)
 	}
-	const settings = "请在设置的「工具与连接 → 编辑器与 IDE」中配置。"
+	const settings = "请在「设置 → 编辑器与 IDE」中配置。"
 	if name == "" {
 		return "尚未选择开发工具。" + settings
 	}

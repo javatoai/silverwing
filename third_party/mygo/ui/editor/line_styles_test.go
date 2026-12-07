@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,7 +26,7 @@ func (ct *editorTest) styledFrames() {
 // and the lines after it follow, and the style moves with its line.
 func TestLineStylesGeometry(t *testing.T) {
 	ct := newEditorTest(t, "", "one\nheading\nlast")
-	ct.st.SetLineStyles([]LineStyle{{Line: 1, Font: ui.Font{Size: 28}, LineHeight: 1.5}})
+	ct.st.SetLineStyles([]LineStyle{{Line: 1, Font: Font{Size: 28}, LineHeight: 1.5}})
 	ct.styledFrames()
 	ed := &ct.st.ed
 	v := &ed.view
@@ -68,9 +69,9 @@ func TestLineStylesGeometry(t *testing.T) {
 func TestLineStylesWrapAndReplacements(t *testing.T) {
 	ct := newEditorTest(t, "", "first\n"+strings.Repeat("heading ", 30)+"\nlast")
 	ct.st.SoftWrap = true
-	ct.st.SetLineStyles([]LineStyle{{Line: 1, Font: ui.Font{Size: 30}}})
-	ct.st.SetReplacements([]Replacement{{Start: 6, End: 13, Content: func(c *ui.Context, e ui.Element, _ Replacement) {
-		e.Children(func() { ui.Text(c, "H") })
+	ct.st.SetLineStyles([]LineStyle{{Line: 1, Font: Font{Size: 30}}})
+	ct.st.SetReplacements([]Replacement{{Start: 6, End: 13, Content: func(e ui.Element, _ Replacement) {
+		e.Children(func() { ui.Text("H") })
 	}}})
 	ct.styledFrames()
 	v := &ct.st.ed.view
@@ -116,7 +117,7 @@ func TestLineStylesHeightsAgree(t *testing.T) {
 // Setting styles again lays out again only the lines whose style changed.
 func TestLineStylesKeepLayouts(t *testing.T) {
 	ct := newEditorTest(t, "", "one\ntwo\nthree")
-	styles := []LineStyle{{Line: 0, Font: ui.Font{Size: 20}}, {Line: 1, Font: ui.Font{Size: 25}}}
+	styles := []LineStyle{{Line: 0, Font: Font{Size: 20}}, {Line: 1, Font: Font{Size: 25}}}
 	ct.st.SetLineStyles(styles)
 	ct.styledFrames()
 	before := ct.st.ed.view.line(0)
@@ -136,7 +137,7 @@ func TestLineStylesKeepLayouts(t *testing.T) {
 // A folded styled line takes no height.
 func TestLineStylesFolded(t *testing.T) {
 	ct := newEditorTest(t, "go", "func a() {\n\txx()\n}\nz")
-	ct.st.SetLineStyles([]LineStyle{{Line: 1, Font: ui.Font{Size: 50}}})
+	ct.st.SetLineStyles([]LineStyle{{Line: 1, Font: Font{Size: 50}}})
 	ct.styledFrames()
 	ct.st.Fold(0)
 	ct.styledFrames()
@@ -148,7 +149,7 @@ func TestLineStylesFolded(t *testing.T) {
 // A styled line keeps its syntax colors.
 func TestLineStylesTokens(t *testing.T) {
 	ct := newEditorTest(t, "go", "package a\n// a comment\nvar x = 1\n")
-	ct.st.SetLineStyles([]LineStyle{{Line: 1, Font: ui.Font{Size: 26}}})
+	ct.st.SetLineStyles([]LineStyle{{Line: 1, Font: Font{Size: 26}}})
 	ct.styledFrames()
 	if l := ct.st.ed.view.line(1); len(l.toks) == 0 {
 		t.Fatal("the styled line has no tokens")
@@ -158,10 +159,10 @@ func TestLineStylesTokens(t *testing.T) {
 // The gutter numbers a styled line in the editor's font, on the baseline
 // of its first row.
 func TestLineStylesGutterBaseline(t *testing.T) {
-	theme := &Theme{Background: ui.RGB(255, 255, 255), LineNumber: ui.RGB(255, 0, 0), ActiveLineNumber: ui.RGB(255, 0, 0), Text: ui.RGB(0, 0, 0)}
+	theme := &Theme{Background: style.RGB(255, 255, 255), LineNumber: style.RGB(255, 0, 0), ActiveLineNumber: style.RGB(255, 0, 0), Text: style.RGB(0, 0, 0)}
 	ct := newEditorTest(t, "", "x\n1111\nz")
 	ct.st.Theme, ct.st.NoActiveLine = theme, true
-	ct.st.SetLineStyles([]LineStyle{{Line: 1, Font: ui.Font{Size: 40}}})
+	ct.st.SetLineStyles([]LineStyle{{Line: 1, Font: Font{Size: 40}}})
 	ct.styledFrames()
 	ed := &ct.st.ed
 	img := ct.tt.Image()
@@ -195,10 +196,60 @@ func TestLineStylesGutterBaseline(t *testing.T) {
 	}
 }
 
+// Reveal and all centering paths use the styled row's full height, not
+// the editor's default row height. Oversized rows center at their top.
+func TestLineStylesCaretRevealAndCenter(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		height float32
+	}{{"fits", 120}, {"small_margin", 360}, {"taller_than_viewport", 600}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ct := newEditorTest(t, "", strings.Repeat("top\n", 20)+"heading\n"+strings.Repeat("end\n", 100))
+			ct.st.ScrollMargin = 3
+			ct.st.SetLineStyles([]LineStyle{{Line: 20, Font: Font{Size: 40}, LineHeight: tc.height / 40}})
+			ct.styledFrames()
+			ed := &ct.st.ed
+			at := ct.st.Buffer.Offset(Pos{Line: 20})
+			top := float64(20 * ed.view.lineHeight)
+			cr, ok := ed.caretRect(at)
+			if !ok || cr.H != tc.height || float64(cr.Y) != top {
+				t.Fatalf("styled caret %+v (%v), want height %v at %v", cr, ok, tc.height, top)
+			}
+			ct.st.Select(at, at)
+			ct.styledFrames()
+			margin := min(3*ed.view.lineHeight, max(0, (ed.viewH-min(tc.height, ed.viewH))/2))
+			if want := top + float64(tc.height+margin-ed.viewH); ed.scrollY != want {
+				t.Fatalf("reveal scrolled to %v, want %v for the whole styled row and margin %v", ed.scrollY, want, margin)
+			}
+			center := max(0, (ed.viewH-tc.height)/2)
+			want := top - float64(center)
+			ct.run(ScrollCursorCenter)
+			if ed.scrollY != want {
+				t.Fatalf("center command scrolled to %v, want %v", ed.scrollY, want)
+			}
+			ct.st.SetScrollY(0)
+			ed.reveal = revealCenter
+			ct.styledFrames()
+			if ed.scrollY != want {
+				t.Fatalf("center reveal scrolled to %v, want %v", ed.scrollY, want)
+			}
+			ct.st.Select(0, 0)
+			ct.st.SetScrollY(0)
+			ct.styledFrames()
+			ct.run(GoToLine)
+			ed.goTo.text = "21" // Go-to line numbers start at 1.
+			ct.styledFrames()
+			if ed.goTo.preview != 20 || ed.scrollY != want || ct.st.Cursor() != 0 {
+				t.Fatalf("go-to preview %d at %v (caret %d), want line 20 at %v without moving the caret", ed.goTo.preview, ed.scrollY, ct.st.Cursor(), want)
+			}
+		})
+	}
+}
+
 // Another buffer takes none of the styles of the last.
 func TestLineStylesNewBuffer(t *testing.T) {
 	ct := newEditorTest(t, "", "one\ntwo")
-	ct.st.SetLineStyles([]LineStyle{{Line: 1, Font: ui.Font{Size: 30}}})
+	ct.st.SetLineStyles([]LineStyle{{Line: 1, Font: Font{Size: 30}}})
 	ct.styledFrames()
 	ct.st.Buffer = NewBuffer("a\nb\nc")
 	ct.styledFrames()

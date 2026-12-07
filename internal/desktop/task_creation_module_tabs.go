@@ -2,8 +2,10 @@ package desktop
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -48,42 +50,77 @@ func (state *taskCreationState) closeTaskCreationModulePicker(serviceID, moduleI
 	}
 }
 
-func (s *app) renderTaskCreationModuleTabs(c *ui.Context, p palette, serviceID string, selected int) {
+func (s *app) renderTaskCreationModuleTabs(p palette, serviceID string) {
+	ctx := ui.Current()
 	state := s.taskUnit.state.taskCreation
-	ids, drafts := state.moduleOrder[serviceID], state.moduleData[serviceID]
-	labels := taskCreationModuleTabLabels(ids, drafts)
-	previous := selected
-	var tabs ui.TabsParts
-	ui.ScrollHorizontal(c.Key("task-create-module-tab-scroll")).FillWidth().MinWidth(0).Height(44).Shrink(0).Padding(2, 2, 8).Children(func() {
-		tabs = ui.TabsBase(c.Key("task-create-module-tabs"), &selected, len(ids))
-		tabs.List.Gap(4).Label("模块页签").Children(func() {
-			for i, id := range ids {
-				title := labels[i]
-				c.Key("task-create-module-tab-" + id)
-				tab := tabs.Tab(i).Height(34).MaxWidth(220).Padding(0, 12).Radius(8).Label(title).Tooltip(title).FocusRing(true)
-				foreground, weight := p.muted, 500
-				if i == selected {
-					tab.Background(p.selected)
-					foreground, weight = p.blue, 600
-					if s.dark {
-						foreground = p.text
+	view := state.view
+	ui.DynamicOn(func() string {
+		_ = view.revision.Get()
+		return strings.Join(state.moduleOrder[serviceID], "\x00")
+	}, func(_ string) {
+		ids, drafts := state.moduleOrder[serviceID], state.moduleData[serviceID]
+		if len(ids) == 0 {
+			return
+		}
+		index := func() int {
+			return max(0, slices.Index(ids, state.selectedModuleIDs[serviceID]))
+		}
+		selected := ui.NewSignal(index())
+		ui.Watch(func() int { _ = view.revision.Get(); return index() }, func(next, _ int) { selected.Set(next) })
+		ui.ScrollView().Key("task-create-module-tab-scroll").Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX),
+			style.Width(style.Fill), style.MinWidth(0), style.Height(44), style.NoShrink(true), style.Padding(2, 2, 8),
+		).Children(func() {
+			tabs := ui.TabsBase(selected)
+			tabs.List.Key("task-create-module-tabs").Style(style.Direction(style.Horizontal), style.Gap(4)).Label("模块页签").
+				OnChange(func() {
+					next := selected.Peek()
+					if next >= 0 && next < len(ids) && next != index() {
+						s.syncTaskCreationModuleDraft(serviceID, drafts[ids[index()]])
+						s.selectTaskCreationModule(serviceID, ids[next])
+						s.taskCreationViewChanged()
 					}
-				} else if tab.Hovered() {
-					tab.Background(p.soft)
+				}).Children(func() {
+				for i, id := range ids {
+					title := func() string {
+						_ = view.revision.Get()
+						return taskCreationModuleTabLabels(ids, drafts)[i]
+					}
+					foreground := func() style.Color {
+						if selected.Get() != i {
+							return p.muted
+						}
+						return style.LightDark(p.blue, p.text)
+					}
+					tab := tabs.Tab().Key("task-create-module-tab-"+id).Style(style.Height(34), style.MaxWidth(220),
+						style.Padding(0, 12), style.Radius(8), style.Hover(style.Background(p.soft)),
+						style.Checked(style.Background(p.selected)),
+					).Label(title).Tooltip(title).FocusRing(true).Children(func() {
+						ui.Text(title).Style(style.FontSize(12), style.TextColor(foreground), style.MinWidth(0), style.SingleLine(true),
+							style.FontWeight(func() style.Weight {
+								if selected.Get() == i {
+									return 600
+								}
+								return 500
+							}),
+						)
+					})
+					ui.Watch(func() bool {
+						_ = view.revision.Get()
+						return state.revealModuleTab && index() == i
+					}, func(reveal, _ bool) {
+						if reveal {
+							ctx.Post(func() {
+								if tab.Valid() && state.revealModuleTab && index() == i {
+									tab.ScrollIntoView(ui.ScrollIntoViewOptions{})
+									state.revealModuleTab = false
+								}
+							})
+						}
+					})
 				}
-				tab.Children(func() { label(c, title, 12, foreground).FontWeight(weight).MinWidth(0).SingleLine() })
-				if state.revealModuleTab && i == previous {
-					tab.ScrollIntoView()
-					state.revealModuleTab = false
-				}
-			}
+			})
 		})
 	})
-	if tabs.List.Changed() && selected != previous {
-		s.syncTaskCreationModuleDraft(serviceID, drafts[ids[previous]])
-		s.selectTaskCreationModule(serviceID, ids[selected])
-		c.Invalidate()
-	}
 }
 
 func taskCreationModuleTabLabels(ids []string, drafts map[string]*taskCreationModuleDraft) []string {

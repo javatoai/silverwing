@@ -19,6 +19,8 @@ const uatTestBatchID = "batch-for-uat"
 func uatBatchDesktopFixture(t *testing.T) (*app, *ui.Tester) {
 	t.Helper()
 	s, record := genbuTaskHistoryFixture(t, "tasks")
+	// The captured backend sees UAT dialog operations. Tag polling has its own fixtures.
+	s.ensureTagGenbuAutoProbeState().closed = true
 	updateCatalogRuntimeService(t, s, "s1", func(service *domain.ServiceConfig) { service.Enabled = true })
 	updateCatalogRuntimeService(t, s, "s2", func(service *domain.ServiceConfig) { service.Enabled = true })
 	record.BatchID = uatTestBatchID
@@ -27,11 +29,10 @@ func uatBatchDesktopFixture(t *testing.T) (*app, *ui.Tester) {
 	second.ID, second.ServiceID, second.ServiceName, second.ModuleID = "operation-18", "s2", "Second service", "main"
 	second.Tag = "3.3.13.beta-2"
 	s.snapshot.TagHistory = []application.TagRecord{record, second}
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.renderTagHistory(c, p)
-		s.renderTaskServiceDialog(c, p)
-		s.renderUATBatchDialog(c, p)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		s.renderTagHistory(p)
+		renderUATTestLayers(s, p)
 	}, 1000, 650)
 	return s, tester
 }
@@ -50,7 +51,7 @@ func uatBatchPreviewFixture(targets []uatBatchTarget) application.UATBatchReleas
 func TestUATBatchReceiptOpensEachServicePodsReadOnly(t *testing.T) {
 	s, tester := uatBatchDesktopFixture(t)
 	calls := genbuPendingReads(t, s)
-	tester.SetSize(360, 520)
+	tester.Resize(360, 520)
 	if err := tester.Click(uatBatchReleaseLabel + " · " + uatTestBatchID); err != nil {
 		t.Fatal(err)
 	}
@@ -63,15 +64,17 @@ func TestUATBatchReceiptOpensEachServicePodsReadOnly(t *testing.T) {
 	result.Items[0].Result.Status, result.Items[1].Result.Status = "submitted", "unknown"
 	result.Items[1].Error = "模拟回执待核实。"
 	s.finishUATBatchRelease(d, application.ActionResult{Data: result}, nil)
+	publishTagTestState(s)
 	tester.Frame()
 	captureDesktopTestFrame(t, tester, "uat-batch-receipt-pod-links-narrow")
 	d.rows[1].detail = strings.Repeat(result.Items[1].Error, 90)
+	publishTagTestState(s)
 	tester.Frame()
 	const scrollOffset = 5
-	if d.scroll.MaxY < scrollOffset {
+	if d.scroll.MaxY() < scrollOffset {
 		t.Fatal("receipt fixture must have scrollable overflow")
 	}
-	d.scroll.Y = scrollOffset
+	d.scroll.ScrollTo(0, scrollOffset)
 	tester.Frame()
 	for i, target := range d.targets {
 		if err := tester.Click("查看 Pod · " + target.service); err != nil {
@@ -93,12 +96,13 @@ func TestUATBatchReceiptOpensEachServicePodsReadOnly(t *testing.T) {
 			tester.Key(0, ui.KeyEscape)
 			tester.Frame()
 			if !tester.HasText("UAT 批量发布结果") || !tester.HasText("已提交") || !tester.HasText("结果待确认") ||
-				s.taskServicesUnit.uatBatchDialog != d || read.ctx.Err() != context.Canceled || len(calls) != 0 || d.scroll.Y != scrollOffset {
+				s.taskServicesUnit.uatBatchDialog != d || read.ctx.Err() != context.Canceled || len(calls) != 0 || d.scroll.Y() != scrollOffset {
 				t.Fatal("closing Pod details should restore the same receipt and cancel only the pod query")
 			}
 			continue
 		}
 		s.page = "settings"
+		s.refreshDesktop()
 		tester.Frame()
 		if s.taskServicesUnit.linked != nil || s.taskServicesUnit.uatBatchDialog != nil || read.ctx.Err() != context.Canceled {
 			t.Fatal("leaving the batch scope kept a stale Pod view, receipt, or query")
@@ -154,6 +158,7 @@ func TestUATBatchReleaseChecksThenSubmitsOnceAndRetainsDetachedResult(t *testing
 	result := uatBatchPreviewFixture(d.targets)
 	s.finishUATBatchPreview(d, application.ActionResult{Data: result}, nil)
 	submit := genbuAwaitRead(t, calls)
+	publishTagTestState(s)
 	tester.Frame()
 	submittedItems := submit.action.Payload["items"].([]application.UATBatchReleaseItem)
 	if submit.action.Kind != "tag.history.uat-batch-submit" || len(submittedItems) != 2 || !s.documentCloseOperationBusy() ||
@@ -162,6 +167,7 @@ func TestUATBatchReleaseChecksThenSubmitsOnceAndRetainsDetachedResult(t *testing
 		t.Fatal("precheck details were shown or exact batch did not automatically submit")
 	}
 	s.page = "settings"
+	publishTagTestState(s)
 	tester.Frame()
 	if s.taskServicesUnit.uatBatchDialog != nil || submit.ctx.Err() != nil || s.taskServicesUnit.uatBatchSubmission != d {
 		t.Fatal("leaving Tag closed the write, or retained the old dialog")
@@ -173,6 +179,7 @@ func TestUATBatchReleaseChecksThenSubmitsOnceAndRetainsDetachedResult(t *testing
 		t.Fatal("detached batch receipt lost its actual per-item outcomes")
 	}
 	s.page = "tasks"
+	publishTagTestState(s)
 	tester.Frame()
 	if !tester.HasText(uatBatchReleaseLabel) || tester.HasText("查看发布结果") || tester.HasText("UAT 批量发布结果") || len(calls) != 0 {
 		t.Fatal("Tag history kept the retired result action or reopened a stale dialog")
@@ -182,6 +189,7 @@ func TestUATBatchReleaseChecksThenSubmitsOnceAndRetainsDetachedResult(t *testing
 func TestUATBatchReleaseRequiresAllItemsAndUsesInlineActionForOneRow(t *testing.T) {
 	s, tester := uatBatchDesktopFixture(t)
 	s.snapshot.TagHistory[1].GenbuStatus.Build = domain.GenbuBuilding
+	publishTagTestState(s)
 	tester.Frame()
 	header := uatBatchReleaseLabel + " · " + uatTestBatchID
 	button, exists := tester.Find(header)
@@ -191,12 +199,13 @@ func TestUATBatchReleaseRequiresAllItemsAndUsesInlineActionForOneRow(t *testing.
 	if !tester.HasText("Second service · Genbu 构建尚未成功") {
 		t.Fatal("disabled batch did not identify the affected service")
 	}
-	tester.ClickAt(button.X+button.W/2, button.Y+button.H/2)
+	tester.ClickAt(ui.Point{X: button.X + button.W/2, Y: button.Y + button.H/2})
 	if s.taskServicesUnit.uatBatchDialog != nil {
 		t.Fatal("batch with an ineligible item could proceed")
 	}
 	s.snapshot.TagHistory[1].BatchID = ""
-	tester.SetSize(360, 650)
+	publishTagTestState(s)
+	tester.Resize(360, 650)
 	tester.Frame()
 	if _, ok := tester.Find(uatBatchReleaseLabel + " · " + s.snapshot.TagHistory[1].ID); ok {
 		t.Fatal("a standalone non-batch record showed a batch action")
@@ -218,12 +227,12 @@ func TestUATBatchReleaseRequiresAllItemsAndUsesInlineActionForOneRow(t *testing.
 
 func TestUATBatchReleaseUsesAllRecordsWhenTagHistoryIsFiltered(t *testing.T) {
 	s, _ := uatBatchDesktopFixture(t)
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
 		state := s.ensureTagHistoryView()
 		groups := filterTagHistory(s.taskTagHistoryRecords(state.TaskID), "A service", false)
-		s.renderTagHistoryGroup(c, p, state, groups[0], false)
-		s.renderUATBatchDialog(c, p)
+		s.renderTagHistoryGroup(p, state, groups[0], func() bool { return false })
+		renderUATTestLayers(s, p)
 	}, 360, 520)
 	tester.Frame()
 	if tester.HasText("Second service") || tester.HasText("批次记录不完整") {
@@ -245,6 +254,7 @@ func TestUATBatchReleaseOmitsServicesWithGenbuProbeDisabled(t *testing.T) {
 	s.snapshot.TagHistory[1].GenbuStatus.UAT = domain.GenbuSuccess
 	*s.input(tagGenbuErrorKey(second.ID), "") = "fixture previous query failure"
 	updateCatalogRuntimeService(t, s, second.ServiceID, func(service *domain.ServiceConfig) { service.GenbuProbeEnabled = false })
+	publishTagTestState(s)
 	tester.Frame()
 	_, successBadge := tester.Find("UAT 成功")
 	if !tester.HasText(first.Tag) || !tester.HasText(second.Tag) || !tester.HasText("UAT 未开始") || successBadge ||
@@ -264,12 +274,12 @@ func TestUATBatchReleaseOmitsServicesWithGenbuProbeDisabled(t *testing.T) {
 		t.Fatal("the only participating Tag is already available in its row")
 	}
 
-	filtered := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
+	filtered := ui.NewTester(func() {
+		p := setTheme(false)
 		state := s.ensureTagHistoryView()
 		groups := filterTagHistory(s.taskTagHistoryRecords(state.TaskID), second.ServiceName, false)
-		s.renderTagHistoryGroup(c, p, state, groups[0], false)
-		s.renderUATBatchDialog(c, p)
+		s.renderTagHistoryGroup(p, state, groups[0], func() bool { return false })
+		renderUATTestLayers(s, p)
 	}, 360, 520)
 	reads := genbuPendingReads(t, s)
 	filtered.Frame()
@@ -289,6 +299,7 @@ func TestUATBatchReleaseOmitsServicesWithGenbuProbeDisabled(t *testing.T) {
 	}
 
 	updateCatalogRuntimeService(t, s, first.ServiceID, func(service *domain.ServiceConfig) { service.GenbuProbeEnabled = false })
+	publishTagTestState(s)
 	tester.Frame()
 	if preview.ctx.Err() != context.Canceled || s.taskServicesUnit.uatBatchDialog != nil {
 		t.Fatal("all services disabled while previewing kept the outdated batch dialog or request")
@@ -299,6 +310,7 @@ func TestUATBatchReleaseOmitsServicesWithGenbuProbeDisabled(t *testing.T) {
 
 	updateCatalogRuntimeService(t, s, first.ServiceID, func(service *domain.ServiceConfig) { service.GenbuProbeEnabled = true })
 	setTestPlatformSwitch(s, "genbu", false)
+	publishTagTestState(s)
 	tester.Frame()
 	if tester.HasText(uatBatchReleaseLabel) || tester.HasText("构建 成功") || tester.HasText("UAT 未开始") || !tester.HasText(first.Tag) || !tester.HasText(second.Tag) {
 		t.Fatal("global Genbu disable did not suppress service-level release actions and state")
@@ -325,6 +337,7 @@ func TestUATBatchReleaseAbortsOnBadPreviewOrChangedMembership(t *testing.T) {
 	s.previewUATBatchRelease(d)
 	checking := genbuAwaitRead(t, reads)
 	s.snapshot.TagHistory[1].Tag = "different-tag"
+	publishTagTestState(s)
 	tester.Frame()
 	s.finishUATBatchPreview(d, application.ActionResult{Data: preview}, nil)
 	if checking.ctx.Err() != context.Canceled || s.taskServicesUnit.uatBatchDialog != nil || s.taskServicesUnit.uatBatchSubmission != nil || len(reads) != 0 {
@@ -344,6 +357,7 @@ func TestUATBatchDefiniteAdmissionRejectionShowsUnsubmittedRows(t *testing.T) {
 		result.Items[i].Result = application.CLIUATOperationResult{Status: "not-sent"}
 	}
 	s.finishUATBatchRelease(d, application.ActionResult{Data: result}, errors.New("目标已变更"))
+	publishTagTestState(s)
 	tester.Frame()
 	if !tester.HasText("未提交") || !tester.HasText("目标已变更") || tester.HasText("结果待确认") || tester.HasText("查看 Pod") {
 		t.Fatal("definite batch rejection was shown as an uncertain write")

@@ -68,6 +68,7 @@ func runTaskCommentFixture(root string, args []string) int {
 		return 2
 	}
 	mode := string(read("mode"))
+	lostReceipt := mode == "lost-receipt" || mode == "lost-receipt-clock-skew"
 	switch args[0] + " " + args[1] {
 	case "config profile":
 		fmt.Println("fixture-profile")
@@ -81,7 +82,7 @@ func runTaskCommentFixture(root string, args []string) int {
 	case "workitem get":
 		return emit(map[string]string{"work_item_id": id, "project_key": key})
 	case "comment list":
-		if (mode == "readback-unavailable" || mode == "lost-receipt") && len(read("written")) > 0 {
+		if (mode == "readback-unavailable" || lostReceipt) && len(read("written")) > 0 {
 			return 3
 		}
 		return emit(map[string]any{"comments": comments, "pagination": map[string]any{"page_num": 1, "total": len(comments), "has_more": false}})
@@ -113,7 +114,15 @@ func runTaskCommentFixture(root string, args []string) int {
 		switch action {
 		case "create":
 			commentID = fmt.Sprint(len(comments) + 1)
-			comments = append(comments, taskCommentFixtureRow{commentID, body, author, time.Now().UTC().Format(time.RFC3339)})
+			createdAt := time.Now().UTC().Format(time.RFC3339)
+			if mode == "lost-receipt-clock-skew" {
+				started, err := time.Parse(time.RFC3339Nano, intent.StartedAt)
+				if err != nil {
+					return 2
+				}
+				createdAt = started.Add(-time.Second).In(time.FixedZone("Asia/Shanghai", 8*60*60)).Format("2006-01-02 15:04:05")
+			}
+			comments = append(comments, taskCommentFixtureRow{commentID, body, author, createdAt})
 		case "update":
 			found := false
 			for i := range comments {
@@ -134,7 +143,7 @@ func runTaskCommentFixture(root string, args []string) int {
 		if os.WriteFile(filepath.Join(root, "written"), []byte(commentID), 0o600) != nil {
 			return 2
 		}
-		if mode == "lost-receipt" {
+		if lostReceipt {
 			return 3
 		}
 		return emit(map[string]string{"comment_id": commentID})
@@ -229,7 +238,7 @@ func TestTaskRequirementCommentTransportKeepsIndependentCommentsAndUpdatesByID(t
 }
 
 func TestTaskRequirementCommentTransportRechecksUncertainResultOnly(t *testing.T) {
-	for _, fixture := range []struct{ mode, receipt string }{{"readback-unavailable", "2"}, {"lost-receipt", ""}} {
+	for _, fixture := range []struct{ mode, receipt string }{{"readback-unavailable", "2"}, {"lost-receipt", ""}, {"lost-receipt-clock-skew", ""}} {
 		t.Run(fixture.mode, func(t *testing.T) {
 			service, root, scope := newTaskCommentFixture(t)
 			before, err := json.Marshal([]taskCommentFixtureRow{{"1", taskCommentFixtureBody, scope.AuthorKey, time.Now().UTC().Format(time.RFC3339)}})
@@ -255,6 +264,38 @@ func TestTaskRequirementCommentTransportRechecksUncertainResultOnly(t *testing.T
 			var comments []taskCommentFixtureRow
 			if err != nil || json.Unmarshal(data, &comments) != nil || len(comments) != 2 || comments[1].Body != taskCommentFixtureBody {
 				t.Fatalf("check modified comments = %+v, %v", comments, err)
+			}
+		})
+	}
+}
+
+func TestMatchTaskRequirementCommentAllowsOnlyOneSecondClockSkew(t *testing.T) {
+	attempt := TaskRequirementCommentAttempt{Body: taskCommentFixtureBody, StartedAt: "2026-12-07T02:53:28.0478669Z", BeforeIDs: []string{"old"}}
+	comment := domain.RequirementComment{ID: "new", AuthorKey: "account-a", Content: attempt.Body, CreatedAt: "2026-12-07 10:53:27"}
+	if id, err := matchTaskRequirementComment([]domain.RequirementComment{comment}, "account-a", attempt); err != nil || id != comment.ID {
+		t.Fatalf("one-second clock skew prevented verified readback: %q, %v", id, err)
+	}
+	stale := comment
+	stale.CreatedAt = "2026-12-07 10:53:26"
+	old := comment
+	old.ID = "old"
+	second := comment
+	second.ID = "other-new"
+	second.CreatedAt = "2026-12-07 10:53:28"
+	noTime := comment
+	noTime.CreatedAt = ""
+	for _, test := range []struct {
+		name     string
+		comments []domain.RequirementComment
+	}{
+		{"stale", []domain.RequirementComment{stale}},
+		{"existing", []domain.RequirementComment{old}},
+		{"ambiguous", []domain.RequirementComment{comment, second}},
+		{"no-timestamp", []domain.RequirementComment{noTime}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if id, err := matchTaskRequirementComment(test.comments, "account-a", attempt); err == nil || id != "" {
+				t.Fatalf("unsafe readback candidate was accepted: %q, %v", id, err)
 			}
 		})
 	}

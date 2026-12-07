@@ -74,8 +74,6 @@ const (
 	wmXButtonDblClk      = 0x020D
 	wmAppCommand         = 0x0319
 	wmCaptureChanged     = 0x0215
-	wmSizing             = 0x0214
-	wmExitSizeMove       = 0x0232
 	wmImeSetContext      = 0x0281
 	wmImeChar            = 0x0286
 	wmGetObject          = 0x003D
@@ -125,6 +123,11 @@ type surface struct {
 	hwnd              uintptr
 
 	paintDC uintptr
+	// paint is what BeginPaint fills for the frame a WM_PAINT draws, on
+	// the heap, as the window procedure it calls may grow the stack;
+	// painting tells that it is in use.
+	paint    paintStruct
+	painting bool
 	// now tells that a frame draws at once: one a resize draws, or one
 	// FrameNow draws for a frame left to draw (platform.PacedSurface).
 	now      bool
@@ -148,7 +151,12 @@ type surface struct {
 	// finger (cancelPress): the mouse button's release that follows is
 	// its, and goes nowhere.
 	canceledUp bool
+	// ateUp is the mouse button release of an activation press
+	// WM_MOUSEACTIVATE ate (MA_ACTIVATEANDEAT), which goes nowhere.
+	ateUp uint32
 
+	// capture gives the content every key pressed first (CaptureKeys).
+	capture bool
 	// keyTaken tells that the content took the key down, whose
 	// WM_SYSCHAR then opens no menu.
 	keyTaken bool
@@ -238,28 +246,22 @@ func (s *surface) fit() {
 	procSetWindowPos.Call(s.hwnd, 0, 0, 0, uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top), swpNoZOrder|swpNoActivate)
 }
 
-// prepareGrowth draws the proposed live size before Windows enlarges the
-// parent. WM_SIZE arrives after that enlargement; allocating buffers and
-// laying out there lets DWM expose an area the old frame does not cover.
-// Keep both dimensions at least as large as the current client so a drag
-// growing one axis and shrinking the other never exposes the old parent.
-// The normal WM_SIZE fits the exact client bounds afterwards.
+// prepareGrowth sizes and paints the child before Windows applies the
+// proposed outer rectangle. The existing parent clips that frame until
+// then. During mixed-axis changes keep covering the old parent too.
 func (s *surface) prepareGrowth(proposed rect) {
 	var outer, client, child rect
 	procGetWindowRect.Call(s.w.hwnd, uintptr(unsafe.Pointer(&outer)))
 	procGetClientRect.Call(s.w.hwnd, uintptr(unsafe.Pointer(&client)))
 	procGetClientRect.Call(s.hwnd, uintptr(unsafe.Pointer(&child)))
-	w := max(client.Right, client.Right+(proposed.Right-proposed.Left)-(outer.Right-outer.Left))
-	h := max(client.Bottom, client.Bottom+(proposed.Bottom-proposed.Top)-(outer.Bottom-outer.Top))
-	if w <= client.Right && h <= client.Bottom || w == child.Right && h == child.Bottom {
+	w := client.Right + max(0, (proposed.Right-proposed.Left)-(outer.Right-outer.Left))
+	h := client.Bottom + max(0, (proposed.Bottom-proposed.Top)-(outer.Bottom-outer.Top))
+	if (w == client.Right && h == client.Bottom) || (w == child.Right && h == child.Bottom) {
 		return
 	}
-	// The child's WM_SIZE synchronously builds and presents a full frame
-	// at these bounds, still clipped to the parent's previous size.
+	// The child receives WM_SIZE and draws synchronously while still clipped.
 	procSetWindowPos.Call(s.hwnd, 0, 0, 0, uintptr(w), uintptr(h), swpNoZOrder|swpNoActivate)
 	if visible, _, _ := procIsWindowVisible.Call(s.hwnd); visible != 0 {
-		// Present queues work. Finish that work before returning the drag
-		// rectangle to Windows, so new client pixels already have content.
 		procDwmFlush.Call()
 	}
 }
@@ -298,13 +300,14 @@ func (s *surface) freeComp() {
 }
 
 func (s *surface) Size() (float64, float64, float64) {
+	fn := procGetClientRect.Addr()
 	var r rect
-	procGetClientRect.Call(s.hwnd, uintptr(unsafe.Pointer(&r)))
+	callN(fn, s.hwnd, uintptr(unsafe.Pointer(&r)))
 	return s.toDIP(r.Right - r.Left), s.toDIP(r.Bottom - r.Top), float64(s.dpi()) / 96
 }
 
 func (s *surface) RequestFrame() {
-	procInvalidateRectW.Call(s.hwnd, 0, 0)
+	callN(procInvalidateRectW.Addr(), s.hwnd, 0, 0)
 	if !s.hiddenFrame && s.unpainted() {
 		s.hiddenFrame = true
 		s.w.b.post(s.drawHidden)
@@ -347,10 +350,13 @@ func (s *surface) uncloak() {
 	if !s.cloaked {
 		return
 	}
-	s.cloaked = false
-	procKillTimer.Call(s.hwnd, timerUncloak)
 	off := int32(0)
-	procDwmSetWindowAttribute.Call(s.w.hwnd, dwmwaCloak, uintptr(unsafe.Pointer(&off)), unsafe.Sizeof(off))
+	hr, _, _ := procDwmSetWindowAttribute.Call(s.w.hwnd, dwmwaCloak, uintptr(unsafe.Pointer(&off)), unsafe.Sizeof(off))
+	if !failed(hr) {
+		s.cloaked = false
+		s.w.b.uncloaked = true
+		procKillTimer.Call(s.hwnd, timerUncloak)
+	}
 }
 
 // showing tells that Windows is about to show the window: while it is
@@ -618,6 +624,11 @@ func (s *surface) PresentPixels(pix []byte, stride, width, height int) {
 	}
 }
 
+// CaptureKeys gives the content every key pressed first: the shortcuts of
+// the menus run for none, and DefWindowProc gets no system key (Alt
+// opening the menu bar, F10, Alt+Space, Alt+F4).
+func (s *surface) CaptureKeys(on bool) { s.capture = on }
+
 func (s *surface) SetCursor(c platform.Cursor) {
 	s.cursor = c
 	var pt point
@@ -789,7 +800,36 @@ func (s *surface) pointer(kind platform.SurfaceEventKind, lp uintptr, button int
 	s.send(platform.SurfaceEvent{Kind: kind, X: s.toDIP(int32(x)), Y: s.toDIP(int32(y)), Button: button, Clicks: clicks, Mods: mods(), Pointer: pointer, Pressure: pressure})
 }
 
+// takeKeyboard gives the surface the keyboard as a press lands on it,
+// unless its window is not focusable: SetFocus would activate the window,
+// WS_EX_NOACTIVATE or not, and take the keyboard from the active window (#2462).
+func (s *surface) takeKeyboard() {
+	if !s.w.focusable() {
+		return
+	}
+	procSetFocus.Call(s.hwnd)
+}
+
+// eatActivationRelease remembers the release of an activation press
+// WM_MOUSEACTIVATE ate (MA_ACTIVATEANDEAT), so the release that follows
+// does not reach the content or an embedded web view as half a click.
+func (s *surface) eatActivationRelease(down uint16) {
+	s.ateUp = releaseMessage(down)
+}
+
 func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool) {
+	switch m {
+	case wmLButtonDown, wmLButtonDblClk, wmRButtonDown, wmRButtonDblClk, wmMButtonDown, wmMButtonDblClk, wmXButtonDown, wmXButtonDblClk, wmKillFocus:
+		s.ateUp = 0
+	case wmCaptureChanged:
+		if lp != hwnd {
+			s.ateUp = 0
+		}
+	}
+	if m != 0 && m == s.ateUp {
+		s.ateUp = 0
+		return 0, true
+	}
 	switch m {
 	case wmMouseMove, wmLButtonDown, wmLButtonDblClk, wmLButtonUp, wmRButtonDown, wmRButtonDblClk, wmRButtonUp,
 		wmMButtonDown, wmMButtonDblClk, wmMButtonUp, wmXButtonDown, wmXButtonDblClk, wmXButtonUp, wmMouseWheel, wmMouseHWheel:
@@ -798,13 +838,14 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		}
 	case wmTimer:
 		if wp == timerUncloak {
+			procKillTimer.Call(hwnd, timerUncloak)
 			s.uncloak()
 			return 0, true
 		}
 		if wp == timerWebView {
 			procKillTimer.Call(hwnd, timerWebView)
 			for _, v := range s.w.webViews {
-				if webViewBuilt && v.controller == 0 && v.webViewErr == nil {
+				if webViewBuilt && v.asksAgain() {
 					v.createWebView()
 				}
 			}
@@ -813,15 +854,29 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 	}
 	switch m {
 	case wmPaint:
-		var ps paintStruct
-		dc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		ps, nested := &s.paint, s.painting
+		var dc uintptr
+		if nested {
+			// A WM_PAINT within one, as of a modal loop, on memory of its
+			// own, which Call moves to the heap.
+			ps = new(paintStruct)
+			dc, _, _ = procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(ps)))
+		} else {
+			s.painting = true
+			dc = callN(procBeginPaint.Addr(), hwnd, uintptr(unsafe.Pointer(ps)))
+		}
 		s.paintDC = dc
 		// Frames that follow each other as the content asks for them may
 		// wait until the swap chain has room for one, or, drawn in memory,
 		// until the display's next refresh (AwaitRefresh).
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame, Paced: !s.now})
 		s.paintDC = 0
-		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		if nested {
+			procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(ps)))
+		} else {
+			callN(procEndPaint.Addr(), hwnd, uintptr(unsafe.Pointer(ps)))
+		}
+		s.painting = nested
 		if s.cloaked && s.drawn {
 			s.reveal()
 		}
@@ -896,7 +951,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		case wmMButtonDown, wmMButtonDblClk:
 			button = 2
 		}
-		procSetFocus.Call(hwnd)
+		s.takeKeyboard()
 		if s.buttons == 0 {
 			procSetCapture.Call(hwnd)
 		}
@@ -972,10 +1027,8 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 	case wmMouseWheel, wmMouseHWheel:
 		pt := point{int32(int16(loword(lp))), int32(int16(hiword(lp)))}
 		procScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&pt)))
-		delta := float64(int16(hiword(wp)))
 		ev := platform.SurfaceEvent{X: s.toDIP(pt.X), Y: s.toDIP(pt.Y), Mods: mods()}
-		ev = pointerWheelEvent(ev, m == wmMouseWheel, delta, wheelLines(), loword(wp)&0x0008 != 0) // MK_CONTROL
-		s.send(ev)
+		s.send(pointerWheelEvent(ev, m, wp, wheelLines()))
 		return 0, true
 	case wmSetCursor:
 		if loword(lp) == htClient {
@@ -1000,7 +1053,9 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		if modifierKey(wp) {
 			s.send(platform.SurfaceEvent{Kind: platform.ModifiersChanged, Mods: modifiers})
 		}
-		if s.menuShortcut(wp, false) {
+		// The shortcuts of the app's own items run before the content,
+		// unless it records the keys pressed (CaptureKeys).
+		if !s.capture && s.menuShortcut(wp, false) {
 			return 0, true
 		}
 		rawTaken := false
@@ -1011,12 +1066,12 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			rawTaken = s.rawKey(platform.RawKeyPressed, wp, lp, physical, modifiers)
 			s.keyTaken = rawTaken
 		}
-		if !s.keyTaken && s.menuShortcut(wp, true) {
+		if !s.keyTaken && !s.capture && s.menuShortcut(wp, true) {
 			return 0, true
 		}
 		// Alt+F4, Alt+Space and F10 keep working, and Alt the menu bar, unless
-		// the content took it as a key of its own.
-		return 0, m == wmKeyDown || rawTaken
+		// the content took it as a key of its own, or records the keys.
+		return 0, m == wmKeyDown || rawTaken || s.capture
 	case wmKeyUp, wmSysKeyUp:
 		modifiers := mods()
 		if modifierKey(wp) {
@@ -1034,13 +1089,16 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		} else {
 			rawTaken = s.rawKey(platform.RawKeyReleased, wp, lp, physical, modifiers)
 		}
-		return 0, m == wmKeyUp || rawTaken
+		// Alt let go of alone opens the menu bar, unless the content
+		// records the keys.
+		return 0, m == wmKeyUp || rawTaken || s.capture
 	case wmSysChar:
 		if s.menuRan {
 			return 0, true
 		}
-		if s.keyTaken {
-			// The content took Alt and the key, as a terminal does.
+		if s.keyTaken || s.capture {
+			// The content took Alt and the key, as a terminal does, or
+			// records the keys.
 			return 0, true
 		}
 		// Alt and a letter go to the window, which opens the menu of the
@@ -1141,19 +1199,20 @@ func imeString(himc, which uintptr) string {
 	return string(utf16.Decode(buf))
 }
 
-func pointerWheelEvent(ev platform.SurfaceEvent, vertical bool, delta float64, lines int, control bool) platform.SurfaceEvent {
-	ev.Kind, ev.Precise = platform.PointerScroll, int(delta)%120 != 0
-	// A system scroll line is 33 DIPs. Keep the distance for wheel-derived zoom
-	// events as well, so a control that leaves zoom unhandled can scroll.
-	distance := delta / 120 * float64(lines) * 33
-	if vertical {
-		ev.DY = -distance
+func pointerWheelEvent(ev platform.SurfaceEvent, message uint32, wp uintptr, lines int) platform.SurfaceEvent {
+	delta := int16(hiword(wp))
+	ev.Kind, ev.Precise = platform.PointerScroll, delta%120 != 0
+	// A system scroll line is 33 DIPs. Keep this distance on a
+	// wheel-derived pinch too, for controls that leave zoom unhandled.
+	dist := float64(delta) / 120 * float64(lines) * 33
+	if message == wmMouseWheel {
+		ev.DY = -dist
 	} else {
-		ev.DX = distance
+		ev.DX = dist
 	}
-	if vertical && ev.Precise && control {
+	if pinching(message, wp) {
 		ev.Kind = platform.PointerZoom
-		ev.Scale = math.Exp(delta / 120 * math.Ln2 / 3)
+		ev.Scale = math.Exp(float64(delta) / 120 * math.Ln2 / 3)
 	}
 	return ev
 }

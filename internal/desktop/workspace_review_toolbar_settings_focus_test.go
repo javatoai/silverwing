@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -15,11 +16,10 @@ import (
 func reviewToolbarTestPage(state *workspaceHistoryState, width int, dark bool) (*app, *ui.Tester) {
 	item := application.Workspace{ServiceID: state.ServiceID, ModuleID: state.ModuleID, Path: state.Path, Branch: "feature/" + strings.Repeat("long-branch-name-", 8)}
 	s := &app{page: "tasks", workspaceUnit: workspaceController{state: workspaceState{workspaceHistory: state}}, taskUnit: taskController{state: taskState{tasks: []task{{id: state.TaskID, path: `C:\synthetic\toolbar-task`, workspaces: []application.Workspace{item}}}}}}
-	return s, ui.NewTester(func(c *ui.Context) {
-		s.beginOverflowMenuFrame()
-		s.renderWorkspaceReviewPage(c, setTheme(c, dark))
-		s.endOverflowMenuFrame()
-	}, width, 680)
+	return s, ui.NewTester(func() {
+		ui.Current().SetMenuPresentation(ui.PopoverMenus)
+		s.renderWorkspaceReviewPage(setTheme(dark))
+	}, float32(width), 680)
 }
 
 func TestWorkspaceReviewToolbarStaysTopRightAndSingleRow(t *testing.T) {
@@ -64,7 +64,7 @@ func TestWorkspaceReviewToolbarStaysTopRightAndSingleRow(t *testing.T) {
 						captureDesktopTestFrame(t, tester, fmt.Sprintf("review-toolbar-%d-dark-%t", width, dark))
 					}
 					scope, _ := tester.Find("比较范围")
-					tester.Move(scope.X+scope.W/2, scope.Y+scope.H/2)
+					tester.MoveTo(scope.Center())
 					tester.Advance(650 * time.Millisecond)
 					_, fullTooltip := workspaceReviewComparisonSummary(state)
 					if _, found := tester.Find(fullTooltip); !found {
@@ -97,7 +97,8 @@ func TestWorkspaceReviewCompactModeAndCommitPickerRemainKeyboardReachable(t *tes
 		t.Fatal(err)
 	}
 	if len(state.CommitHashes) != 1 || state.CommitHashes[0] != "a" || !tester.Focused("比较模式") {
-		t.Fatal("commit selection or native opener focus changed in the compact toolbar")
+		t.Fatalf("commit selection or native opener focus changed in the compact toolbar: commits=%v focused=%t",
+			state.CommitHashes, tester.Focused("比较模式"))
 	}
 	tester.Key(0, ui.KeyTab)
 	if !tester.Focused("提交范围：提交 a") {
@@ -116,20 +117,21 @@ func TestWorkspaceReviewCompactModeAndCommitPickerRemainKeyboardReachable(t *tes
 func TestSettingsHelpUsesKeyboardFocusRingWithoutPointerBlueBorder(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dark-%t", dark), func(t *testing.T) {
-			var focusColor ui.Color
-			tester := ui.NewTester(func(c *ui.Context) {
-				p := setTheme(c, dark)
+			var focusColor style.Color
+			tester := ui.NewTester(func() {
+				c := ui.Current()
+				p := setTheme(dark)
 				focusColor = c.Theme().Focus.Over(p.bg)
-				ui.Column(c).Fill().Padding(32).Gap(16).Children(func() {
-					settingsHelpLabel(c, p, "功能", "仅查看说明", 12, 600)
-					ui.Button(c, "下一项")
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(32), style.Gap(16)).Children(func() {
+					settingsHelpLabel(p, "功能", "仅查看说明", 12, 600)
+					ui.Button("下一项")
 				})
 			}, 400, 240)
 			if err := tester.Click("功能说明"); err != nil {
 				t.Fatal(err)
 			}
 			button, _ := tester.Find("功能说明")
-			countColor := func(want ui.Color) int {
+			countColor := func(want style.Color) int {
 				near := func(a, b uint8) bool { return max(a, b)-min(a, b) <= 1 }
 				frame, count := tester.Image(), 0
 				for y := max(0, int(math.Floor(float64(button.Y)))-4); y < min(frame.Bounds().Max.Y, int(button.Y+button.H)+4); y++ {
@@ -150,7 +152,7 @@ func TestSettingsHelpUsesKeyboardFocusRingWithoutPointerBlueBorder(t *testing.T)
 			}
 			// A pointer click dismisses this anchor's tooltip until the pointer
 			// leaves. Start a fresh keyboard focus path, as the native help test.
-			tester.Move(390, 230)
+			tester.MoveTo(ui.Point{X: 390, Y: 230})
 			tester.Frame()
 			tester.Key(0, ui.KeyTab)
 			tester.Key(ui.Shift, ui.KeyTab)

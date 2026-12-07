@@ -1,36 +1,88 @@
 package desktop
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 )
 
 func TestMaterialsPreviewFallbackExplicitClickAndBusy(t *testing.T) {
+	const fileName = "中文 名称.unknown"
+	const openLabel = "使用系统应用打开"
 	for _, width := range []int{960, 1440} {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d-dark-%v", width, dark), func(t *testing.T) {
-				calls, busy := 0, false
-				tester := ui.NewTester(func(c *ui.Context) {
-					materialsPreviewFallback(c, setTheme(c, dark), "中文 名称.unknown", "此格式暂不支持预览", busy, func() { calls++ })
-				}, width, 650)
-				if calls != 0 || !tester.HasText("中文 名称.unknown") {
+				s, _, _ := materialsTextPreviewFixture(t, fileName, []byte{0, 1})
+				s.snapshot.Home = t.TempDir()
+				calls := make(chan application.Action, 2)
+				release := make(chan struct{})
+				s.backend = materialsLaneTestBackend{dispatch: func(ctx context.Context, action application.Action) (application.ActionResult, error) {
+					calls <- action
+					select {
+					case <-release:
+						return application.ActionResult{}, nil
+					case <-ctx.Done():
+						return application.ActionResult{}, ctx.Err()
+					}
+				}}
+				t.Cleanup(func() {
+					ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+					defer cancel()
+					if err := s.closeSystemOpenJobs(ctx); err != nil {
+						t.Error(err)
+					}
+				})
+				tester := ui.NewTester(func() {
+					s.renderMaterialsPreviewFallback(setTheme(dark), "此格式暂不支持预览")
+				}, float32(width), 650)
+				nameBounds, nameVisible := tester.Find(fileName)
+				if s.systemOpenJobs != nil || !nameVisible {
 					t.Fatal("render opened a file or omitted its name")
 				}
-				if err := tester.Click("使用系统应用打开"); err != nil {
+				if err := tester.Click(openLabel); err != nil {
 					t.Fatal(err)
 				}
-				if calls != 1 {
-					t.Fatal("explicit click did not open exactly once")
+				select {
+				case action := <-calls:
+					if action.Kind != "document.open" || action.Path != s.materialsUnit.state.documentPath || action.TaskID != s.taskUnit.currentTask().id {
+						t.Fatalf("explicit click dispatched the wrong action: %+v", action)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("explicit click did not dispatch system open")
 				}
-				busy = true
-				tester.Frame()
-				_ = tester.Click("使用系统应用打开")
-				if calls != 1 {
+				busy, ok := tester.AccessByRole(ui.RoleButton, openLabel)
+				if !ok || !busy.Disabled {
+					t.Fatalf("system open button was not disabled while its job ran: %+v", busy)
+				}
+				tester.ClickAt(busy.Bounds.Center())
+				if len(calls) != 0 {
 					t.Fatal("busy control launched again")
+				}
+				jobs := s.systemOpenJobs
+				jobs.mu.Lock()
+				request := jobs.opening
+				jobs.mu.Unlock()
+				if request == nil {
+					t.Fatal("system open job ended before the fixture released it")
+				}
+				close(release)
+				select {
+				case <-request.done:
+				case <-time.After(time.Second):
+					t.Fatal("system open job did not finish")
+				}
+				s.refreshDesktop()
+				tester.Frame()
+				if ready, ok := tester.AccessByRole(ui.RoleButton, openLabel); !ok || ready.Disabled {
+					t.Fatalf("system open button did not re-enable: %+v", ready)
+				}
+				if now, ok := tester.Find(fileName); !ok || now != nameBounds {
+					t.Fatalf("busy state moved the preview file name: %+v -> %+v", nameBounds, now)
 				}
 			})
 		}
@@ -72,8 +124,8 @@ func TestFailedMediaUsesSharedMaterialsFallback(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			s, _, _ := materialsTextPreviewFixture(t, "broken."+kind, []byte{0, 1})
 			s.materialsUnit.state.nativeMedia = &nativeMediaState{kind: kind, path: s.materialsUnit.state.documentPath, previewError: "文件损坏"}
-			tester := ui.NewTester(func(c *ui.Context) {
-				s.renderNativeMedia(c, setTheme(c, false), ui.Rect{W: 960, H: 650})
+			tester := ui.NewTester(func() {
+				s.renderNativeMedia(setTheme(false), ui.Rect{W: 960, H: 650})
 			}, 960, 650)
 			if !tester.HasText("使用系统应用打开") || !tester.HasText("无法预览此文件：文件损坏") {
 				t.Fatal("media failure omitted shared fallback")

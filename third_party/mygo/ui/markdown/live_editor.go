@@ -7,6 +7,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/reactive"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -22,6 +24,7 @@ type EditorOptions struct {
 	OnSave               func()
 	OnError              func(error)
 	OnPaste              func(plain bool) bool
+	OnLinkClick          func(parser.Inline, ui.Modifiers, ui.Element) bool
 	// InPlaceTables and RenderedLinks keep structured content visible while
 	// editing. Both use the root's existing input client and source Buffer.
 	InPlaceTables bool
@@ -34,7 +37,7 @@ type EditorOptions struct {
 	// The host retains image loading/permissions; ImageActions supplies optional
 	// selected-image controls without owning the source or input client.
 	InPlaceImages bool
-	ImageActions  func(*ui.Context, ImageInfo, ui.Element)
+	ImageActions  func(ImageInfo, ui.Element)
 	// ContinueBlocks enables source-preserving list and quote writing aids in
 	// live mode. SourceMode and the zero-value SDK options retain raw keys.
 	ContinueBlocks bool
@@ -71,10 +74,14 @@ type EditorState struct {
 	opts                                            EditorOptions
 	view                                            *viewState
 	client                                          editorInputClient
-	services                                        ui.Services
-	root                                            ui.Element
+	services                                        *ui.Context
+	root, content                                   ui.Element
 	rect                                            ui.Rect
-	scroll                                          ui.ScrollState
+	scroll                                          *ui.ScrollState
+	revision                                        *ui.Signal[uint64]
+	geometryRevision                                *ui.Signal[uint64]
+	projecting                                      bool
+	scrollBeforeLayout                              float32
 	runs                                            []*editorRun
 	lineMaps                                        map[int][]int
 	paragraphMaps                                   map[int]*editorParagraphMap
@@ -90,6 +97,7 @@ type EditorState struct {
 	composeStart, composeEnd                        int
 	composeSelected                                 ui.TextInputRange
 	composing                                       bool
+	committingComposition                           bool
 	pendingIME                                      bool
 	pendingIMERange                                 ui.TextInputRange
 	pendingIMEActualRange                           ui.TextInputRange
@@ -103,6 +111,7 @@ type EditorState struct {
 	omittedTableCell                                *editorTableHit
 	codeGaps                                        []*editorCodeGap
 	imageHits                                       []*editorImageHit
+	imagePress, previousImagePress                  ImageInfo
 	codeGapFocus                                    editorCodeGapFocus
 	fenceDrafts, parsedFenceDrafts                  []int
 	formatPending                                   bool
@@ -128,7 +137,8 @@ func NewEditorState(buffer *editor.Buffer) *EditorState {
 	if buffer == nil {
 		panic("markdown: NewEditorState requires a Buffer")
 	}
-	s := &EditorState{buffer: buffer, view: newState(), activeStart: -1, activeEnd: -1}
+	s := &EditorState{buffer: buffer, view: &viewState{}, scroll: ui.NewScrollState(), revision: ui.NewSignal(uint64(0)), geometryRevision: ui.NewSignal(uint64(0)), activeStart: -1, activeEnd: -1}
+	s.view.editor = s
 	s.client.state = s
 	s.snapshot = buffer.Snapshot()
 	s.source = s.snapshot.String()
@@ -162,7 +172,13 @@ func (s *EditorState) SetSelection(anchor, caret int) {
 	s.invalidate()
 }
 
-func (s *EditorState) Focus() { s.focusRequest = true; s.invalidate() }
+func (s *EditorState) Focus() {
+	if s.root.Valid() {
+		s.root.Focus(ui.FocusOptions{PreventScroll: true})
+	} else {
+		s.focusRequest = true
+	}
+}
 
 // ReplaceRange applies a version-checked, independently undoable source edit.
 // Offsets are UTF-8 bytes in the LF-normalized Buffer snapshot.
@@ -196,6 +212,12 @@ func (s *EditorState) EndComposition() bool {
 }
 
 func (s *EditorState) endComposition(trailingBytes int, closeGroup bool) bool {
+	var committed bool
+	reactive.Batch(func() { committed = s.commitComposition(trailingBytes, closeGroup) })
+	return committed
+}
+
+func (s *EditorState) commitComposition(trailingBytes int, closeGroup bool) bool {
 	if !s.composing {
 		if closeGroup {
 			s.closePendingIME()
@@ -205,7 +227,10 @@ func (s *EditorState) endComposition(trailingBytes int, closeGroup bool) bool {
 	marked, _ := s.client.MarkedRange()
 	a, z, text := s.composeStart, s.composeEnd, s.compose
 	prefixOnly := a == z && a == len(s.source) && a == s.sourcePrefixEnd() && a > 0
+	before := s.buffer.Version()
+	s.committingComposition = true
 	ok := s.replaceWithTrailing(a, z, text, editor.EditComposition, trailingBytes)
+	s.committingComposition = false
 	if !ok {
 		return false
 	}
@@ -228,6 +253,9 @@ func (s *EditorState) endComposition(trailingBytes int, closeGroup bool) bool {
 		}
 		s.pendingIMEVersion = s.snapshot.Version()
 	}
+	if s.buffer.Version() != before {
+		s.notifyChanged()
+	}
 	return ok
 }
 
@@ -240,15 +268,147 @@ func (s *EditorState) closePendingIME() {
 
 // Editor builds one continuous native edit surface. Rendered blocks are
 // display elements, never independent input fields or selection containers.
-func Editor(c *ui.Context, s *EditorState, options ...EditorOptions) ui.Element {
+
+func Editor(s *EditorState, options ...EditorOptions) ui.Element {
 	if s == nil {
 		panic("markdown: Editor requires an EditorState")
 	}
+	c := ui.Current()
 	s.opts = EditorOptions{}
 	if len(options) > 0 {
 		s.opts = options[0]
 	}
-	s.services = c.Services()
+	s.services = c
+	label := s.opts.Label
+	if label == "" {
+		label = "Markdown"
+	}
+	root := ui.ScrollView().Focusable().FocusRing(false).TrackScroll(s.scroll).
+		Role(ui.RoleTextField).Label(label).Access(s.access)
+	s.root = root
+	root.ObserveInput(func(event ui.InputEvent) {
+		if s.opts.InPlaceImages && event.Kind == ui.InputPointerDown {
+			s.previousImagePress, s.imagePress = s.imagePress, ImageInfo{}
+		}
+	})
+	root.Style(style.Cursor(style.CursorText), style.Dynamic(func() style.Attr {
+		s.revision.Get()
+		t := s.projectionTheme(c.Theme())
+		return style.Of(style.Font(t.Font), style.FontSize(t.FontSize), style.LineHeight(t.LineHeight), style.TextColor(t.Text))
+	})).TextInputClient(&s.client)
+	root.OnKey(func(key ui.KeyEvent) bool {
+		return s.input(editorInputEvent{Kind: editorKeyDown, Key: key.Key, Mods: key.Mods})
+	}).OnPointer(s.pointer).OnScroll(func(ui.ScrollEvent) bool {
+		s.MarkUserInteraction()
+		return false
+	}).OnFocus(func(focused bool) {
+		// A selector or formatting popover can take the keyboard while
+		// remaining inside this editor. Keep its mounted code card.
+		if focused && !s.focused {
+			s.focused = true
+			s.blink = c.Now()
+			revision := s.revision.Peek()
+			c.Post(func() {
+				// Pointer focus is assigned before the hit is sent to
+				// OnPointer. Leave the current geometry available to it.
+				if s.root == root && s.focused && s.revision.Peek() == revision && !s.dragging && !s.linkPress && s.pressedTask == nil {
+					s.invalidate()
+				}
+			})
+		}
+	}).OnFocusLeave(func() {
+		s.focused, s.dragging = false, false
+		s.imagePress, s.previousImagePress = ImageInfo{}, ImageInfo{}
+		s.invalidate()
+	}).OnMenuPress(func(at ui.Point) {
+		s.sync()
+		if s.EndComposition() {
+			x, y, ok := s.root.WindowToLocal(at.X, at.Y)
+			if ok {
+				s.contextTable = s.tableContextAt(x, y)
+			}
+		}
+	}).ContextMenu(func(menu *ui.Menu) {
+		s.menu(menu)
+		s.tableMenu(menu)
+		if custom := s.view.o.ContextMenu; custom != nil {
+			custom(menu)
+		}
+	})
+	if s.focusRequest {
+		s.focused = true
+		s.blink = c.Now()
+		root.AutoFocus(ui.FocusOptions{PreventScroll: true})
+		s.focusRequest = false
+	}
+	ui.OnCleanup(func() {
+		if s.root == root {
+			s.root, s.content = ui.Element{}, ui.Element{}
+			s.services = nil
+			s.focused, s.dragging = false, false
+			s.runs, s.blocks, s.imageHits, s.tableCells = nil, nil, nil, nil
+		}
+	})
+	root.Draw(func(_ *ui.Painter, r ui.Rect) { s.rect = r })
+	root.DrawOver(func(p *ui.Painter, _ ui.Rect) {
+		current := s.layoutScrollOffset()
+		if !s.applyViewRestore(current) {
+			s.stabilizeViewport(current)
+			s.revealCaret()
+			s.rememberViewport(0)
+		}
+		s.cacheSelectionBounds()
+		s.paintCaret(p)
+	})
+	type projectionKey struct {
+		revision uint64
+		theme    *ui.Theme
+	}
+	root.Children(func() {
+		s.content = ui.Column().Style(style.Width(style.Fill), style.Padding(12))
+		size := s.content.Size()
+		ui.Watch(size.Get, func(_, _ ui.Size) { root.Repaint() })
+		s.content.Children(func() {
+			ui.DynamicOn(func() projectionKey {
+				return projectionKey{s.revision.Get(), c.Theme()}
+			}, func(key projectionKey) {
+				s.buildProjection(c, key.theme)
+			})
+		})
+	})
+	return root
+}
+
+func (s *EditorState) projectionTheme(window *ui.Theme) Theme {
+	var custom *Theme
+	if s.opts.Options != nil {
+		custom = s.opts.Options.Theme
+	}
+	return resolve(custom, DefaultTheme(window))
+}
+
+// Refresh projects the latest source and options in the mounted editor.
+// The text client, focus and scroll container own their state across updates.
+func (s *EditorState) Refresh() { s.invalidate() }
+
+// Revision follows changes to the editor projection, caret and selection.
+func (s *EditorState) Revision() ui.Reader[uint64] { return s.revision }
+
+func (s *EditorState) SetSourceMode(source bool) {
+	if s.SourceMode != source && s.EndComposition() {
+		s.SourceMode = source
+		s.invalidate()
+	}
+}
+
+func (s *EditorState) UpdateOptions(options EditorOptions) {
+	s.opts = options
+	s.invalidate()
+}
+
+func (s *EditorState) buildProjection(c *ui.Context, window *ui.Theme) {
+	s.projecting = true
+	defer func() { s.projecting = false }()
 	s.sync()
 	s.normalizeImageSelection()
 	if s.SourceMode {
@@ -259,71 +419,20 @@ func Editor(c *ui.Context, s *EditorState, options ...EditorOptions) ui.Element 
 		o = &defaultOptions
 	}
 	v := s.view
-	v.o, v.editor = o, s
+	v.c, v.o, v.uiTh = c, o, window
+	v.th = s.projectionTheme(window)
 	ext := o.Extensions
 	if ext == 0 {
 		ext = parser.Default
 	}
 	if v.doc == nil || v.ext != ext {
 		v.doc, v.ext = parser.New(ext), ext
-		v.forget()
 	}
-	if v.doc.SetWithPolicy(s.source, s.sourcePrefixEnd(), s.literalFenceLines()) {
-		v.forget()
-	}
+	v.doc.SetWithPolicy(s.source, s.sourcePrefixEnd(), s.literalFenceLines())
+	v.editorParas = v.editorParas[:0]
 	s.parsedFenceDrafts = append(s.parsedFenceDrafts[:0], s.literalFenceLines()...)
-	v.theme(c)
 	v.numberNotes()
-	th := &v.th
-	// Input/programmatic scrolling is visible before layout. Layout may then
-	// clamp Y when an asynchronously resized resource shortens the document.
-	scrollBeforeLayout := s.scroll.Y
-	root := ui.Scroll(c).Focusable().FocusRing(false).Clip().TrackScroll(&s.scroll)
-	s.root = root
-	label := s.opts.Label
-	if label == "" {
-		label = "Markdown"
-	}
-	root.Role(ui.RoleTextField).Label(label).Access(s.access).Cursor(ui.CursorText)
-	root.Font(th.Font).FontSize(th.FontSize).LineHeight(th.LineHeight).TextColor(th.Text)
-	root.HandleInput(s.input).ContextMenu(func(menu *ui.Menu) {
-		s.menu(menu)
-		s.tableMenu(menu)
-		if o.ContextMenu != nil {
-			o.ContextMenu(c, menu)
-		}
-	})
-	if !s.opts.ReadOnly {
-		root.HandleTextInput(&s.client)
-	}
-	root.Draw(func(_ *ui.Painter, r ui.Rect) { s.rect = r })
-	root.DrawOver(func(_ *ui.Painter, _ ui.Rect) {
-		if s.applyViewRestore(scrollBeforeLayout) {
-			s.cacheSelectionBounds()
-			return
-		}
-		correction := s.stabilizeViewport(scrollBeforeLayout)
-		before := s.scroll.Y
-		s.revealCaret()
-		s.rememberViewport(correction + s.scroll.Y - before)
-		s.cacheSelectionBounds()
-	})
-	if s.focusRequest {
-		root.Focus()
-		s.focusRequest = false
-	}
-	focused := root.Focused()
-	if focused != s.focused {
-		s.focused = focused
-		s.blink = c.Now()
-		if !focused {
-			s.dragging = false
-		}
-	}
-	if s.changed {
-		root.SetChanged()
-		s.changed = false
-	}
+	s.scrollBeforeLayout = s.scroll.Y()
 	s.runs = nil
 	s.lineMaps = nil
 	s.paragraphMaps = nil
@@ -331,41 +440,11 @@ func Editor(c *ui.Context, s *EditorState, options ...EditorOptions) ui.Element 
 	s.tableCells = nil
 	s.codeGaps = nil
 	s.imageHits = nil
-	// A chosen context-menu action runs while this root is built. Let the
-	// host prepare its source projections again before traversing new blocks.
-	s.sync()
-	if v.doc.Source() != s.source {
-		s.clickedLink = nil
-		s.revealAfterProjectionChange()
-		s.invalidate()
-		return root
-	}
 	s.chooseActive()
-	root.Children(func() {
-		ui.Column(c).AlignSelf(ui.Stretch).Padding(12).Children(func() { s.buildBlocks(c) })
-	})
-	s.imageDropTargets()
-	if !s.projectionCurrent() {
-		// A LinkView action can change source during the traversal. Discard
-		// the partial geometry and rebuild from the new snapshot next frame.
-		s.runs, s.blocks, s.tableCells = nil, nil, nil
-		s.codeGaps = nil
-		s.lineMaps, s.paragraphMaps = nil, nil
-		s.revealAfterProjectionChange()
-		s.invalidate()
-	} else {
-		s.shapePendingReveal(scrollBeforeLayout)
+	s.buildBlocks()
+	if s.projectionCurrent() {
+		s.shapePendingReveal(s.scrollBeforeLayout)
 	}
-	// A host-owned LinkView must consume a click in the frame in which its
-	// label is built. Never replay it against a later document or mode.
-	s.clickedLink = nil
-	if focused && !s.opts.ReadOnly {
-		const blink = 530 * time.Millisecond
-		if phase := c.Now().Sub(s.blink); phase < 30*time.Second {
-			c.After(blink - phase%blink)
-		}
-	}
-	return root
 }
 
 // A metadata edit rebuilds the projection without moving the reading position
@@ -615,13 +694,20 @@ func (s *EditorState) replaceSource(a, z int, text string, kind editor.EditKind,
 }
 
 func (s *EditorState) notifyChanged() {
-	s.changed = true
+	if s.committingComposition {
+		return
+	}
 	if s.opts.OnChange != nil {
 		s.opts.OnChange()
 	}
 	s.invalidate()
 }
-func (s *EditorState) invalidate() { s.services.Invalidate() }
+func (s *EditorState) invalidate() {
+	if !s.projecting && s.root.Valid() {
+		s.revision.Update(func(v uint64) uint64 { return v + 1 })
+		s.root.Repaint()
+	}
+}
 func (s *EditorState) report(err error) {
 	if s.opts.OnError != nil {
 		s.opts.OnError(err)

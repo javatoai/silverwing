@@ -8,6 +8,7 @@ import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/production"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -64,83 +65,138 @@ func shortProductionSHA(sha string) string {
 	return sha
 }
 
-func productionButton(c *ui.Context, key, text string, p palette, primary, disabled bool) bool {
-	b := ui.ButtonBase(c.Key(key)).AlignSelf(ui.Start).Height(34).Padding(0, 14).Radius(20).Center().Disabled(disabled).Label(text)
-	bg, fg := p.surface, p.text
+func productionButton(key, text string, p palette, primary bool, disabled bool) ui.Element {
+	bg, fg, hover, pressed := p.surface, p.text, p.soft, p.selected
+	attrs := []style.Attr{
+		style.AlignSelf(style.Start), style.Height(34), style.Padding(0, 14), style.Radius(20),
+		style.Align(style.Center), style.Justify(style.Center),
+	}
 	if primary {
-		bg, fg = ui.Hex("#356AE6"), ui.Hex("#FFFFFF")
+		bg, fg = style.Hex("#356AE6"), style.Hex("#FFFFFF")
+		hover, pressed = style.Hex("#2454C6"), style.Hex("#1F4AB5")
 	} else {
-		b.Border(1, p.line)
+		attrs = append(attrs, style.BorderWidth(1), style.BorderColor(p.line))
 	}
 	if disabled {
 		bg, fg = p.soft, p.muted
-	} else if b.Pressed() {
-		if primary {
-			bg = ui.Hex("#1F4AB5")
-		} else {
-			bg = p.selected
-		}
-	} else if b.Hovered() {
-		if primary {
-			bg = ui.Hex("#2454C6")
-		} else {
-			bg = p.soft
-		}
+	} else {
+		attrs = append(attrs, style.Hover(style.Background(hover)), style.Pressed(style.Background(pressed)),
+			style.FocusVisible(style.BorderWidth(2), style.BorderColor(p.blue)))
 	}
-	if b.Focused() {
-		b.Border(2, p.blue)
-	}
-	b.Background(bg).Children(func() { label(c, text, 13, fg).NoWrap() })
-	return b.Clicked()
+	attrs = append(attrs, style.Background(bg))
+	return ui.ButtonBase().Key(key).Style(attrs...).Disabled(disabled).Label(text).Children(func() {
+		label(text, 13, fg).Style(style.NoWrap(true))
+	})
 }
 
-func (s *app) renderProductionPage(c *ui.Context, p palette) {
+func (s *app) renderProductionPage(p palette) {
 	if !s.productionAvailable() {
 		return
 	}
-	state := s.releaseUnit.state.production
-	if state == nil {
-		label(c, "正在载入生产发布…", 14, p.muted).Padding(24)
-		return
-	}
-	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Padding(20).Gap(16).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-			label(c, "生产发布", 22, p.text).FontWeight(650).Grow(1)
-			s.renderProductionHistoryClear(c, p, state)
-		})
-		ui.Row(c).Grow(1).MinHeight(0).Gap(16).AlignItems(ui.Stretch).Children(func() {
-			s.renderProductionServiceNavigation(c, p, state)
-			ui.Box(c).Width(1).Background(p.line)
-			ui.Scroll(c.Key("production-detail-scroll")).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-				ui.Column(c.Key("production-content")).FillWidth().MaxWidth(1080).AlignSelf(ui.Start).MinWidth(0).Gap(16).Label("生产发布操作区").Children(func() { s.renderProductionDetail(c, p) })
-			})
+	state := s.ensureProduction()
+	presentation := s.productionPresentationState()
+	s.watchProductionTagRuntime(state)
+	ui.Row().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(20), style.Gap(16), style.Align(style.Stretch)).Children(func() {
+		s.renderProductionServiceNavigation(p, state)
+		ui.Box().Style(style.Width(1), style.Background(p.line))
+		ui.ScrollView().Key("production-detail-scroll").TrackScroll(presentation.scroll).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+			ui.Column().Key("production-content").Style(style.Width(style.Fill), style.MaxWidth(1080), style.AlignSelf(style.Start), style.MinWidth(0), style.Gap(16)).Label("生产发布操作区").Children(func() { s.renderProductionDetail(p) })
 		})
 	})
 }
 
-func (s *app) renderProductionDetail(c *ui.Context, p palette) {
+type productionDetailRoute struct {
+	view                                            *productionView
+	batchID                                         string
+	waiting, historical, initialized, probeDisabled bool
+}
+
+func (s *app) renderProductionDetail(p palette) {
 	state := s.ensureProduction()
-	v := s.productionView()
-	if v == nil || v.Selection.ServiceID == "" {
-		label(c, "请在服务页添加仓库服务并开启 Genbu 探测。", 14, p.muted).Wrap()
-		return
-	}
-	probeDisabled := s.productionGenbuProbeDisabled(v.Selection.ServiceID)
-	b := s.productionBatch(v)
-	s.productionDisclosures(v, b)
-	waiting := s.productionWaitingToStart(v, b)
-	canManageBatch := !probeDisabled && !waiting && b != nil
-	historical := false
-	for _, choice := range s.releaseUnit.state.production.choices {
-		if choice.ID == v.Selection.ServiceID && choice.Historical {
-			historical = true
-			if !probeDisabled {
-				label(c, "原服务已停用或移除。可查看历史、保留工作区或结束批次；继续发布前请恢复并核对服务配置。", 12, p.amber).Wrap()
-			}
-			break
+	presentation := s.productionPresentationState()
+	ui.DynamicOn(func() productionDetailRoute {
+		presentation.changed.Get()
+		v := s.productionView()
+		route := productionDetailRoute{view: v}
+		if v == nil || v.Selection.ServiceID == "" {
+			return route
 		}
-	}
-	ui.Row(c).FillWidth().MinWidth(0).Padding(0, 16).Gap(10).AlignItems(ui.Center).Children(func() {
+		b := s.productionBatch(v)
+		route.probeDisabled = s.productionGenbuProbeDisabled(v.Selection.ServiceID)
+		route.waiting = s.productionWaitingToStart(v, b)
+		if b != nil {
+			route.batchID = b.ID
+			route.initialized = b.InitialSHA != ""
+		}
+		for _, choice := range state.choices {
+			if choice.ID == v.Selection.ServiceID {
+				route.historical = choice.Historical
+				break
+			}
+		}
+		return route
+	}, func(route productionDetailRoute) {
+		v := route.view
+		if v == nil || v.Selection.ServiceID == "" {
+			label("请在服务页添加仓库服务并开启 Genbu 探测。", 14, p.muted).Style(style.Wrap(true))
+			return
+		}
+		if route.historical && !route.probeDisabled {
+			label("原服务已停用或移除。可查看历史、保留工作区或结束批次；继续发布前请恢复并核对服务配置。", 12, p.amber).Style(style.Wrap(true))
+		}
+		ui.Dynamic(func() {
+			presentation.changed.Get()
+			s.renderProductionDetailHeader(p, v, state, s.productionBatch(v), route.probeDisabled, route.waiting)
+		})
+		if route.probeDisabled {
+			return
+		}
+		ui.Dynamic(func() {
+			presentation.changed.Get()
+			if state.entryError != "" {
+				productionCard(p, "production-entry-read-error", "读取发布批次失败", productionCardStatus{}, func() {
+					label(state.entryError, 12, p.danger).Style(style.Wrap(true)).Selectable()
+				}, func() {
+					productionButton("production-entry-read-retry", "重试读取批次", p, true, v.Busy).OnClick(s.productionAction(func() {
+						s.inspectProductionOnSelection(v)
+					}))
+				})
+			}
+			if v.ActiveStep == 0 {
+				s.renderProductionSectionFeedback(p, s.productionSection(v, s.productionBatch(v), 0))
+			}
+		})
+		if route.waiting || route.historical && route.batchID == "" {
+			ui.Dynamic(func() {
+				presentation.changed.Get()
+				switch {
+				case state.entryRead != nil:
+					label("正在读取发布批次…", 12, p.muted).Style(style.Wrap(true))
+				case state.entryError == "" && !route.historical:
+					productionCard(p, "production-waiting-to-start", "待发布", productionCardStatus{}, nil, func() {
+						productionButton("production-start-release", "开始新发布", p, true, v.Busy).OnClick(s.productionAction(func() {
+							s.startProductionRelease(v)
+						}))
+					})
+				}
+			})
+			return
+		}
+		s.renderProductionInitialization(p, v, route.initialized)
+		if route.initialized {
+			s.renderProductionActive(p, v)
+			return
+		}
+		ui.Dynamic(func() {
+			presentation.changed.Get()
+			s.renderProductionWaitingRelease(p, v, s.productionBatch(v))
+		})
+	})
+}
+
+func (s *app) renderProductionDetailHeader(p palette, v *productionView, state *productionUIState, b *production.Batch, probeDisabled, waiting bool) {
+	canManageBatch := !probeDisabled && !waiting && b != nil
+	ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(0, 16), style.Gap(10), style.Align(style.Center)).Children(func() {
 		name := "选择服务后检查生产基线"
 		for _, choice := range s.releaseUnit.state.production.choices {
 			if choice.ID == v.Selection.ServiceID {
@@ -148,249 +204,307 @@ func (s *app) renderProductionDetail(c *ui.Context, p palette) {
 				break
 			}
 		}
-		label(c, name, 18, p.text).FontWeight(600).MinWidth(0).SingleLine().Tooltip(name)
+		label(name, 18, p.text).Style(style.FontWeight(600), style.MinWidth(0), style.SingleLine(true)).Tooltip(name)
 		if b != nil && !b.Ended {
-			label(c, firstNonEmpty(b.ReleaseBranch, "等待创建 release"), 12, p.muted).MinWidth(0).SingleLine().Tooltip(b.ReleaseBranch)
+			label(firstNonEmpty(b.ReleaseBranch, "等待创建 release"), 12, p.muted).Style(style.MinWidth(0), style.SingleLine(true)).Tooltip(b.ReleaseBranch)
 			phase := productionPhase(b.Phase)
 			if b.InitialSHA == "" && b.Phase != "PAUSED" && b.Phase != "CONFLICT" {
 				phase = "准备中"
 			}
-			compactState(c, phase, p)
+			compactState(phase, p)
 		} else if !probeDisabled && v.ReleaseStarted && b == nil {
-			compactState(c, "准备中", p)
+			compactState("准备中", p)
 		}
-		ui.Box(c).Grow(1)
-		ui.Row(c).Shrink(0).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Box().Style(style.Grow(1))
+		ui.Row().Style(style.NoShrink(true), style.Gap(10), style.Align(style.Center)).Children(func() {
 			if canManageBatch && len(b.RetainedWorktrees) > 0 {
 				name := fmt.Sprintf("保留的工作区 · %d 个", len(b.RetainedWorktrees))
-				if iconButtonDisabled(c, "production-worktrees-open", "folder", name, p, v.Busy).Clicked() {
+				iconButtonDisabled("production-worktrees-open", "folder", name, p, v.Busy).OnClick(s.productionAction(func() {
 					s.openProductionWorktrees(v, *b)
-				}
+				}))
 			}
 			count := state.productionHistoryCount(v.Selection, probeDisabled)
-			if productionButton(c, "production-history-open", fmt.Sprintf("历史批次：%d", count), p, false, v.Busy || count == 0) {
+			productionButton("production-history-open", fmt.Sprintf("历史批次：%d", count), p, false, v.Busy || count == 0).OnClick(s.productionAction(func() {
 				s.openProductionHistory(v)
-			}
-			if canManageBatch && productionButton(c, "production-end", "结束批次", p, false, v.Busy) {
-				s.confirmProductionEnd(v, *b)
+			}))
+			if canManageBatch {
+				productionButton("production-end", "结束批次", p, false, v.Busy).OnClick(s.productionAction(func() {
+					s.confirmProductionEnd(v, *b)
+				}))
 			}
 		})
 	})
-	if probeDisabled {
-		return
-	}
-	if state.entryError != "" {
-		productionCard(c, p, "production-entry-read-error", "读取发布批次失败", productionCardStatus{}, func() {
-			label(c, state.entryError, 12, p.danger).Wrap().Selectable()
-		}, func() {
-			if productionButton(c, "production-entry-read-retry", "重试读取批次", p, true, v.Busy) {
-				s.inspectProductionOnSelection(v)
-			}
-		})
-		if waiting {
-			return
-		}
-	}
-	if v.ActiveStep == 0 {
-		s.renderProductionSectionFeedback(c, p, s.productionSection(v, b, 0))
-	}
-	if waiting || historical && b == nil {
-		if state.entryRead != nil {
-			label(c, "正在读取发布批次…", 12, p.muted).Wrap()
-			return
-		}
-		if !historical {
-			productionCard(c, p, "production-waiting-to-start", "待发布", productionCardStatus{}, nil, func() {
-				if productionButton(c, "production-start-release", "开始新发布", p, true, v.Busy) {
-					s.startProductionRelease(v)
-				}
-			})
-		}
-		return
-	}
-	s.renderProductionInitialization(c, p, v, b)
-	if b == nil || b.InitialSHA == "" {
-		s.renderProductionWaitingRelease(c, p, v, b)
-	}
-	if b != nil {
-		s.renderProductionActive(c, p, v, *b)
-	}
 }
 
-func (s *app) renderProductionBaselineSummary(c *ui.Context, p palette, preview *production.Preview, completed *production.Batch) {
-	ui.Column(c).FillWidth().MaxWidth(600).MinWidth(0).AlignSelf(ui.Start).Gap(8).Label("生产基线摘要").Children(func() {
+func (v *productionView) mainBranchLabel(target production.Target) string {
+	remote := ""
+	if v.ShortMainBranchTarget != nil && *v.ShortMainBranchTarget == target {
+		remote = target.Remote
+	}
+	return displayGitBranch(target.Remote+"/"+target.MainBranch, remote)
+}
+
+func (s *app) renderProductionBaselineSummary(p palette, v *productionView, completed *production.Batch) {
+	ui.Column().Style(style.Width(style.Fill), style.MaxWidth(600), style.MinWidth(0), style.AlignSelf(style.Start), style.Gap(8)).Label("生产基线摘要").Children(func() {
 		if completed != nil {
-			productionInfoRow(c, p, "production-baseline-tag", "基线生产 Tag", firstNonEmpty(completed.ProductionTag, "未记录"), "")
-			productionInfoRow(c, p, "production-baseline-main", "主分支", completed.Target.Remote+"/"+completed.Target.MainBranch, completed.MainSHA)
+			productionInfoRow(p, "production-baseline-tag", "基线生产 Tag", firstNonEmpty(completed.ProductionTag, "未记录"), "")
+			productionInfoRow(p, "production-baseline-main", "主分支", v.mainBranchLabel(completed.Target), completed.MainSHA)
 			return
 		}
-		productionInfoRow(c, p, "production-baseline-tag", "线上生产 Tag", firstNonEmpty(preview.ProductionTag, "未识别"), "")
-		productionInfoRow(c, p, "production-baseline-main", "主分支", preview.Target.Remote+"/"+preview.Target.MainBranch, preview.MainSHA)
+		preview := v.Preview
+		productionInfoRow(p, "production-baseline-tag", "线上生产 Tag", firstNonEmpty(preview.ProductionTag, "未识别"), "")
+		productionInfoRow(p, "production-baseline-main", "主分支", v.mainBranchLabel(preview.Target), preview.MainSHA)
 		if len(preview.ProductionCandidates) > 1 {
-			label(c, "线上存在多个版本："+strings.Join(preview.ProductionCandidates, "、"), 12, p.amber).Wrap()
+			label("线上存在多个版本："+strings.Join(preview.ProductionCandidates, "、"), 12, p.amber).Style(style.Wrap(true))
 		}
 		if preview.Warning != "" {
-			label(c, preview.Warning, 12, p.amber).Wrap()
+			label(preview.Warning, 12, p.amber).Style(style.Wrap(true))
 		}
 	})
 }
 
-func (s *app) renderProductionActive(c *ui.Context, p palette, v *productionView, b production.Batch) {
-	if b.InitialSHA == "" {
-		return
+func (s *app) renderProductionActive(p palette, v *productionView) {
+	presentation := s.productionPresentationState()
+	getBatch := func() *production.Batch {
+		presentation.changed.Get()
+		b := s.productionBatch(v)
+		if b == nil || b.InitialSHA == "" {
+			return nil
+		}
+		return b
 	}
-	pending := productionIntentStep(&b)
-	blocked := v.Busy || b.Intent != nil
-	m := s.productionReleaseModel(v, &b)
-	conflict := productionHasConflict(b)
-	remoteChanged := b.Intent == nil && v.Preview != nil && v.Preview.ReleaseSHA != "" && v.Preview.ReleaseSHA != b.ReleaseSHA
-	var mergeActions func()
-	if pending == 4 {
-		mergeActions = func() { s.renderProductionRecoveryActions(c, p, v, b) }
-	} else if !conflict {
-		mergeActions = func() {
-			if productionButton(c, "production-release-branches", "刷新分支", p, false, blocked) {
-				s.requestProductionReleaseBranches(v, &b)
-			}
-			if remoteChanged && !m.NeedsAdoption && productionButton(c, "production-adopt", "查看并采纳远端", p, false, v.Busy) {
-				s.confirmProductionAdopt(v, b)
-			}
-			s.renderProductionFeatureActions(c, p, v, b, blocked)
+	branch := v.productionBranchInput()
+	productionLiveCard(p, "production-merge-card", "合并分支", func() productionCardStatus {
+		branch.Get()
+		if b := getBatch(); b != nil {
+			return s.productionMergeStatus(v, b)
 		}
-	}
-	productionCard(c, p, "production-merge-card", "合并分支", s.productionMergeStatus(v, &b), func() {
-		if !conflict {
-			s.renderProductionFeaturePicker(c, p, v, &b, blocked)
-		} else if pending != 4 {
-			label(c, "请先处理当前合并冲突。", 12, p.muted).Wrap()
-		}
-		s.renderProductionSectionFeedback(c, p, s.productionSection(v, &b, 4))
-		if pending == 4 {
-			s.renderProductionRecoveryDetails(c, p, v, b)
-		}
-		if remoteChanged && !m.NeedsAdoption {
-			label(c, "远端 release 有批次之外的新提交，请核对差异。", 12, p.amber).Wrap()
-		}
-		s.renderProductionMergedBranches(c, p, b)
-	}, mergeActions)
-	productionCard(c, p, "production-build-card", "构建生产 Tag", s.productionBuildStatus(v, &b, m), func() {
-		if m.Ready {
-			label(c, b.TagPlan.Tag, 13, p.blue).FontWeight(550).Wrap().Tooltip(b.TagPlan.Commit)
-		} else if !m.CanBuild {
-			label(c, m.BuildReason, 12, p.muted).Wrap()
-		}
-		s.renderProductionSectionFeedback(c, p, m.Build)
-		if m.ShowSync && !conflict {
-			s.renderProductionRelations(c, p, v, b, blocked)
-		}
-		if pending == 5 || pending == 6 {
-			s.renderProductionRecoveryDetails(c, p, v, b)
-		}
-		s.renderProductionTagRecords(c, p, v, b)
+		return productionCardStatus{}
 	}, func() {
-		if pending == 5 || pending == 6 {
-			s.renderProductionRecoveryActions(c, p, v, b)
-			s.renderProductionBuildRefresh(c, p, v, b)
-			return
-		}
-		if m.Ready {
-			diffLabel := "查看本次构建差异"
-			if strings.TrimSpace(b.TagPlan.Diff) == "" {
-				diffLabel = "无差异"
-			}
-			if productionButton(c, "production-tag-diff", diffLabel, p, false, false) {
-				baseline := "release 初始提交"
-				if b.ReleaseReused {
-					baseline = "主分支提交"
+		ui.Show(func() bool {
+			b := getBatch()
+			return b != nil && !productionHasConflict(*b)
+		}, func() {
+			s.renderProductionFeaturePicker(p, v, func() (release, main string, disabled bool) {
+				b := getBatch()
+				if b == nil {
+					return "", "", true
 				}
-				s.openProductionDiff(v, "本次构建差异", b.ReleaseBranch, firstNonEmpty(lastProductionTagName(b), baseline), b.TagPlan.Commit, b.LastTagCommit(), false)
+				return b.ReleaseBranch, b.Target.MainBranch, v.Busy || b.Intent != nil
+			})
+		}, func() {
+			ui.Show(func() bool { return productionIntentStep(getBatch()) != 4 }, func() {
+				label("请先处理当前合并冲突。", 12, p.muted).Style(style.Wrap(true))
+			})
+		})
+		ui.Dynamic(func() {
+			branch.Get()
+			current := getBatch()
+			if current == nil {
+				return
 			}
-		}
-		s.renderProductionBuildRefresh(c, p, v, b)
-		if !conflict && (m.ShowSync || m.NeedsAdoption) {
-			if productionButton(c, "production-recheck-build", "重新检查", p, false, blocked) {
-				s.productionInspect(productionBuildRecheck)
+			b := *current
+			pending := productionIntentStep(&b)
+			m := s.productionReleaseModel(v, &b)
+			remoteChanged := b.Intent == nil && v.Preview != nil && v.Preview.ReleaseSHA != "" && v.Preview.ReleaseSHA != b.ReleaseSHA
+			s.renderProductionSectionFeedback(p, s.productionSection(v, &b, 4))
+			if pending == 4 {
+				s.renderProductionRecoveryDetails(p, v, b)
 			}
-			if m.NeedsAdoption && productionButton(c, "production-adopt", "查看并采纳远端", p, true, blocked) {
-				s.confirmProductionAdopt(v, b)
+			if remoteChanged && !m.NeedsAdoption {
+				label("远端 release 有批次之外的新提交，请核对差异。", 12, p.amber).Style(style.Wrap(true))
 			}
-			return
-		}
-		if productionButton(c, "production-publish", "构建 Tag", p, true, blocked || !m.CanBuild) {
-			s.productionInspect("build-preview")
-		}
+			s.renderProductionMergedBranches(p, b)
+		})
+	}, func() {
+		ui.Dynamic(func() {
+			branch.Get()
+			current := getBatch()
+			if current == nil {
+				return
+			}
+			b := *current
+			pending := productionIntentStep(&b)
+			blocked := v.Busy || b.Intent != nil
+			m := s.productionReleaseModel(v, &b)
+			conflict := productionHasConflict(b)
+			remoteChanged := b.Intent == nil && v.Preview != nil && v.Preview.ReleaseSHA != "" && v.Preview.ReleaseSHA != b.ReleaseSHA
+			var mergeActions func()
+			if pending == 4 {
+				mergeActions = func() { s.renderProductionRecoveryActions(p, v, b) }
+			} else if !conflict {
+				mergeActions = func() {
+					productionButton("production-release-branches", "刷新分支", p, false, blocked).OnClick(s.productionAction(func() {
+						s.requestProductionReleaseBranches(v, &b)
+					}))
+					if remoteChanged && !m.NeedsAdoption {
+						productionButton("production-adopt", "查看并采纳远端", p, false, v.Busy).OnClick(s.productionAction(func() {
+							s.confirmProductionAdopt(v, b)
+						}))
+					}
+					s.renderProductionFeatureActions(p, v, b, blocked)
+				}
+			}
+
+			if mergeActions != nil {
+				mergeActions()
+			}
+		})
+	}, func() bool {
+		b := getBatch()
+		return b != nil && (productionIntentStep(b) == 4 || !productionHasConflict(*b))
 	})
+
+	productionLiveCard(p, "production-build-card", "构建生产 Tag", func() productionCardStatus {
+		if b := getBatch(); b != nil {
+			return s.productionBuildStatus(v, b, s.productionReleaseModel(v, b))
+		}
+		return productionCardStatus{}
+	}, func() {
+		ui.Dynamic(func() {
+			current := getBatch()
+			if current == nil {
+				return
+			}
+			b := *current
+			m := s.productionReleaseModel(v, &b)
+			blocked := v.Busy || b.Intent != nil
+			pending := productionIntentStep(&b)
+			conflict := productionHasConflict(b)
+
+			if m.Ready {
+				label(b.TagPlan.Tag, 13, p.blue).Style(style.FontWeight(550), style.Wrap(true)).Tooltip(b.TagPlan.Commit)
+			} else if !m.CanBuild {
+				label(m.BuildReason, 12, p.muted).Style(style.Wrap(true))
+			}
+			s.renderProductionSectionFeedback(p, m.Build)
+			if m.ShowSync && !conflict {
+				s.renderProductionRelations(p, v, b, blocked)
+			}
+			if pending == 5 || pending == 6 {
+				s.renderProductionRecoveryDetails(p, v, b)
+			}
+			s.renderProductionTagRecords(p, v, b)
+		})
+	}, func() {
+		ui.Dynamic(func() {
+			current := getBatch()
+			if current == nil {
+				return
+			}
+			b := *current
+			m := s.productionReleaseModel(v, &b)
+			blocked := v.Busy || b.Intent != nil
+			pending := productionIntentStep(&b)
+			conflict := productionHasConflict(b)
+
+			if pending == 5 || pending == 6 {
+				s.renderProductionRecoveryActions(p, v, b)
+				s.renderProductionBuildRefresh(p, v, b)
+				return
+			}
+			if m.Ready {
+				diffLabel := "查看本次构建差异"
+				if strings.TrimSpace(b.TagPlan.Diff) == "" {
+					diffLabel = "无差异"
+				}
+				productionButton("production-tag-diff", diffLabel, p, false, false).OnClick(s.productionAction(func() {
+					baseline := "release 初始提交"
+					if b.ReleaseReused {
+						baseline = "主分支提交"
+					}
+					s.openProductionDiff(v, "本次构建差异", b.ReleaseBranch, firstNonEmpty(lastProductionTagName(b), baseline), b.TagPlan.Commit, b.LastTagCommit(), false)
+				}))
+			}
+			s.renderProductionBuildRefresh(p, v, b)
+			if !conflict && (m.ShowSync || m.NeedsAdoption) {
+				productionButton("production-recheck-build", "重新检查", p, false, blocked).OnClick(s.productionAction(func() {
+					s.productionInspect(productionBuildRecheck)
+				}))
+				if m.NeedsAdoption {
+					productionButton("production-adopt", "查看并采纳远端", p, true, blocked).OnClick(s.productionAction(func() {
+						s.confirmProductionAdopt(v, b)
+					}))
+				}
+				return
+			}
+			productionButton("production-publish", "构建 Tag", p, true, blocked || !m.CanBuild).OnClick(s.productionAction(func() {
+				s.productionInspect("build-preview")
+			}))
+		})
+	}, nil)
 }
 
 // A service without a created release still shows the full workflow. These
 // controls have no operation callbacks and never fabricate a batch identity.
-func (s *app) renderProductionWaitingRelease(c *ui.Context, p palette, v *productionView, b *production.Batch) {
+func (s *app) renderProductionWaitingRelease(p palette, v *productionView, b *production.Batch) {
 	waiting := productionCardStatus{Text: "待创建 release", State: "pending"}
-	productionCard(c, p, "production-merge-card", "合并分支", waiting, func() {
+	productionCard(p, "production-merge-card", "合并分支", waiting, func() {
 		if b != nil && productionHasConflict(*b) {
-			label(c, "请先处理当前合并冲突。", 12, p.muted).Wrap()
+			label("请先处理当前合并冲突。", 12, p.muted).Style(style.Wrap(true))
 		} else {
-			s.renderProductionFeaturePicker(c, p, v, b, true)
+			s.renderProductionFeaturePicker(p, v, func() (string, string, bool) { return "", "", true })
 		}
-		s.renderProductionMergedBranches(c, p, production.Batch{})
+		s.renderProductionMergedBranches(p, production.Batch{})
 	}, func() {
-		productionButton(c, "production-feature-diff", "查看差异", p, false, true)
-		productionButton(c, "production-merge", "合并到 release", p, true, true)
+		productionButton("production-feature-diff", "查看差异", p, false, true)
+		productionButton("production-merge", "合并到 release", p, true, true)
 	})
-	productionCard(c, p, "production-build-card", "构建生产 Tag", waiting, nil, func() {
-		productionButton(c, "production-publish", "构建 Tag", p, true, true)
+	productionCard(p, "production-build-card", "构建生产 Tag", waiting, nil, func() {
+		productionButton("production-publish", "构建 Tag", p, true, true)
 	})
 }
 
-func (s *app) renderProductionFeaturePicker(c *ui.Context, p palette, v *productionView, b *production.Batch, disabled bool) {
-	releaseBranch, mainBranch := "", ""
-	if b != nil && b.InitialSHA != "" {
-		releaseBranch, mainBranch = b.ReleaseBranch, b.Target.MainBranch
-	} else {
-		disabled = true
+func (v *productionView) productionBranchInput() *ui.Signal[string] {
+	if v.branchInput == nil {
+		v.branchInput = ui.NewSignal(v.Branch)
 	}
-	ui.Row(c).FillWidth().Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-		previous := v.Branch
-		combo := ui.ComboboxBase(c.Key("production-feature"), &v.Branch)
-		combo.Input.Width(560).MaxWidthPercent(100).MinWidth(0).Height(38).Padding(0, 34, 0, 12).Radius(8).Background(p.surface).Border(1, p.line).Placeholder("搜索或填写远端分支").ReadOnly(disabled).Disabled(disabled).Label("待合并的单个远端分支").Tooltip(v.Branch).OnChange(v.productionBranchChanged)
-		if disabled {
-			combo.Input.Background(p.soft)
-		} else if combo.Input.Focused() {
-			combo.Input.Border(2, p.blue)
-		} else if combo.Input.Hovered() {
-			combo.Input.Border(1, p.blue)
+	return v.branchInput
+}
+
+func (s *app) renderProductionFeaturePicker(p palette, v *productionView, target func() (release, main string, disabled bool)) {
+	branch := v.productionBranchInput()
+	disabled := func() bool { _, _, disabled := target(); return disabled }
+	ui.Watch(branch.Get, func(value, _ string) {
+		if v.Branch != value {
+			v.Branch = value
+			v.productionBranchChanged()
+			s.publishProductionPresentation()
 		}
-		drawTaskComboboxChevron(combo.Input, p)
+	})
+	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
+		combo := ui.ComboboxBase(branch)
+		combo.Input.Placeholder("搜索或填写远端分支").ReadOnly(disabled).Key("production-feature").
+			Disabled(disabled).Label("待合并的单个远端分支").Tooltip(branch).
+			Style(style.Width(560), style.MaxWidth(style.Percent(100)), style.MinWidth(0), style.Height(38),
+				style.Padding(0, 34, 0, 12), style.Radius(8), style.Background(p.surface),
+				style.BorderWidth(1), style.BorderColor(p.line),
+				style.Disabled(style.Background(p.soft)), style.Focused(style.BorderWidth(2), style.BorderColor(p.blue)),
+				style.Hover(style.BorderColor(p.blue)))
+		drawTaskComboboxChevron(combo.Input.Element, p)
 		combo.Popup(func(panel ui.Element) {
-			if disabled {
-				return
-			}
-			panel.Padding(4).MaxHeight(260).Background(p.surface).Border(1, p.line).Radius(9)
-			ui.Scroll(c).FillWidth().MaxHeight(252).Children(func() {
-				if v.Preview == nil {
-					return
-				}
-				for _, branch := range v.Preview.Branches {
-					if branch == releaseBranch || branch == mainBranch {
-						continue
+			panel.Style(style.Padding(4), style.MaxHeight(260), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(9))
+			ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(252)).Children(func() {
+				ui.For(func() []string {
+					release, main, locked := target()
+					if locked || v.Preview == nil {
+						return nil
 					}
-					if combo.Filtering() && !strings.Contains(strings.ToLower(branch), strings.ToLower(v.Branch)) {
-						continue
+					filter := strings.ToLower(combo.Filter())
+					var choices []string
+					for _, candidate := range v.Preview.Branches {
+						if candidate != release && candidate != main && strings.Contains(strings.ToLower(candidate), filter) {
+							choices = append(choices, candidate)
+						}
 					}
-					item := combo.Item(branch).FillWidth().Height(30).Padding(0, 10).Radius(6)
-					if item.Highlighted() {
-						item.Background(p.selected)
-					}
-					item.Tooltip(branch).Children(func() { label(c, branch, 12, p.text).SingleLine() })
-				}
+					return choices
+				}, func(branch string) string { return branch }, func(branch string) {
+					combo.Item(branch).Style(style.Width(style.Fill), style.Height(30), style.Padding(0, 10), style.Radius(6),
+						style.Checked(style.Background(p.selected))).Tooltip(branch).
+						Children(func() { label(branch, 12, p.text).Style(style.SingleLine(true)) })
+				})
 			})
 		})
-		if branch, chosen := combo.Chosen(); chosen && !disabled {
-			v.Branch = branch
-		}
-		if previous != v.Branch {
-			v.productionBranchChanged()
-		}
 	})
 }
 
@@ -406,84 +520,98 @@ func productionMergedBranchNames(branches []production.MergedBranch) []string {
 	return names
 }
 
-func (s *app) renderProductionMergedBranches(c *ui.Context, p palette, b production.Batch) {
+func (s *app) renderProductionMergedBranches(p palette, b production.Batch) {
 	names := productionMergedBranchNames(b.Branches)
 	if len(names) == 0 {
-		label(c, "暂无已合并分支", 12, p.muted).Wrap()
+		label("暂无已合并分支", 12, p.muted).Style(style.Wrap(true))
 		return
 	}
-	ui.Column(c.Key("production-merged-branches-" + b.ID)).FillWidth().MinWidth(0).Gap(6).Label("已合并分支记录").Children(func() {
+	ui.Column().Key("production-merged-branches-"+b.ID).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6)).Label("已合并分支记录").Children(func() {
 		for _, name := range names {
-			label(c, "已合并："+name, 12, p.text).FillWidth().MinWidth(0).Wrap().Selectable().Tooltip(name)
+			label("已合并："+name, 12, p.text).Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true)).Selectable().Tooltip(name)
 		}
 	})
 }
 
-func (s *app) renderProductionFeatureActions(c *ui.Context, p palette, v *productionView, b production.Batch, disabled bool) {
-	if productionButton(c, "production-feature-diff", "查看差异", p, false, disabled || strings.TrimSpace(v.Branch) == "") {
+func (s *app) renderProductionFeatureActions(p palette, v *productionView, b production.Batch, disabled bool) {
+	productionButton("production-feature-diff", "查看差异", p, false, disabled || strings.TrimSpace(v.Branch) == "").OnClick(s.productionAction(func() {
 		s.productionRequestFor(v, application.Action{Kind: "production.feature-preview", Payload: map[string]any{"batchId": b.ID, "branch": v.Branch}}, "feature-diff")
-	}
-	if productionButton(c, "production-merge", "合并到 release", p, true, disabled || strings.TrimSpace(v.Branch) == "") {
+	}))
+	productionButton("production-merge", "合并到 release", p, true, disabled || strings.TrimSpace(v.Branch) == "").OnClick(s.productionAction(func() {
 		s.productionRequestFor(v, application.Action{Kind: "production.feature-preview", Payload: map[string]any{"batchId": b.ID, "branch": v.Branch}}, "feature-preview")
-	}
+	}))
 }
 
-func (s *app) renderProductionRecoveryDetails(c *ui.Context, p palette, v *productionView, b production.Batch) {
+func (s *app) renderProductionRecoveryDetails(p palette, v *productionView, b production.Batch) {
 	if merge := b.Intent.Merge; merge != nil {
 		if productionHasConflict(b) {
-			s.renderProductionConflict(c, p, v, b)
+			s.renderProductionConflict(p, v, b)
 		} else {
-			productionInfoRow(c, p, "production-recovery-target", "目标", b.Target.Remote+"/"+merge.TargetBranch, "源提交："+merge.SourceSHA+"\n原目标："+merge.BeforeSHA)
-			productionInfoRow(c, p, "production-recovery-worktree", "隔离工作区", merge.Worktree, "")
+			productionInfoRow(p, "production-recovery-target", "目标", b.Target.Remote+"/"+merge.TargetBranch, "源提交："+merge.SourceSHA+"\n原目标："+merge.BeforeSHA)
+			productionInfoRow(p, "production-recovery-worktree", "隔离工作区", merge.Worktree, "")
 		}
 	}
 }
 
-func (s *app) renderProductionRecoveryActions(c *ui.Context, p palette, v *productionView, b production.Batch) {
-	if b.Intent.Merge != nil && productionButton(c, "production-open-ide", "打开 IDE", p, false, v.Busy) {
-		s.productionRequestFor(v, application.Action{Kind: "production.open-ide", Payload: map[string]any{"batchId": b.ID}}, "")
+func (s *app) renderProductionRecoveryActions(p palette, v *productionView, b production.Batch) {
+	if b.Intent.Merge != nil {
+		productionButton("production-open-ide", "打开 IDE", p, false, v.Busy).OnClick(s.productionAction(func() {
+			s.productionRequestFor(v, application.Action{Kind: "production.open-ide", Payload: map[string]any{"batchId": b.ID}}, "")
+		}))
 	}
-	if productionButton(c, "production-resume", "校验并继续", p, !productionHasConflict(b), v.Busy || b.Phase == "ABORTING") {
+	productionButton("production-resume", "校验并继续", p, !productionHasConflict(b), v.Busy || b.Phase == "ABORTING").OnClick(s.productionAction(func() {
 		s.confirmProductionResume(v, b)
+	}))
+	if b.Intent.Merge != nil {
+		productionButton("production-pending-preview", "核对远端变化", p, false, v.Busy || b.Phase == "ABORTING").OnClick(s.productionAction(func() {
+			s.productionRequestFor(v, application.Action{Kind: "production.pending-preview", Payload: map[string]any{"batchId": b.ID}}, "pending-preview")
+		}))
 	}
-	if b.Intent.Merge != nil && productionButton(c, "production-pending-preview", "核对远端变化", p, false, v.Busy || b.Phase == "ABORTING") {
-		s.productionRequestFor(v, application.Action{Kind: "production.pending-preview", Payload: map[string]any{"batchId": b.ID}}, "pending-preview")
+	if productionCanAbort(b) {
+		productionButton("production-abort-merge", "撤回合并", p, false, v.Busy).OnClick(s.productionAction(func() {
+			s.confirmProductionAbort(v, b)
+		}))
 	}
-	if productionCanAbort(b) && productionButton(c, "production-abort-merge", "撤回合并", p, false, v.Busy) {
-		s.confirmProductionAbort(v, b)
+	if b.Intent.Kind == "tag" {
+		productionButton("production-reprepare-tag", "重新检查编号与基线", p, false, v.Busy).OnClick(s.productionAction(func() {
+			s.confirmProductionReprepare(v, b)
+		}))
 	}
-	if b.Intent.Kind == "tag" && productionButton(c, "production-reprepare-tag", "重新检查编号与基线", p, false, v.Busy) {
-		s.confirmProductionReprepare(v, b)
-	}
-	if b.Intent.Step == "main" && v.Preview != nil && v.Preview.ProductionSHA != "" && productionButton(c, "production-reconfirm-main", "重新确认生产基线并合并主分支", p, false, v.Busy || b.Phase == "ABORTING") {
-		s.confirmProductionMain(v)
+	if b.Intent.Step == "main" && v.Preview != nil && v.Preview.ProductionSHA != "" {
+		productionButton("production-reconfirm-main", "重新确认生产基线并合并主分支", p, false, v.Busy || b.Phase == "ABORTING").OnClick(s.productionAction(func() {
+			s.confirmProductionMain(v)
+		}))
 	}
 }
 
-func (s *app) renderProductionPendingHistory(c *ui.Context, p palette, d *productionHistoryDialog, b production.Batch, blocked bool) {
+func (s *app) renderProductionPendingHistory(p palette, d *productionHistoryDialog, b production.Batch, blocked bool) {
 	i := b.Intent
 	if i == nil {
 		return
 	}
-	label(c, "保留的操作记录 · "+i.Step, 13, p.text).FontWeight(600)
+	label("保留的操作记录 · "+i.Step, 13, p.text).Style(style.FontWeight(600))
 	if i.Kind == "tag" {
-		label(c, "未确认 Tag："+i.Tag, 13, p.amber)
-		label(c, "提交："+i.TagCommit+"\n对象："+i.TagObject, 11, p.muted).Wrap().Selectable()
+		label("未确认 Tag："+i.Tag, 13, p.amber)
+		label("提交："+i.TagCommit+"\n对象："+i.TagObject, 11, p.muted).Style(style.Wrap(true)).Selectable()
 	}
 	if m := i.Merge; m != nil {
-		label(c, "目标："+b.Target.Remote+"/"+m.TargetBranch+"\n源提交："+m.SourceSHA+"\n原目标："+m.BeforeSHA, 11, p.muted).Wrap().Selectable()
-		label(c, m.Worktree, 11, p.muted).Wrap().Selectable()
+		label("目标："+b.Target.Remote+"/"+m.TargetBranch+"\n源提交："+m.SourceSHA+"\n原目标："+m.BeforeSHA, 11, p.muted).Style(style.Wrap(true)).Selectable()
+		label(m.Worktree, 11, p.muted).Style(style.Wrap(true)).Selectable()
 		if len(m.Conflicts) > 0 {
-			label(c, strings.Join(m.Conflicts, "\n"), 11, p.amber).Wrap()
+			label(strings.Join(m.Conflicts, "\n"), 11, p.amber).Style(style.Wrap(true))
 		}
-		if !d.readOnly && productionButton(c, "production-ended-open-ide", "打开保留工作区", p, false, blocked) {
-			s.requestProductionHistoryDetail(d, b, "production.open-ide")
+		if !d.readOnly {
+			productionButton("production-ended-open-ide", "打开保留工作区", p, false, blocked).OnClick(s.productionAction(func() {
+				s.requestProductionHistoryDetail(d, b, "production.open-ide")
+			}))
 		}
 	}
 	if i.ResultConfirmed {
-		label(c, "原步骤已确认；后续阶段未继续。", 12, p.muted).Wrap()
-	} else if !d.readOnly && productionButton(c, "production-ended-reconcile", "核对远端结果", p, false, blocked) {
-		s.requestProductionHistoryDetail(d, b, "production.reconcile-ended")
+		label("原步骤已确认；后续阶段未继续。", 12, p.muted).Style(style.Wrap(true))
+	} else if !d.readOnly {
+		productionButton("production-ended-reconcile", "核对远端结果", p, false, blocked).OnClick(s.productionAction(func() {
+			s.requestProductionHistoryDetail(d, b, "production.reconcile-ended")
+		}))
 	}
 }
 

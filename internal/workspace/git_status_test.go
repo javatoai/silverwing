@@ -14,37 +14,38 @@ func TestWorkspaceGitStatusReadsLocalUpstreamCounts(t *testing.T) {
 	commitCompare(t, repo.path, "synthetic initial")
 	_, ws := repo.serviceWorkspace("main")
 	reader := NewWorkspaceGitStatusReader(NewGitClient(nil, "git"))
-	assertStatus := func(state domain.LocalPushState, ahead, behind int) {
+	assertStatus := func(state domain.LocalPushState, ahead, behind int, soleRemote string) {
 		t.Helper()
 		health := reader.Read(ws)
 		if health.State != domain.WorkspaceGitReady || health.PushState != state ||
-			health.UnpushedCommitCount != ahead || health.BehindCommitCount != behind {
-			t.Fatalf("workspace health = %+v, want %s with %d ahead and %d behind", health, state, ahead, behind)
+			health.UnpushedCommitCount != ahead || health.BehindCommitCount != behind || health.SoleRemote != soleRemote {
+			t.Fatalf("workspace health = %+v, want %s with %d ahead, %d behind and sole remote %q", health, state, ahead, behind, soleRemote)
 		}
 	}
 
-	assertStatus(domain.LocalPushNoUpstream, 0, 0)
+	assertStatus(domain.LocalPushNoUpstream, 0, 0, "")
 	gitCompare(t, repo.path, "remote", "add", "origin", repo.path)
 	gitCompare(t, repo.path, "config", "branch.main.remote", "origin")
 	gitCompare(t, repo.path, "config", "branch.main.merge", "refs/heads/main")
-	assertStatus(domain.LocalPushRemoteBranchMissing, 0, 0)
+	assertStatus(domain.LocalPushRemoteBranchMissing, 0, 0, "origin")
 
 	base := gitCompareOutput(t, repo.path, "rev-parse", "HEAD")
 	gitCompare(t, repo.path, "update-ref", "refs/remotes/origin/main", base)
-	assertStatus(domain.LocalPushPushed, 0, 0)
+	assertStatus(domain.LocalPushPushed, 0, 0, "origin")
 
 	upstream := gitCompareOutput(t, repo.path, "commit-tree", "HEAD^{tree}", "-p", base, "-m", "synthetic upstream commit")
 	gitCompare(t, repo.path, "update-ref", "refs/remotes/origin/main", upstream)
 	// A general status preference can suppress counts. The card needs the
 	// explicit local comparison without contacting the remote.
 	gitCompare(t, repo.path, "config", "status.aheadBehind", "false")
-	assertStatus(domain.LocalPushPushed, 0, 1)
+	assertStatus(domain.LocalPushPushed, 0, 1, "origin")
 
 	writeCompareFile(t, repo.path, "tracked.txt", "local\n")
 	commitCompare(t, repo.path, "synthetic local commit")
-	assertStatus(domain.LocalPushAhead, 1, 1)
+	assertStatus(domain.LocalPushAhead, 1, 1, "origin")
 	gitCompare(t, repo.path, "update-ref", "refs/remotes/origin/main", base)
-	assertStatus(domain.LocalPushAhead, 1, 0)
+	gitCompare(t, repo.path, "remote", "add", "upstream", repo.path)
+	assertStatus(domain.LocalPushAhead, 1, 0, "")
 }
 
 func TestParseRepositoryPorcelain(t *testing.T) {

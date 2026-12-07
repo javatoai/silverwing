@@ -10,8 +10,11 @@ func (s *app) resolveInitialGenbuRoute() {
 		return
 	}
 	s.initialGenbuRoute = false
-	if s.page == "production" && s.releaseUnit.state.production == nil {
-		s.enterProductionPage()
+	if s.page == "production" {
+		state := s.releaseUnit.state.production
+		if state == nil || state.loadedHome != s.snapshot.Home || state.configScope != productionConfigScope(s.settingsUnit.state.configJSON) {
+			s.enterProductionPage()
+		}
 	}
 }
 

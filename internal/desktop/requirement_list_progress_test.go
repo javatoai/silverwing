@@ -9,6 +9,7 @@ import (
 
 	"silverwing-go/internal/application"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -235,10 +236,10 @@ func TestRequirementListProgressDialogLayoutsAndDismissal(t *testing.T) {
 						s.failRequirementListProgress(p, []string{strings.Repeat("缺陷查询超时，请重试。", 30)})
 						s.requirementUnit.state.requirementsLoading = false
 					}
-					tester := ui.NewTester(func(c *ui.Context) {
-						ui.Column(c).Fill().Background(setTheme(c, dark).bg)
-						s.renderRequirementListProgressDialog(c, setTheme(c, dark))
-					}, width, 800)
+					tester := ui.NewTester(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(setTheme(dark).bg))
+						s.renderRequirementListProgressDialog(setTheme(dark))
+					}, float32(width), 800)
 					panel, found := tester.Find("需求刷新进度弹窗")
 					if !found || panel.W > 600 || panel.X < 0 || panel.Y < 0 || panel.Y+panel.H > 800 {
 						t.Fatalf("progress panel escaped viewport: %+v", panel)
@@ -261,6 +262,7 @@ func TestRequirementListProgressDialogLayoutsAndDismissal(t *testing.T) {
 					if !failed {
 						for _, way := range []string{"button", "escape", "backdrop"} {
 							p.open = true
+							s.refreshRequirementDesktop()
 							tester.Frame()
 							switch way {
 							case "button":
@@ -270,7 +272,7 @@ func TestRequirementListProgressDialogLayoutsAndDismissal(t *testing.T) {
 							case "escape":
 								tester.Key(0, ui.KeyEscape)
 							case "backdrop":
-								tester.ClickAt(2, 2)
+								tester.ClickAt(ui.Point{X: 2, Y: 2})
 							}
 							tester.Frame()
 							if p.open || !p.running || request.ctx.Err() != nil {

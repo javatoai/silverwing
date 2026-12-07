@@ -56,6 +56,7 @@ func navigatePlatformLoginTestPage(t *testing.T, s *app, page string) {
 	// The headless tester cannot apply the native window's local-read callback.
 	key := s.localPageReadKey()
 	s.settingsUnit.state.pageLocalRead = &pageLocalReadState{entry: key, attempted: key, ready: key}
+	s.publishSettingsView()
 }
 
 func awaitPlatformLoginCalls(t *testing.T, calls <-chan platformLoginCall, tools ...string) map[string]platformLoginCall {
@@ -86,7 +87,7 @@ func TestPlatformSettingsAutomaticallyTestsLoginsOnEachVisit(t *testing.T) {
 	s, calls := newPlatformLoginTestApp(t)
 	seedPlatformConnectionsForDesktopTest(s, true, true)
 	state := s.ensurePlatformConnections()
-	tester := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1150, 850)
+	tester := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1150, 850)
 	tester.Frame()
 	if state.genbu.test != nil || state.dragon.test != nil {
 		t.Fatal("opening basic settings started a platform login test")
@@ -148,7 +149,7 @@ func TestPlatformSettingsWaitsForSavedConnectionBeforeAutomaticTest(t *testing.T
 			case "missing account":
 				state.value.Configured = false
 			}
-			tester := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1150, 850)
+			tester := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1150, 850)
 			tester.Frame()
 			if state.genbu.test != nil || state.dragon.test != nil {
 				t.Fatal("automatically started login before the saved connection was ready")
@@ -162,6 +163,7 @@ func TestPlatformSettingsWaitsForSavedConnectionBeforeAutomaticTest(t *testing.T
 			state.read, state.save = nil, nil
 			state.loaded, state.value.Configured = true, true
 			pageRead.ready = s.localPageReadKey()
+			s.publishSettingsView()
 			tester.Frame()
 			awaitPlatformLoginCalls(t, calls, "genbu")
 			if state.dragon.test != nil {
@@ -176,16 +178,18 @@ func TestPlatformSettingsAutomaticallyRetestsChangedConnections(t *testing.T) {
 	seedPlatformConnectionsForDesktopTest(s, true, true)
 	state := s.ensurePlatformConnections()
 	navigatePlatformLoginTestPage(t, s, platformConnectionsPage)
-	tester := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1150, 850)
+	tester := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1150, 850)
 	tester.Frame()
 	first := awaitPlatformLoginCalls(t, calls, "genbu", "dragon")
 	firstDragon := state.dragon.test
 	setTestPlatformSwitch(s, "genbu", false)
+	s.publishSettingsView()
 	tester.Frame()
 	if state.genbu.test != nil || first["genbu"].ctx.Err() != context.Canceled || first["dragon"].ctx.Err() != nil {
 		t.Fatal("disabling Genbu did not retire only its login test")
 	}
 	setTestPlatformSwitch(s, "genbu", true)
+	s.publishSettingsView()
 	tester.Frame()
 	newGenbu := awaitPlatformLoginCalls(t, calls, "genbu")["genbu"]
 	if state.dragon.test != firstDragon {
@@ -194,6 +198,7 @@ func TestPlatformSettingsAutomaticallyRetestsChangedConnections(t *testing.T) {
 	next := state.value
 	next.Revision++
 	s.publishPlatformConnections(state, next)
+	s.publishSettingsView()
 	tester.Frame()
 	awaitPlatformLoginCalls(t, calls, "genbu", "dragon")
 	if newGenbu.ctx.Err() != context.Canceled || first["dragon"].ctx.Err() != context.Canceled {
@@ -206,7 +211,7 @@ func TestPlatformSettingsRetriesFailedLoginOnReentry(t *testing.T) {
 	seedPlatformConnectionsForDesktopTest(s, true, false)
 	state := s.ensurePlatformConnections()
 	navigatePlatformLoginTestPage(t, s, platformConnectionsPage)
-	tester := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1150, 850)
+	tester := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1150, 850)
 	tester.Frame()
 	first := awaitPlatformLoginCalls(t, calls, "genbu")["genbu"]
 	lease := state.genbu.test
@@ -215,6 +220,7 @@ func TestPlatformSettingsRetriesFailedLoginOnReentry(t *testing.T) {
 	awaitAsyncLifecycle(t, lease.Done())
 	// The headless UI tester does not drain MyGO's native window update queue.
 	s.finishPlatformLogin(state, "genbu", lease, failure)
+	s.publishSettingsView()
 	tester.Frame()
 	if state.genbu.test != nil {
 		t.Fatal("the failure status was replaced by another automatic login test")
@@ -231,6 +237,7 @@ func TestPlatformSettingsRetriesFailedLoginOnReentry(t *testing.T) {
 	retry.result <- nil
 	awaitAsyncLifecycle(t, lease.Done())
 	s.finishPlatformLogin(state, "genbu", lease, nil)
+	s.publishSettingsView()
 	tester.Frame()
 	if state.genbu.test != nil || !tester.HasText("登录成功") {
 		t.Fatal("the automatic login on reentry did not show success for the rest of the visit")

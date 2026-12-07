@@ -12,6 +12,7 @@ import (
 
 	"silverwing-go/internal/editor"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -20,8 +21,8 @@ func newReadonlyMarkdownState(key, source string, trustedImages map[string]strin
 		taskID: key, doc: editor.NewDocument(source, key), readOnly: true, detached: true,
 		trustedImages: cloneMarkdownTrustedImages(trustedImages), diagrams: make(map[uint64]*markdownDiagramState),
 		inlineImages: make(map[string]*markdownInlineImageState), zoom: 1,
-		readonlyReader: &readonlyMarkdownReaderState{zoom: 1},
 	}
+	ensureReadonlyMarkdownReader(state)
 	return state
 }
 
@@ -149,78 +150,135 @@ func sameMarkdownTrustedImages(left, right map[string]string) bool {
 	return true
 }
 
-func (s *app) renderMarkdownImage(c *ui.Context, p palette, state *markdownEditorState, part editor.Part, node editor.Node, size float32, editContent ...bool) {
+func (s *app) renderMarkdownImage(p palette, state *markdownEditorState, part editor.Part, node editor.Node, size float32, editContent ...bool) {
+	c := ui.Current()
 	interactive := len(editContent) > 0 && editContent[0]
 	alt := strings.TrimSpace(node.Text)
 	if alt == "" {
 		alt = "图片"
 	}
+	placeholder := func(message string, color style.Color) {
+		ui.Column().Style(style.NoShrink(true), style.Gap(3)).Children(func() {
+			label("▧ "+alt, size, p.muted).Style(style.Italic(true))
+			label(message, 10, color).Style(style.Wrap(true))
+		})
+	}
 	image, err := s.ensureMarkdownImage(state, part, node)
 	if err != nil {
-		ui.Column(c).Shrink(0).Gap(3).Children(func() {
-			label(c, "▧ "+alt, size, p.muted).Italic()
-			label(c, err.Error(), 10, p.amber).Wrap()
-		})
+		placeholder(err.Error(), p.amber)
 		return
 	}
-	if image.waiting {
-		c.After(50 * time.Millisecond)
+	active := ui.NewSignal(image)
+	var retry func()
+	var cancelRetry func()
+	retry = func() {
+		if !active.Peek().waiting {
+			return
+		}
+		cancelRetry = c.After(50*time.Millisecond, func() {
+			cancelRetry = nil
+			if state.closed || s.win == nil || s.win.IsDestroyed() {
+				return
+			}
+			next, err := s.ensureMarkdownImage(state, part, node)
+			if err != nil {
+				return
+			}
+			active.Set(next)
+			retry()
+		})
 	}
-	if image.bitmap != nil {
-		width, height := image.bitmap.Size()
+	retry()
+	ui.OnCleanup(func() {
+		if cancelRetry != nil {
+			cancelRetry()
+		}
+	})
+	type thumbnail struct {
+		resource *markdownInlineImageState
+		bitmap   *ui.Bitmap
+		message  string
+	}
+	ui.DynamicOn(func() thumbnail {
+		image := active.Get()
+		if image.revision != nil {
+			image.revision.Get()
+		}
+		return thumbnail{resource: image, bitmap: image.bitmap, message: image.error}
+	}, func(current thumbnail) {
+		bitmap := current.bitmap
+		if bitmap == nil {
+			if current.message != "" {
+				placeholder("图片加载失败："+current.message, p.amber)
+			} else {
+				placeholder("正在加载图片…", p.muted)
+			}
+			return
+		}
+		width, height := bitmap.Size()
 		if width < 1 || height < 1 {
 			width, height = 320, 180
 		}
-		ui.Column(c).Shrink(0).Gap(3).Children(func() {
+		ui.Column().Style(style.NoShrink(true), style.Gap(3)).Children(func() {
 			previewKey := markdownEditorControlKey(state, fmt.Sprintf("markdown-image-preview-%d-%d", part.ID, node.Range.Start))
-			open := func() {
-				if isCommentDraftMarkdownOwner(state) && s.requirementUnit.state.commentComposers != nil && s.requirementUnit.state.commentComposers.active != nil && s.requirementUnit.state.commentComposers.active.markdown == state {
-					s.requirementUnit.state.commentComposers.active.imageFocusKey = previewKey
-				}
-				if state.commentReading && image.sourcePath != "" {
-					s.openMarkdownLocalImageViewer(state, image.sourcePath)
-					return
-				}
-				s.openMarkdownBitmapViewer(state, image.bitmap)
-			}
-			preview := ui.Image(c.Key(previewKey), image.bitmap).Width(float32(width)).MaxWidthPercent(100).AspectRatio(float32(width) / float32(height)).Fit(ui.Contain).Label("Markdown 图片：" + alt)
+			preview := ui.Image(bitmap).Fit(ui.Contain).Key(previewKey).
+				Style(style.Width(float32(width)), style.MaxWidth(style.Percent(100)),
+					style.Height(style.Auto), style.AspectRatio(float32(width)/float32(height))).
+				Label("Markdown 图片：" + alt)
 			if !interactive {
-				preview.OnClick(open)
-			}
-			// Images are controls inside the native writing surface, like code
-			// copy/language controls. Stop its text-drag handler owning the click.
-			if !interactive {
-				preview.HandleInput(func(ui.InputEvent) bool { return false })
-			}
-			if isCommentDraftMarkdownOwner(state) && !interactive {
-				preview.Focusable().OnShortcut(0, ui.KeyEnter, open)
-				if s.requirementUnit.state.commentComposers != nil && s.requirementUnit.state.commentComposers.active != nil {
-					composer := s.requirementUnit.state.commentComposers.active
-					if composer.markdown == state && composer.restoreImageFocus && composer.imageFocusKey == previewKey && s.materialsUnit.state.markdownBitmapViewer == nil && s.confirmationDialog == nil {
-						preview.Focus()
-						composer.restoreImageFocus = false
+				open := func() {
+					composers := s.requirementUnit.state.commentComposers
+					if isCommentDraftMarkdownOwner(state) && composers != nil && composers.active != nil && composers.active.markdown == state {
+						composers.active.imageFocusKey = previewKey
 					}
+					if state.commentReading && current.resource.sourcePath != "" {
+						s.openMarkdownLocalImageViewer(state, current.resource.sourcePath)
+						return
+					}
+					s.openMarkdownBitmapViewer(state, bitmap)
 				}
-				if preview.Focused() {
-					preview.Border(2, p.blue)
+				preview.OnClick(open)
+				if isCommentDraftMarkdownOwner(state) {
+					preview.Focusable().OnShortcut(0, ui.KeyEnter, open).
+						Style(style.Focused(style.BorderWidth(2), style.BorderColor(p.blue)))
+					s.restoreMarkdownImageFocus(state, preview, previewKey)
 				}
 			}
 			if alt != "图片" {
-				label(c, alt, 10, p.muted).Wrap()
+				label(alt, 10, p.muted).Style(style.Wrap(true))
 			}
-			if image.error != "" {
-				label(c, "图片更新失败，仍显示上一次结果："+image.error, 10, p.amber).Wrap()
+			if current.message != "" {
+				label("图片更新失败，仍显示上一次结果："+current.message, 10, p.amber).Style(style.Wrap(true))
 			}
 		})
-		return
+	})
+}
+
+func (image *markdownInlineImageState) refresh() {
+	if image.revision != nil {
+		image.revision.Set(image.revision.Peek() + 1)
 	}
-	caption := "正在加载图片…"
-	if image.error != "" {
-		caption = "图片加载失败：" + image.error
-	}
-	ui.Column(c).Shrink(0).Gap(3).Children(func() {
-		label(c, "▧ "+alt, size, p.muted).Italic()
-		label(c, caption, 10, map[bool]ui.Color{true: p.amber, false: p.muted}[image.error != ""]).Wrap()
+}
+
+func (s *app) restoreMarkdownImageFocus(state *markdownEditorState, preview ui.Element, key string) {
+	changes := s.desktopState().changes
+	ui.Watch(func() *requirementCommentComposer {
+		changes.Get()
+		composers := s.requirementUnit.state.commentComposers
+		if composers == nil || composers.active == nil {
+			return nil
+		}
+		composer := composers.active
+		if composer.markdown == state && composer.restoreImageFocus && composer.imageFocusKey == key &&
+			s.materialsUnit.state.markdownBitmapViewer == nil && s.confirmationDialog == nil {
+			return composer
+		}
+		return nil
+	}, func(composer, _ *requirementCommentComposer) {
+		if composer != nil && preview.Valid() {
+			preview.Focus(ui.FocusOptions{PreventScroll: true})
+			composer.restoreImageFocus = false
+		}
 	})
 }
 
@@ -249,7 +307,7 @@ func (s *app) ensureMarkdownImage(state *markdownEditorState, part editor.Part, 
 	if image != nil && image.cancel != nil {
 		image.cancel()
 	}
-	image = &markdownInlineImageState{key: cacheKey, loading: true}
+	image = &markdownInlineImageState{revision: ui.NewSignal(uint64(0)), key: cacheKey, loading: true}
 	state.inlineImages[nodeKey] = image
 	var absolutePath string
 	var remote bool
@@ -316,6 +374,7 @@ func (s *app) ensureMarkdownImage(state *markdownEditorState, part editor.Part, 
 					return
 				}
 			}
+			defer image.refresh()
 			image.loading = false
 			image.cancel = nil
 			if err != nil {

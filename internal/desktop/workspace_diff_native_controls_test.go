@@ -5,12 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"silverwing-go/internal/workspace"
 )
 
-func workspaceNativeControlsFixture(t *testing.T, width int, dark bool) (*workspaceHistoryState, *ui.Tester) {
+func workspaceNativeControlsFixture(t *testing.T, width int, dark bool, configure ...func(*editor.DiffState)) (*workspaceHistoryState, *ui.Tester) {
 	t.Helper()
 	state := reviewRendererTestState(false)
 	comparison := state.Preview.Comparison
@@ -26,15 +27,18 @@ func workspaceNativeControlsFixture(t *testing.T, width int, dark bool) (*worksp
 	}
 	comparison.NewContent.Text = strings.Join(newLines, "\n")
 	s := &app{}
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, dark)
-		ui.Column(c).Fill().Padding(8).Children(func() {
+	tester := ui.NewTester(func() {
+		p := setTheme(dark)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(8)).Children(func() {
 			view := s.workspaceNativeDiffView(state, comparison)
 			if view != nil {
-				s.renderWorkspaceNativeComparison(c, p, state, view)
+				for _, setup := range configure {
+					setup(&view.view)
+				}
+				s.renderWorkspaceNativeComparison(p, state, view)
 			}
 		})
-	}, width, 720)
+	}, float32(width), 720)
 	if state.NativeDiff == nil || state.NativeDiff.hunkCount() != 3 {
 		t.Fatal("fixture must render three native changes")
 	}
@@ -59,19 +63,23 @@ func TestWorkspaceNativePreparedHunkKeepsGitEndOfFileRange(t *testing.T) {
 
 func TestWorkspaceNativeContextModeActuallyCollapsesUnchangedLines(t *testing.T) {
 	state, tester := workspaceNativeControlsFixture(t, 1100, false)
-	state.NativeDiff.view.GoToHunk(1)
+	native := &state.NativeDiff.view
+	native.GoToHunk(1)
 	tester.Frame()
+	fullHeight := native.LineTop(editor.DiffNew, native.New.LineCount())
 	state.ContextLinesOnly = true
+	state.publishHistoryView()
 	tester.Frame()
-	if state.NativeDiff.view.ExpandUnchanged || state.NativeDiff.view.ContextLines != 3 || !tester.HasText("行相同内容已折叠") {
+	if state.NativeDiff.view.ExpandUnchanged || state.NativeDiff.view.ContextLines != 3 || native.LineTop(editor.DiffNew, native.New.LineCount()) >= fullHeight {
 		t.Fatalf("context mode did not collapse unchanged source with three context lines: expand=%v context=%d scroll=%v texts=%q", state.NativeDiff.view.ExpandUnchanged, state.NativeDiff.view.ContextLines, state.NativeDiff.view.ScrollY(), tester.Texts())
 	}
 	if hunk, _ := state.NativeDiff.view.CurrentHunk(); hunk != 1 {
 		t.Fatalf("changing context mode lost the current source hunk: %d", hunk)
 	}
 	state.ContextLinesOnly = false
+	state.publishHistoryView()
 	tester.Frame()
-	if !state.NativeDiff.view.ExpandUnchanged || tester.HasText("行相同内容已折叠") {
+	if !state.NativeDiff.view.ExpandUnchanged || native.LineTop(editor.DiffNew, native.New.LineCount()) < fullHeight {
 		t.Fatal("all-lines mode did not restore complete source")
 	}
 }
@@ -79,7 +87,7 @@ func TestWorkspaceNativeContextModeActuallyCollapsesUnchangedLines(t *testing.T)
 func TestWorkspaceNativeHunkControlsFollowCaretAndKeyboardWrap(t *testing.T) {
 	state, tester := workspaceNativeControlsFixture(t, 1100, false)
 	// Focus the new editor, then navigate with the SDK's real key binding.
-	tester.ClickAt(850, 300)
+	tester.ClickAt(ui.Point{X: 850, Y: 300})
 	state.NativeDiff.view.GoToHunk(0)
 	tester.Frame()
 	if ui.Cmd == ui.Super {
@@ -125,7 +133,7 @@ func TestWorkspaceNativeHunkButtonsReturnKeyboardToActivePane(t *testing.T) {
 	} {
 		t.Run(side.name, func(t *testing.T) {
 			state, tester := workspaceNativeControlsFixture(t, 1100, false)
-			tester.ClickAt(side.x, 300)
+			tester.ClickAt(ui.Point{X: side.x, Y: 300})
 			view := &state.NativeDiff.view
 			if view.ActiveSide() != side.pane {
 				t.Fatal("fixture did not select the expected pane")
@@ -189,25 +197,26 @@ func TestWorkspaceNativeReadingCommandsAreVisibleAndFitNarrowWidths(t *testing.T
 }
 
 func TestWorkspaceNativeReadingButtonsUseSDKCommands(t *testing.T) {
-	state, tester := workspaceNativeControlsFixture(t, 1100, false)
-	oldText, newText := state.NativeDiff.oldText, state.NativeDiff.newText
 	var findBar *editor.FindBar
 	var goToLine *editor.GoToLineBar
-	state.NativeDiff.view.RenderFindBar = func(c *ui.Context, bar ui.Element, find *editor.FindBar) {
-		findBar = find
-		editor.DefaultFindBar(c, bar, find)
-	}
-	state.NativeDiff.view.RenderGoToLine = func(c *ui.Context, bar ui.Element, target *editor.GoToLineBar) {
-		goToLine = target
-		editor.DefaultGoToLine(c, bar, target)
-	}
+	state, tester := workspaceNativeControlsFixture(t, 1100, false, func(view *editor.DiffState) {
+		view.RenderFindBar = func(bar ui.Element, find *editor.FindBar) {
+			findBar = find
+			editor.DefaultFindBar(bar, find)
+		}
+		view.RenderGoToLine = func(bar ui.Element, target *editor.GoToLineBar) {
+			goToLine = target
+			editor.DefaultGoToLine(bar, target)
+		}
+	})
+	oldText, newText := state.NativeDiff.oldText, state.NativeDiff.newText
 	if err := tester.Click("查找"); err != nil {
 		t.Fatal(err)
 	}
 	if findBar == nil || findBar.CanReplace() {
 		t.Fatal("find button did not open the SDK's read-only find bar")
 	}
-	*findBar.Query() = "line_238"
+	findBar.Query().Set("line_238")
 	findBar.Next()
 	tester.Frame()
 	if state.DiffHunkIndex != 2 || !tester.HasText("3 / 3") {
@@ -221,7 +230,7 @@ func TestWorkspaceNativeReadingButtonsUseSDKCommands(t *testing.T) {
 	if goToLine == nil || goToLine.LineCount() != 240 {
 		t.Fatal("go-to-line button did not open the SDK's original source line selector")
 	}
-	*goToLine.Text() = "121"
+	goToLine.Text().Set("121")
 	goToLine.Go()
 	tester.Frame()
 	if state.NativeDiff.view.CursorPos().Line != 120 || state.DiffHunkIndex != 1 {
@@ -245,10 +254,10 @@ func TestWorkspaceNativeStrictModeRoundTripKeepsHorizontalPositionsAndHunk(t *te
 	}
 	comparison.NewContent.Text = strings.Join(lines, "\n")
 	s := &app{}
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill().Padding(8).Children(func() {
-			s.renderWorkspaceFilePreview(c, p, state, state.Preview)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(8)).Children(func() {
+			s.renderWorkspaceFilePreview(p, state, state.Preview)
 		})
 	}, 1100, 720)
 	if state.NativeDiff == nil || state.NativeDiff.hunkCount() != 2 {

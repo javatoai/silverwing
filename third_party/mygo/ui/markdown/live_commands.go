@@ -316,6 +316,7 @@ func (s *EditorState) currentSelectionBounds() (ui.Rect, bool) {
 
 // SelectionBounds returns the last completed layout for this exact selection.
 func (s *EditorState) SelectionBounds() (ui.Rect, bool) {
+	s.geometryRevision.Get()
 	return s.selectionGeometry, s.selectionGeometryValid && s.focused && !s.composing && !s.dragging && s.selectionGeometryVersion == s.buffer.Version() && s.selectionGeometryAnchor == s.anchor && s.selectionGeometryCaret == s.caret
 }
 func (s *EditorState) cacheSelectionBounds() {
@@ -324,6 +325,6 @@ func (s *EditorState) cacheSelectionBounds() {
 	s.selectionGeometry, s.selectionGeometryValid = rect, valid
 	s.selectionGeometryVersion, s.selectionGeometryAnchor, s.selectionGeometryCaret = s.snapshot.Version(), s.anchor, s.caret
 	if changed {
-		s.invalidate()
+		s.geometryRevision.Update(func(v uint64) uint64 { return v + 1 })
 	}
 }

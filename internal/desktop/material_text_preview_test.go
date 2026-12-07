@@ -55,13 +55,11 @@ func TestMaterialsDetectedTextUsesReadonlyNativePreview(t *testing.T) {
 			if s.materialsUnit.state.documentKind != "text" || !s.materialsUnit.state.documentReadOnly || s.materialsUnit.state.documentEditing || s.materialsUnit.state.documentContent != source {
 				t.Fatal("detected text not bound read-only")
 			}
-			tester := ui.NewTester(func(c *ui.Context) {
-				p := setTheme(c, dark)
-				s.beginOverflowMenuFrame()
-				s.materials(c, p)
-				s.endOverflowMenuFrame()
+			tester := ui.NewTester(func() {
+				p := setTheme(dark)
+				s.materials(p)
 			}, 980, 650)
-			tester.ClickAt(400, 100)
+			tester.ClickAt(ui.Point{X: 400, Y: 100})
 			tester.Command("selectAll")
 			tester.Command("copy")
 			if tester.Clipboard() != source {
@@ -103,12 +101,12 @@ func TestMaterialsDetectedTextNativeIndentSelectionAndIdentity(t *testing.T) {
 	s.applyMaterialsActionResult(action, result)
 	s.readingSession = &desktopReadingSession{cache: EmptyReadingSnapshot(), scrollStates: map[string]readingScrollBinding{}}
 	var owner *nativeCodePreviewState
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
 		s.prepareDocumentFind()
-		owner = s.renderDetectedMaterialsText(c, p)
+		owner = s.renderDetectedMaterialsText(p)
 	}, 700, 350)
-	tester.ClickAt(200, 50)
+	tester.ClickAt(ui.Point{X: 200, Y: 50})
 	view := owner.view
 	firstTop, _, _ := view.LineGeometry(0)
 	secondTop, _, _ := view.LineGeometry(1)
@@ -133,18 +131,21 @@ func TestMaterialsDetectedTextNativeIndentSelectionAndIdentity(t *testing.T) {
 	}
 	view.SetScrollPosition(codeeditor.ScrollPosition{Y: 300})
 	tester.Frame()
-	saved := s.readingScrollState("text").Y
+	tester.Frame()
+	saved := s.nativeReadingScroll("text").coordinate()
 	if saved <= 0 {
 		t.Fatal("native scroll was not recorded")
 	}
 	oldPath, oldSource := s.materialsUnit.state.documentPath, s.materialsUnit.state.documentContent
 	s.materialsUnit.state.documentPath = filepath.Join(filepath.Dir(oldPath), "other.blob")
 	s.materialsUnit.state.documentContent = "new document"
+	s.refreshDesktop()
 	tester.Frame()
 	if owner.view == view || owner.view.Buffer.OriginalText() != "new document" || owner.view.ScrollPosition().Y != 0 {
 		t.Fatal("new document reused old source or scroll")
 	}
 	s.materialsUnit.state.documentPath, s.materialsUnit.state.documentContent = oldPath, oldSource
+	s.refreshDesktop()
 	tester.Frame()
 	if got := owner.view.ScrollPosition().Y; got < float64(saved)-1 || got > float64(saved)+1 {
 		t.Fatalf("old document scroll not restored: %v want %v", got, saved)
@@ -154,11 +155,9 @@ func TestMaterialsDetectedTextNativeIndentSelectionAndIdentity(t *testing.T) {
 func TestMaterialsDetectedBinaryKeepsSystemOpenPrompt(t *testing.T) {
 	s, action, result := materialsTextPreviewFixture(t, "fake.log", []byte{'a', 0, 'b'})
 	s.applyMaterialsActionResult(action, result)
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.beginOverflowMenuFrame()
-		s.materials(c, p)
-		s.endOverflowMenuFrame()
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		s.materials(p)
 	}, 980, 650)
 	if !tester.HasText("使用系统应用打开") || s.materialsUnit.state.documentKind != "unsupported" || s.materialsUnit.state.documentContent != "" {
 		t.Fatal("binary did not retain explicit system-open prompt")

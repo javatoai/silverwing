@@ -10,7 +10,7 @@ Silverwing 内置 Genbu 与 Dragon 连接。Genbu 用于查询 Tag 构建、发�
 
 ## 保存账号并测试连接
 
-1. 打开 **设置 → 工具与连接 → 平台连接**，填写共用账号和密码，点 **保存账号**。编辑同一个账号时，密码留空可保留已保存的密码。
+1. 打开 **设置 → 平台连接**，填写共用账号和密码，点 **保存账号**。编辑同一个账号时，密码留空可保留已保存的密码。
 2. 按需启用 Genbu 或 Dragon，分别点击对应的 **测试登录**。测试成功表示账号能登录该平台。服务查询和审批提交仍需该平台授予对应权限。
 3. 使用 Tag 状态查询时，在服务配置中启用 **Genbu 探测**，填写平台上的准确服务名。使用青龙提测时，在任务的「任务分支」页打开 **青龙提测**，核对需求和服务后提交。
 
@@ -57,7 +57,7 @@ sw uat release-batch --batch <批次ID>
 
 在桌面「平台连接」保存共用账号后，`sw` 按数据目录中的平台开关和服务映射访问平台。自定义数据目录使用 `--conf-dir`，需要结构化输出时增加 `--json`。
 
-Windows 用户可在「设置 → 工具与连接 → Silverwing CLI」选择目录并安装。安装完成后，软件会将目录加入当前用户的 PATH。重新打开终端后，运行 `sw --version` 核对安装。
+Windows 用户可在「设置 → Silverwing CLI」选择目录并安装。安装完成后，软件会将目录加入当前用户的 PATH。重新打开终端后，运行 `sw --version` 核对安装。
 
 - `sw tag remote-list --service <服务>` 分页查远端 Tag。`sw tag query --service <服务> --tag <Tag>` 查看精确 Tag 的构建和发布状态。`sw tag logs` 使用相同参数读取脱敏日志，`--tail-lines` 默认 100。
 - `sw service pods`、`sw service config`、`sw service approvals` 接收 `--env uat|prod --service <服务>`。`sw service approval` 和 `sw service approval-diff` 另需 `--id <审批编号>`。差异以读取时的当前配置为基线，文本和 JSON 均脱敏。生产业务和配置审批在 CLI 中均只读。

@@ -626,16 +626,17 @@ func TestRequirementCommentImageSameFrameReaderSwitchRetiresWithoutChild(t *test
 	first := commentImageReaderFixture(t, s, "", "101")
 	second := commentImageReaderFixture(t, s, "", "102")
 	batch := first.commentImageBatch
-	selected := first
-	tester := ui.NewTester(func(c *ui.Context) {
-		s.ensureRequirementContentJobs().visible = ""
-		s.renderRequirementContent(c, setTheme(c, false), selected.taskID, selected.url)
-		s.observeRequirementContentJobs()
+	selected := ui.NewSignal(first)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.DynamicOn(selected.Get, func(reader *requirementReaderState) {
+			s.renderRequirementContent(p, reader.taskID, reader.url)
+		})
 	}, 640, 480)
 	if s.requirementUnit.state.requirementContentJobs.entered != first || len(s.requirementUnit.state.requirementContentJobs.requests) != 0 {
 		t.Fatal("fixture did not enter a reader without active children")
 	}
-	selected = second
+	selected.Set(second)
 	tester.Frame()
 	if first.commentImageBatch != nil || batch.ctx.Err() == nil || s.requirementUnit.state.requirementContentJobs.entered != second || second.commentImageBatch.ctx.Err() != nil {
 		t.Fatal("same-frame reader switch orphaned the previous batch")

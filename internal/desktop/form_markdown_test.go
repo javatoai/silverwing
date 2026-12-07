@@ -32,14 +32,15 @@ func transientFormFixture(t *testing.T) (*app, *ui.Tester) {
 	t.Helper()
 	s := &app{inputs: map[string]*string{}}
 	t.Cleanup(s.closeActionFormMarkdown)
-	view := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			if s.dialogOpen {
-				s.actionDialog(c, setTheme(c, false))
-			}
-		})
+	view := ui.NewTester(func() {
+		s.renderDesktopLayers(setTheme(false), s.desktopState())
 	}, 900, 800)
 	return s, view
+}
+
+func refreshTransientForm(s *app, view *ui.Tester) {
+	s.refreshDesktop()
+	view.Frame()
 }
 
 func TestFormMarkdownMetadataLeavesOrdinaryMultilinePlain(t *testing.T) {
@@ -55,7 +56,7 @@ func TestFormMarkdownMetadataLeavesOrdinaryMultilinePlain(t *testing.T) {
 	}
 	s, view := transientFormFixture(t)
 	s.openForm("fixture", "配置", "", "", "", "", formField{key: "json", label: "JSON 参数", value: "{\"command\": \"build\"}", multiline: true})
-	view.Frame()
+	refreshTransientForm(s, view)
 	if len(s.form.markdown.drafts) != 0 || view.HasText("JSON 参数 Markdown 编辑区") {
 		t.Fatal("ordinary multiline field was converted")
 	}
@@ -65,7 +66,7 @@ func TestNewFileMarkdownFormatFollowsNameWithoutLosingDraft(t *testing.T) {
 	const source = "\ufeff# 原文\r\n\r\n正文  \r\n"
 	s, view := transientFormFixture(t)
 	s.openForm("document.create", "新建文件", "", "", "", "", formField{key: "name", label: "文件名", value: "说明.md"}, formField{key: "text", label: "初始内容", value: source, multiline: true, format: formFieldFileBody})
-	view.Frame()
+	refreshTransientForm(s, view)
 	owner := s.form.markdown
 	draft := owner.drafts["text"]
 	if draft == nil || !view.HasText("初始内容 Markdown 编辑区") || draft.editor.Snapshot().Source != source {
@@ -78,15 +79,15 @@ func TestNewFileMarkdownFormatFollowsNameWithoutLosingDraft(t *testing.T) {
 	view.Frame()
 	view.Compose("中文😀", 3)
 	*s.input("form:name", "") = "说明.txt"
-	view.Frame()
+	refreshTransientForm(s, view)
 	want := source + "中文😀"
 	if draft.active || view.HasText("初始内容 Markdown 编辑区") || *s.input("form:text", "") != want || native.Composing() {
 		t.Fatalf("Markdown to plain lost IME/source: active=%t source=%q", draft.active, *s.input("form:text", ""))
 	}
 	*s.input("form:text", "") = want + "\r\nplain"
-	view.Frame()
+	refreshTransientForm(s, view)
 	*s.input("form:name", "") = "说明.markdown"
-	view.Frame()
+	refreshTransientForm(s, view)
 	if !draft.active || s.form.markdown != owner || owner.drafts["text"] != draft || draft.editor.NativeState().Buffer() != buffer || draft.editor.Snapshot().Source != want+"\r\nplain" {
 		t.Fatal("plain to Markdown replaced owner or lost text")
 	}
@@ -95,7 +96,7 @@ func TestNewFileMarkdownFormatFollowsNameWithoutLosingDraft(t *testing.T) {
 func TestFormReplacementAndCancelRetainRejectedMarkdownIME(t *testing.T) {
 	s, view := transientFormFixture(t)
 	s.openForm("document.create", "新建文件", "", "", "", "", formField{key: "name", label: "文件名", value: "说明.md"}, formField{key: "text", label: "初始内容", value: "ab", multiline: true, format: formFieldFileBody})
-	view.Frame()
+	refreshTransientForm(s, view)
 	owner := s.form.markdown
 	draft := owner.drafts["text"]
 	native := draft.editor.NativeState()
@@ -138,7 +139,7 @@ func TestMarkdownFormCtrlSKeepsOriginalPayload(t *testing.T) {
 	s.openForm("instructions.save", "保存说明", "", "", "", "",
 		formField{key: "scope", label: "范围", value: "global"},
 		formField{key: "content", label: "说明内容", value: source, multiline: true, format: formFieldMarkdown})
-	view.Frame()
+	refreshTransientForm(s, view)
 	draft := s.form.markdown.drafts["content"]
 	if draft == nil || !view.HasText("说明内容 Markdown 编辑区") || draft.editor.Snapshot().Source != source {
 		t.Fatal("form did not initialize its Markdown editor with the original source")
@@ -167,7 +168,7 @@ func TestMarkdownFormCtrlSKeepsOriginalPayload(t *testing.T) {
 func TestTransientMarkdownUsesURLInsertionWithoutLocalImport(t *testing.T) {
 	s, view := transientFormFixture(t)
 	s.openForm("document.create", "新建文件", "", "", "", "", formField{key: "name", label: "文件名", value: "说明.md"}, formField{key: "text", label: "初始内容", multiline: true, format: formFieldFileBody})
-	view.Frame()
+	refreshTransientForm(s, view)
 	draft := s.form.markdown.drafts["text"]
 	if err := draft.editor.Execute(markdownui.EditorCommand{Kind: markdownui.InsertImage, Target: "https://example.com/image.png", Text: "图片"}); err != nil {
 		t.Fatal(err)

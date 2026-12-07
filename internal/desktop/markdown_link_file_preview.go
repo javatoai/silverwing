@@ -16,6 +16,7 @@ import (
 	"silverwing-go/internal/media"
 	markdownui "silverwing-go/internal/ui/markdown"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	md "github.com/egoist/mygo/ui/markdown"
 )
@@ -96,12 +97,14 @@ func (s *app) closeMarkdownLinkFilePreview(viewer *markdownLinkFilePreview) {
 		viewer.pdf = nil
 		go document.Close()
 	}
+	s.refreshDesktop()
 }
 
 func (s *app) openMarkdownFileLink(owner *markdownEditorState, target markdownui.LinkTarget) {
 	if owner == nil || owner.closed || owner.doc == nil {
 		return
 	}
+	defer s.refreshDesktop()
 	if owner.live != nil {
 		if err := s.captureMarkdownEditorInput(owner); err != nil {
 			s.lastError = err.Error()
@@ -143,7 +146,7 @@ func (s *app) openMarkdownFileLink(owner *markdownEditorState, target markdownui
 		if ctx.Err() != nil || window.IsDestroyed() {
 			return
 		}
-		window.Update(func() {
+		s.postDesktop(window, func() {
 			if !s.markdownLinkFileCurrent(viewer) {
 				return
 			}
@@ -181,13 +184,13 @@ func (s *app) loadMarkdownLinkMedia(viewer *markdownLinkFilePreview) {
 	viewer.request++
 	generation := viewer.request
 	window, ctx := s.win, viewer.ctx
-	pdf, page, path := viewer.pdf, viewer.page, viewer.content.Path
+	pdf, page, path, kind := viewer.pdf, viewer.page, viewer.content.Path, viewer.content.Kind
 	go func() {
 		var bitmap *ui.Bitmap
 		var err error
 		var width, height, pages int
 		opened := false
-		if viewer.content.Kind == "image" {
+		if kind == "image" {
 			bitmap, err = decodeNativeImagePreview(ctx, path, 1400)
 			if err == nil {
 				document, openErr := media.OpenImage(ctx, path, media.Options{})
@@ -220,7 +223,7 @@ func (s *app) loadMarkdownLinkMedia(viewer *markdownLinkFilePreview) {
 			}
 			return
 		}
-		window.Update(func() {
+		s.postDesktop(window, func() {
 			if !s.markdownLinkFileCurrent(viewer) || viewer.request != generation {
 				if opened && pdf != nil {
 					go pdf.Close()
@@ -241,102 +244,145 @@ func (s *app) loadMarkdownLinkMedia(viewer *markdownLinkFilePreview) {
 	}()
 }
 
-func (s *app) renderMarkdownLinkFile(c *ui.Context, p palette) {
+func (s *app) renderMarkdownLinkFile(p palette) {
 	if viewer := s.materialsUnit.state.markdownLinkFile; viewer != nil && viewer.composer != nil {
 		return // The owning composer is drawn later in the frame.
 	}
-	s.renderMarkdownLinkFileLayer(c, p)
+	s.renderMarkdownLinkFileLayer(p)
 }
 
-func (s *app) renderCommentDraftMarkdownLinkFile(c *ui.Context, p palette) {
+func (s *app) renderCommentDraftMarkdownLinkFile(p palette) {
 	if viewer := s.materialsUnit.state.markdownLinkFile; viewer != nil && viewer.composer != nil {
-		s.renderMarkdownLinkFileLayer(c, p)
+		s.renderMarkdownLinkFileLayer(p)
 	}
 }
 
-func (s *app) renderMarkdownLinkFileLayer(c *ui.Context, p palette) {
+func (s *app) renderMarkdownLinkFileLayer(p palette) {
+	c := ui.Current()
 	viewer := s.materialsUnit.state.markdownLinkFile
 	if viewer == nil {
 		return
 	}
-	if !s.markdownLinkFileCurrent(viewer) {
-		s.closeMarkdownLinkFilePreview(viewer)
-		return
-	}
-	width, height := c.Size()
-	ui.DialogBase(c.Key("markdown-file-link-preview"), &viewer.open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .32))
-		panel.Width(max(float32(240), min(float32(1150), width-48))).Height(max(float32(200), height-70)).Padding(16).Gap(10).Background(p.surface).Radius(12)
-		panel.Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-					label(c, filepath.Base(viewer.target.Path)+" · 只读", 15, p.text).FontWeight(600).SingleLine()
-					label(c, viewer.target.Path, 11, p.muted).SingleLine().Tooltip(viewer.target.Path)
-				})
-				if action(c, "link-file-return", "chevron-left", "返回原文", p, false) {
-					viewer.open = false
-				}
+	changes := s.desktopState().changes
+	open := ui.NewSignal(viewer.open)
+	size := c.Size()
+	ui.Watch(func() bool { changes.Get(); return s.markdownLinkFileCurrent(viewer) }, func(current, _ bool) {
+		if !current {
+			open.Set(false)
+		}
+	})
+	ui.Watch(open.Get, func(show, _ bool) {
+		if !show {
+			s.closeMarkdownLinkFilePreview(viewer)
+		}
+	})
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, .32)))
+		panel.Key("markdown-file-link-preview").Style(
+			style.Width(func() style.Length { return style.Px(max(240, min(1150, size.Get().Width-48))) }),
+			style.Height(func() style.Length { return style.Px(max(200, size.Get().Height-70)) }),
+			style.Padding(16), style.Gap(10), style.Background(p.surface), style.Radius(12),
+		)
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+				label(filepath.Base(viewer.target.Path)+" · 只读", 15, p.text).Style(style.FontWeight(600), style.SingleLine(true))
+				label(viewer.target.Path, 11, p.muted).Style(style.SingleLine(true)).Tooltip(viewer.target.Path)
 			})
-			if viewer.loading {
-				label(c, "正在读取文件…", 13, p.muted)
+			action("link-file-return", "chevron-left", "返回原文", p, false).OnClick(func() { open.Set(false) })
+		})
+		loading := func() bool { changes.Get(); return viewer.loading }
+		ui.Show(loading, func() { label("正在读取文件…", 13, p.muted) })
+		ui.Show(func() bool { changes.Get(); return viewer.errorText != "" }, func() {
+			ui.Text(func() string { changes.Get(); return viewer.errorText }).Style(style.FontSize(13), style.TextColor(p.danger), style.Wrap(true))
+		})
+		ui.DynamicOn(func() string {
+			changes.Get()
+			if viewer.loading || viewer.errorText != "" {
+				return ""
 			}
-			if viewer.errorText != "" {
-				label(c, viewer.errorText, 13, p.danger).Wrap()
-			}
-			if !viewer.loading && viewer.errorText == "" {
-				switch viewer.content.Kind {
-				case "markdown":
-					markdownui.MarkdownReader(c, viewer.reader, markdownui.ReaderOptions{Theme: &md.Theme{Font: markdownSansFontFamily, FontSize: 15, Text: p.text, Muted: p.muted, Link: p.blue, CodeFont: "monospace", TableBorder: p.line, TableHeader: p.soft}, OnNavigate: func(target markdownui.LinkTarget) {
+			return viewer.content.Kind
+		}, func(kind string) {
+			switch kind {
+			case "markdown":
+				markdownui.MarkdownReader(viewer.reader, markdownui.ReaderOptions{
+					Theme: &md.Theme{Font: markdownSansFontFamily, FontSize: 15, Text: p.text, Muted: p.muted, Link: p.blue,
+						CodeFont: "monospace", TableBorder: p.line, TableHeader: p.soft},
+					OnNavigate: func(target markdownui.LinkTarget) {
+						if !s.markdownLinkFileCurrent(viewer) {
+							return
+						}
 						if target.URL != "" {
 							s.act("system.open", "", "", "", target.URL, "", nil)
 						} else {
 							s.openMarkdownFileLink(viewer.owner, target)
 						}
-					}, OnError: func(err error) { viewer.errorText = err.Error() }}).Grow(1)
-				case "text", "json", "table":
-					view := viewer.code.bind("link-file:"+viewer.content.Path, viewer.content.Path, viewer.content.Text)
-					if !viewer.positioned && viewer.target.Line > 0 {
-						at := markdownLinkLocationOffset(viewer.content.Text, viewer.target.Line, viewer.target.Column)
-						view.Select(at, at)
-						viewer.positioned = true
-					}
-					renderNativeCodePreview(c, p, &viewer.code, "link-file:"+viewer.content.Path, viewer.content.Path, viewer.content.Text, "link-file-code").Grow(1)
-				case "image", "pdf":
-					if viewer.pages > 0 {
-						ui.Row(c).Gap(8).Children(func() {
-							if ui.Button(c, "上一页").Disabled(viewer.page == 0).Clicked() {
-								viewer.page--
-								s.loadMarkdownLinkMedia(viewer)
-							}
-							label(c, fmt.Sprintf("%d / %d", viewer.page+1, viewer.pages), 12, p.text)
-							if ui.Button(c, "下一页").Disabled(viewer.page+1 >= viewer.pages).Clicked() {
-								viewer.page++
-								s.loadMarkdownLinkMedia(viewer)
-							}
-						})
-					}
-					if viewer.bitmap != nil {
-						displayWidth := min(float32(1050), width-100)
-						displayHeight := displayWidth
-						if viewer.bitmapWidth > 0 {
-							displayHeight = displayWidth * float32(viewer.bitmapHeight) / float32(viewer.bitmapWidth)
-						}
-						ui.ScrollBoth(c).Grow(1).Children(func() { ui.Image(c, viewer.bitmap).Width(displayWidth).Height(displayHeight) })
-					}
-				default:
-					label(c, "此格式暂不支持应用内预览。", 13, p.muted)
+					}, OnError: func(err error) { viewer.errorText = err.Error(); s.refreshDesktop() },
+				}).Style(style.Grow(1))
+			case "text", "json", "table":
+				view := viewer.code.bind("link-file:"+viewer.content.Path, viewer.content.Path, viewer.content.Text)
+				if !viewer.positioned && viewer.target.Line > 0 {
+					at := markdownLinkLocationOffset(viewer.content.Text, viewer.target.Line, viewer.target.Column)
+					view.Select(at, at)
+					viewer.positioned = true
 				}
+				renderNativeCodePreview(p, &viewer.code, "link-file:"+viewer.content.Path, viewer.content.Path,
+					viewer.content.Text, "link-file-code").Style(style.Grow(1))
+			case "image", "pdf":
+				s.renderMarkdownLinkMedia(p, viewer, size, changes)
+			case "":
+				return
+			default:
+				label("此格式暂不支持应用内预览。", 13, p.muted)
 			}
-			if viewer.errorText != "" || viewer.content.Kind == "unsupported" {
-				if action(c, "link-file-system-open", "external-link", "使用系统程序打开", p, false) {
+		})
+		ui.Show(func() bool {
+			changes.Get()
+			return viewer.errorText != "" || viewer.content.Kind == "unsupported"
+		}, func() {
+			action("link-file-system-open", "external-link", "使用系统程序打开", p, false).OnClick(func() {
+				if s.markdownLinkFileCurrent(viewer) {
 					s.act("system.open", "", "", "", viewer.target.Path, "", nil)
 				}
+			})
+		})
+	})
+}
+
+func (s *app) renderMarkdownLinkMedia(p palette, viewer *markdownLinkFilePreview, size ui.Reader[ui.Size], changes ui.Reader[uint64]) {
+	if viewer.pages > 0 {
+		move := func(delta int) {
+			page := viewer.page + delta
+			if !s.markdownLinkFileCurrent(viewer) || viewer.loading || page < 0 || page >= viewer.pages {
+				return
+			}
+			viewer.page = page
+			s.loadMarkdownLinkMedia(viewer)
+			s.refreshDesktop()
+		}
+		ui.Row().Style(style.Gap(8)).Children(func() {
+			ui.Button("上一页").Disabled(viewer.page == 0).OnClick(func() { move(-1) })
+			label(fmt.Sprintf("%d / %d", viewer.page+1, viewer.pages), 12, p.text)
+			ui.Button("下一页").Disabled(viewer.page+1 >= viewer.pages).OnClick(func() { move(1) })
+		})
+	}
+	if viewer.bitmap == nil {
+		return
+	}
+	width := func() float32 { return max(1, min(1050, size.Get().Width-100)) }
+	height := func() float32 {
+		if viewer.bitmapWidth <= 0 {
+			return width()
+		}
+		return width() * float32(viewer.bitmapHeight) / float32(viewer.bitmapWidth)
+	}
+	ui.ScrollView().Style(style.Overflow(style.ScrollBoth), style.Grow(1)).Children(func() {
+		ui.DynamicOn(func() *ui.Bitmap { changes.Get(); return viewer.bitmap }, func(bitmap *ui.Bitmap) {
+			if bitmap != nil {
+				ui.Image(bitmap).Style(style.Width(func() style.Length { return style.Px(width()) }),
+					style.Height(func() style.Length { return style.Px(height()) }))
 			}
 		})
 	})
-	if !viewer.open {
-		s.closeMarkdownLinkFilePreview(viewer)
-	}
 }
 
 func markdownLinkLocationOffset(source string, line, column int) int {

@@ -22,12 +22,12 @@ type taskTerminalProcess interface {
 	Close() error
 	Done() <-chan struct{}
 	ExitCode() int
-	View(*ui.Context) ui.Element
+	View() ui.Element
 }
 
 type nativeTaskTerminal struct{ *terminal.Terminal }
 
-func (t *nativeTaskTerminal) View(c *ui.Context) ui.Element { return terminal.View(c, t.Terminal) }
+func (t *nativeTaskTerminal) View() ui.Element { return terminal.View(t.Terminal) }
 
 func (t *nativeTaskTerminal) Close() error {
 	err := t.Terminal.Close()
@@ -72,7 +72,8 @@ type taskTerminalOwner struct {
 	selected    uint64
 	next        int
 	focus       bool
-	scroll      ui.ScrollState
+	scroll      *ui.ScrollState
+	view        *taskTerminalView
 	wg          sync.WaitGroup
 	closeErrors []taskTerminalCloseError // protected by controller.mu
 }
@@ -207,9 +208,9 @@ func (s *app) taskTerminalRootScope() string {
 	return ""
 }
 
-func (s *app) taskTerminalInvalidate() func() {
+func (s *app) taskTerminalWake() func() {
 	if win := s.win; win != nil {
-		return win.Invalidate
+		return func() { win.Update(s.drainTaskTerminalEvents) }
 	}
 	return nil
 }
@@ -239,12 +240,16 @@ func (s *app) startTaskTerminal(owner *taskTerminalOwner, session *taskTerminalS
 	session.directory = owner.root
 	session.ctx, session.cancel = context.WithCancel(context.Background())
 	session.process, session.error, session.loading, session.exited = nil, "", true, false
+	if owner.selected == session.id {
+		owner.focus = true
+	}
+	owner.updateView()
 	ctx, generation, directory := session.ctx, session.generation, session.directory
 	factory := u.factory
 	if factory == nil {
 		factory = newTaskTerminal
 	}
-	invalidate := s.taskTerminalInvalidate()
+	wake := s.taskTerminalWake()
 	u.wg.Add(1)
 	owner.wg.Add(1)
 	go func() {
@@ -265,7 +270,7 @@ func (s *app) startTaskTerminal(owner *taskTerminalOwner, session *taskTerminalS
 		if err == nil && process == nil {
 			err = fmt.Errorf("终端组件未返回会话")
 		}
-		u.publish(ctx, taskTerminalEvent{owner: owner, session: session, generation: generation, process: process, err: err}, invalidate)
+		u.publish(ctx, taskTerminalEvent{owner: owner, session: session, generation: generation, process: process, err: err}, wake)
 		if err != nil || ctx.Err() != nil {
 			return
 		}
@@ -273,22 +278,22 @@ func (s *app) startTaskTerminal(owner *taskTerminalOwner, session *taskTerminalS
 		case <-ctx.Done():
 			return
 		case <-process.Done():
-			u.publish(ctx, taskTerminalEvent{owner: owner, session: session, generation: generation, exited: true, exitCode: process.ExitCode()}, invalidate)
+			u.publish(ctx, taskTerminalEvent{owner: owner, session: session, generation: generation, exited: true, exitCode: process.ExitCode()}, wake)
 		}
 		// Natural exit keeps the emulator and its final output until tab close.
 		<-ctx.Done()
 	}()
 }
 
-func (u *taskTerminalController) publish(ctx context.Context, event taskTerminalEvent, invalidate func()) {
+func (u *taskTerminalController) publish(ctx context.Context, event taskTerminalEvent, wake func()) {
 	u.mu.Lock()
 	accepted := !u.mailboxClosed && ctx.Err() == nil
 	if accepted {
 		u.mailbox = append(u.mailbox, event)
 	}
 	u.mu.Unlock()
-	if accepted && invalidate != nil {
-		invalidate()
+	if accepted && wake != nil {
+		wake()
 	}
 }
 
@@ -305,6 +310,7 @@ func (s *app) drainTaskTerminalEvents() {
 		}
 		if event.exited {
 			session.exited, session.exitCode = true, event.exitCode
+			owner.updateView()
 			continue
 		}
 		session.loading = false
@@ -313,6 +319,7 @@ func (s *app) drainTaskTerminalEvents() {
 		} else {
 			session.process = event.process
 		}
+		owner.updateView()
 	}
 }
 
@@ -330,13 +337,14 @@ func (s *app) closeTaskTerminal(owner *taskTerminalOwner, id uint64) {
 				owner.focus = true
 			}
 		}
+		owner.updateView()
 		return
 	}
 }
 
 func (s *app) focusTaskTerminal() {
 	if owner := s.ensureTaskTerminalsCurrent(); owner != nil {
-		owner.focus = true
+		owner.focusSelected()
 	}
 }
 
@@ -409,6 +417,7 @@ func (s *app) prepareTaskTerminalDelete(taskID string) func(context.Context) err
 			session.cancel()
 		}
 		owner.sessions, owner.selected = nil, 0
+		owner.updateView()
 	}
 	return func(ctx context.Context) error {
 		for _, owner := range owners {

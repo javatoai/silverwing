@@ -159,12 +159,13 @@ func TestMaterialsGitEmptyRemoteRequiresRemoteBranch(t *testing.T) {
 
 func TestMaterialsGitConflictPauseAndManualRecovery(t *testing.T) {
 	f := newMaterialsGitFixture(t, true)
+	const relative = "requirements/2026/123-需求/研发/remote.md"
 	f.sync()
-	materialsGitTestFile(t, f.seed, "requirements/2026/123-需求/研发/remote.md", "other edit\n")
+	materialsGitTestFile(t, f.seed, relative, "other edit\n")
 	materialsGitTestRun(t, f.seed, "add", ".")
 	materialsGitTestRun(t, f.seed, "commit", "-m", "other")
 	materialsGitTestRun(t, f.seed, "push", "origin", "master")
-	materialsGitTestFile(t, f.root, "requirements/2026/123-需求/研发/remote.md", "my edit\n")
+	materialsGitTestFile(t, f.root, relative, "my edit\n")
 	materialsGitTestRun(t, f.root, "add", ".")
 	materialsGitTestRun(t, f.root, "commit", "-m", "local edit before conflict")
 	remoteHead := materialsGitTestRun(t, f.remote, "rev-parse", "master")
@@ -172,19 +173,28 @@ func TestMaterialsGitConflictPauseAndManualRecovery(t *testing.T) {
 	if err == nil || !status.Paused {
 		t.Fatalf("conflict must pause: %+v %v", status, err)
 	}
+	assertMaterialsGitConflict(t, status.Conflict, MaterialsGitConflictUnmerged, "master", relative)
 	materialsGitTestRun(t, f.root, "rev-parse", "MERGE_HEAD")
 	status, err = f.service.Sync(context.Background(), f.scope, false, nil)
 	if err == nil || !status.Paused {
 		t.Fatalf("automatic retry must remain paused: %+v %v", status, err)
 	}
+	assertMaterialsGitConflict(t, status.Conflict, MaterialsGitConflictUnmerged, "master", relative)
+	status, err = f.service.Sync(context.Background(), f.scope, true, nil)
+	if err == nil || !status.Paused || !strings.Contains(status.Error, "未完成的 merge") {
+		t.Fatalf("the merge already in progress must pause: %+v %v", status, err)
+	}
+	assertMaterialsGitConflict(t, status.Conflict, MaterialsGitConflictUnmerged, "master", relative)
 	if materialsGitTestRun(t, f.remote, "rev-parse", "master") != remoteHead {
 		t.Fatal("conflict changed remote")
 	}
-	materialsGitTestFile(t, f.root, "requirements/2026/123-需求/研发/remote.md", "resolved\n")
+	materialsGitTestFile(t, f.root, relative, "resolved\n")
 	materialsGitTestRun(t, f.root, "add", ".")
 	materialsGitTestRun(t, f.root, "commit", "-m", "resolve")
-	f.sync()
-	if data, err := os.ReadFile(filepath.Join(f.root, "requirements/2026/123-需求/研发/remote.md")); err != nil || string(data) != "resolved\n" {
+	if status := f.sync(); status.Conflict != nil {
+		t.Fatalf("successful retry retained the previous conflict: %+v", status.Conflict)
+	}
+	if data, err := os.ReadFile(filepath.Join(f.root, relative)); err != nil || string(data) != "resolved\n" {
 		t.Fatal("manual resolution lost")
 	}
 }

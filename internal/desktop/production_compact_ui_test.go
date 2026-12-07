@@ -40,7 +40,7 @@ func TestProductionActionsKeepContentWidth(t *testing.T) {
 					height := float32(900)
 					if state == "prepared" {
 						height = 1600
-						tester.SetSize(width, int(height))
+						tester.Resize(float32(width), float32(int(height)))
 					}
 					for _, text := range controls {
 						r, ok := tester.Find(text)
@@ -59,7 +59,7 @@ func TestProductionActionsKeepContentWidth(t *testing.T) {
 						}
 						tester.Key(ui.Cmd, ui.KeyA)
 						tester.Type("release/2.3.90")
-						tester.SetSize(800, 900)
+						tester.Resize(float32(800), float32(900))
 						field, _ = tester.Find("release 分支名")
 						create, _ = tester.Find("创建 release")
 						if create.Y < field.Y+field.H+8 || create.X+create.W != field.X+field.W || field.X+field.W > 800 {
@@ -69,7 +69,7 @@ func TestProductionActionsKeepContentWidth(t *testing.T) {
 							t.Error("responsive layout lost the edited branch or input focus")
 						}
 						captureProductionSummary(t, tester, fmt.Sprintf("release-field-narrow-dark-%t", dark))
-						tester.SetSize(width, 900)
+						tester.Resize(float32(width), float32(900))
 					}
 					if dir := os.Getenv("SILVERWING_PRODUCTION_EVIDENCE_DIR"); dir != "" {
 						if err := os.MkdirAll(dir, 0700); err != nil {
@@ -112,6 +112,7 @@ func TestProductionCompactMainMergeKeyboardKeepsConfirmation(t *testing.T) {
 		t.Fatal("Esc did not cancel merge confirmation")
 	}
 	v.Preview.ProductionInMain = true
+	s.publishProductionPresentation()
 	tester.Frame()
 	if _, found := tester.Find(merge); found || s.productionInitializationStepStatus(v, nil, 2).Text != "已完成" {
 		t.Fatal("already-contained merge must be a clear noninteractive status")

@@ -9,6 +9,7 @@ import (
 	"silverwing-go/internal/systemtrash"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -22,7 +23,6 @@ type workspaceRemovalState struct {
 	Open, Loading, Acknowledge        bool
 	Removing                          bool
 	Error                             string
-	Scroll                            ui.ScrollState
 }
 
 func (s *app) beginWorkspaceRemoval(task task, item application.Workspace) {
@@ -240,6 +240,7 @@ func sameWorkspaceRemovalPath(left, right string) bool {
 }
 
 func (s *app) confirmWorkspaceRemoval() {
+	defer s.refreshDesktop()
 	state := s.workspaceUnit.state.workspaceRemoval
 	if state == nil || !state.Open || state.Preview == nil || state.Loading || state.Removing || s.busy ||
 		!s.workspaceRemovalIdentityCurrent(state) ||
@@ -263,117 +264,141 @@ func (s *app) confirmWorkspaceRemoval() {
 	}))
 }
 
-func (s *app) renderWorkspaceRemovalDialog(c *ui.Context, p palette) {
-	state := s.workspaceUnit.state.workspaceRemoval
-	if state == nil {
+func (s *app) closeWorkspaceRemovalDialog(state *workspaceRemovalState) {
+	if s.workspaceUnit.state.workspaceRemoval != state {
 		return
 	}
-	if !s.workspaceRemovalIdentityCurrent(state) {
+	state.Open = false
+	if !state.Removing || !s.workspaceRemovalIdentityCurrent(state) {
 		s.workspaceUnit.state.workspaceRemoval = nil
+	}
+	s.refreshDesktop()
+}
+
+func (s *app) renderWorkspaceRemovalDialog(p palette) {
+	state := s.workspaceUnit.state.workspaceRemoval
+	if state == nil || !state.Open {
 		return
 	}
-	if !state.Open {
-		if !state.Removing {
-			s.workspaceUnit.state.workspaceRemoval = nil
-		}
-		return
+	size := ui.Current().Size()
+	changed := s.desktopState().changes
+	open := ui.NewSignal(true)
+	ack := s.lifecycleCheckboxValue(&state.Acknowledge, changed)
+	current := func() bool {
+		changed.Get()
+		return s.workspaceUnit.state.workspaceRemoval == state && s.workspaceRemovalIdentityCurrent(state)
 	}
-	ui.DialogBase(c.Key("workspace-module-removal-dialog"), &state.Open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.34))
-		w, h := c.Size()
-		panel.Width(workspaceRemovalDialogWidth(w)).MaxHeight(workspaceRemovalDialogMaxHeight(h)).
-			Padding(20).Gap(12).Background(p.surface).Border(1, p.line).Radius(16)
-		panel.Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				icon(c, "delete", 18, p.amber)
-				title := "回收模块"
-				if state.Preview != nil && state.Preview.ModuleName != "" {
-					title += " · " + state.Preview.ModuleName
+	preview := func() *workspace.WorkspaceModuleRemovalPreview { changed.Get(); return state.Preview }
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		lifecyclePanel(p, backdrop, panel, "workspace-module-removal-dialog",
+			func() style.Length { return style.Px(workspaceRemovalDialogWidth(size.Get().Width)) },
+			func() style.Length { return style.Px(workspaceRemovalDialogMaxHeight(size.Get().Height)) },
+		)
+		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			icon("delete", 18, p.amber)
+			ui.Text(func() string {
+				if value := preview(); value != nil && value.ModuleName != "" {
+					return "回收模块 · " + value.ModuleName
 				}
-				label(c, title, 17, p.text).FontWeight(600).Grow(1)
-			})
-			ui.Scroll(c).TrackScroll(&state.Scroll).Grow(1).MinHeight(0).FillWidth().Gap(12).Children(func() {
-				if state.Loading {
-					loading := "正在离线检查工作区和本地 Git 引用…"
-					if state.Removing {
-						loading = "正在将模块目录移入系统" + systemtrash.Label() + "…"
-						if state.Preview != nil && state.Preview.PathMissing {
-							loading = "正在移除已缺失的模块记录…"
-						}
+				return "回收模块"
+			}).Style(style.FontSize(17), style.TextColor(p.text), style.FontWeight(600), style.Grow(1))
+		})
+		ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Gap(12)).Children(func() {
+			ui.Show(func() bool { changed.Get(); return state.Loading }, func() {
+				ui.Text(func() string {
+					changed.Get()
+					if !state.Removing {
+						return "正在离线检查工作区和本地 Git 引用…"
 					}
-					label(c, loading, 12, p.muted).Wrap()
-				}
-				if state.Error != "" {
-					ui.Box(c).FillWidth().Padding(8, 10).Radius(8).Background(p.amberBg).Children(func() {
-						label(c, state.Error, 12, p.amber).Wrap()
+					if state.Preview != nil && state.Preview.PathMissing {
+						return "正在移除已缺失的模块记录…"
+					}
+					return "正在将模块目录移入系统" + systemtrash.Label() + "…"
+				}).Style(style.FontSize(12), style.TextColor(p.muted), style.Wrap(true))
+			})
+			ui.DynamicOn(func() string { changed.Get(); return state.Error }, func(message string) {
+				if message != "" {
+					ui.Box().Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(8), style.Background(p.amberBg)).Children(func() {
+						label(message, 12, p.amber).Style(style.Wrap(true))
 					})
 				}
-				if preview := state.Preview; preview != nil {
-					message := "工作区及目录内的文件将移入系统" + systemtrash.Label() + "。"
-					if preview.PathMissing {
-						message = "工作区目录已缺失，将只清理任务记录。"
-					}
-					label(c, message, 12, p.text).Wrap()
-					if len(s.taskUnit.taskByID(state.TaskID).workspaces) == 1 {
-						label(c, "这是最后一个工作区。移除后任务、需求资料和笔记仍会保留，可随时重新添加服务。", 12, p.muted).Wrap()
-					}
-					ui.Column(c).FillWidth().Padding(10).Gap(4).Background(p.soft).Radius(8).Children(func() {
-						label(c, "路径："+preview.WorkspacePath, 11, p.muted).Wrap().Selectable()
-						label(c, "分支："+preview.Branch, 11, p.muted).Wrap()
-						if !preview.PathMissing {
-							label(c, "提交状态依据本地缓存引用。", 11, p.muted).Wrap()
-							base := "主分支：未配置"
-							if preview.BaseRef != nil && strings.TrimSpace(*preview.BaseRef) != "" {
-								base = "主分支：" + *preview.BaseRef
-							}
-							label(c, base, 11, p.muted).Wrap()
-							baseComparison := "相对主分支：未知（缺少可比较的缓存引用）"
-							if preview.BaseComparisonKnown {
-								baseComparison = "相对主分支：领先 " + fmtInt(preview.CommitsAheadOfBase) + " / 落后 " + fmtInt(preview.CommitsBehindBase)
-							}
-							label(c, baseComparison, 11, p.muted).Wrap()
-							upstreamComparison := "未推送提交：未知（缺少可比较的上游缓存引用）"
-							if preview.UpstreamComparisonKnown {
-								upstreamComparison = "未推送提交：" + fmtInt(preview.UnpushedCommits)
-							}
-							label(c, upstreamComparison, 11, p.muted).Wrap()
-						}
-						if len(preview.ChangedFiles) > 0 {
-							label(c, "未提交文件：", 11, p.muted).Wrap()
-							for _, file := range preview.ChangedFiles {
-								label(c, "· "+file, 11, p.muted).Wrap().Selectable()
-							}
-						}
-					})
-					if preview.RequiresRiskConfirmation {
-						ui.Row(c).FillWidth().Padding(7, 8).Gap(8).AlignItems(ui.Center).Background(p.amberBg).Radius(8).Children(func() {
-							ui.Checkbox(c.Key("workspace-removal-risk"), &state.Acknowledge, "").Shrink(0)
-							label(c, "我已查看工作区风险，确认将模块目录移入系统"+systemtrash.Label()+"。", 11, p.amber).Wrap().Grow(1)
-						})
-					}
-				}
 			})
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if action(c, "workspace-removal-cancel", "close", "取消", p, false) {
-					state.Open = false
-				}
-				canRemove := state.Preview != nil && !state.Loading && !state.Removing && !s.busy &&
-					(!state.Preview.RequiresRiskConfirmation || state.Acknowledge)
-				confirmLabel := "移入" + systemtrash.Label()
-				if state.Preview != nil && state.Preview.PathMissing {
-					confirmLabel = "移除模块记录"
-				}
-				button := ui.ButtonBase(c.Key("workspace-removal-confirm")).Row().Gap(7).Height(34).Padding(0, 16).Radius(20).Label(confirmLabel).Tooltip(confirmLabel).Disabled(!canRemove)
-				button.Background(p.amber).Children(func() {
-					icon(c, "delete", 17, p.surface)
-					label(c, confirmLabel, 13, p.surface).NoWrap()
-				})
-				if button.Clicked() && canRemove {
-					s.confirmWorkspaceRemoval()
+			ui.DynamicOn(preview, func(value *workspace.WorkspaceModuleRemovalPreview) {
+				if value != nil {
+					s.renderWorkspaceRemovalPreview(p, state, value, ack, changed)
 				}
 			})
 		})
+		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.NoShrink(true), style.Wrap(true)).Children(func() {
+			action("workspace-removal-cancel", "close", "取消", p, false).AutoFocus().
+				OnClick(func() { open.Set(false) })
+			confirmLabel := func() string {
+				if value := preview(); value != nil && value.PathMissing {
+					return "移除模块记录"
+				}
+				return "移入" + systemtrash.Label()
+			}
+			lifecyclePrimary("workspace-removal-confirm", "delete", confirmLabel, p.amber, p.surface).Disabled(func() bool {
+				changed.Get()
+				return state.Preview == nil || state.Loading || state.Removing || s.busy || !current() ||
+					state.Preview.RequiresRiskConfirmation && !ack.Get()
+			}).OnClick(s.confirmWorkspaceRemoval)
+		})
 	})
+	ui.Watch(func() bool { return open.Get() && current() }, func(on, _ bool) {
+		if !on {
+			s.closeWorkspaceRemovalDialog(state)
+		}
+	})
+}
+
+func (s *app) renderWorkspaceRemovalPreview(p palette, state *workspaceRemovalState, preview *workspace.WorkspaceModuleRemovalPreview, ack *ui.Signal[bool], changed ui.Reader[uint64]) {
+	message := "工作区及目录内的文件将移入系统" + systemtrash.Label() + "。"
+	if preview.PathMissing {
+		message = "工作区目录已缺失，将只清理任务记录。"
+	}
+	label(message, 12, p.text).Style(style.Wrap(true))
+	ui.Show(func() bool { changed.Get(); return len(s.taskUnit.taskByID(state.TaskID).workspaces) == 1 }, func() {
+		label("这是最后一个工作区。移除后任务、需求资料和笔记仍会保留，可随时重新添加服务。", 12, p.muted).Style(style.Wrap(true))
+	})
+	ui.Column().Style(style.Width(style.Fill), style.Padding(10), style.Gap(4), style.Background(p.soft), style.Radius(8)).Children(func() {
+		label("路径："+preview.WorkspacePath, 11, p.muted).Style(style.Wrap(true)).Selectable()
+		label("分支："+preview.Branch, 11, p.muted).Style(style.Wrap(true))
+		if !preview.PathMissing {
+			label("提交状态依据本地缓存引用。", 11, p.muted).Style(style.Wrap(true))
+			base := "主分支：未配置"
+			if preview.BaseRef != nil && strings.TrimSpace(*preview.BaseRef) != "" {
+				base = "主分支：" + *preview.BaseRef
+			}
+			label(base, 11, p.muted).Style(style.Wrap(true))
+			baseComparison := "相对主分支：未知（缺少可比较的缓存引用）"
+			if preview.BaseComparisonKnown {
+				baseComparison = "相对主分支：领先 " + fmtInt(preview.CommitsAheadOfBase) + " / 落后 " + fmtInt(preview.CommitsBehindBase)
+			}
+			label(baseComparison, 11, p.muted).Style(style.Wrap(true))
+			upstreamComparison := "未推送提交：未知（缺少可比较的上游缓存引用）"
+			if preview.UpstreamComparisonKnown {
+				upstreamComparison = "未推送提交：" + fmtInt(preview.UnpushedCommits)
+			}
+			label(upstreamComparison, 11, p.muted).Style(style.Wrap(true))
+		}
+		if len(preview.ChangedFiles) > 0 {
+			label("未提交文件：", 11, p.muted).Style(style.Wrap(true))
+			for _, file := range preview.ChangedFiles {
+				label("· "+file, 11, p.muted).Style(style.Wrap(true)).Selectable()
+			}
+		}
+	})
+	if preview.RequiresRiskConfirmation {
+		ui.Row().Style(style.Width(style.Fill), style.Padding(7, 8), style.Gap(8), style.Align(style.Center), style.Background(p.amberBg), style.Radius(8)).Children(func() {
+			caption := "我已查看工作区风险，确认将模块目录移入系统" + systemtrash.Label() + "。"
+			ui.Checkbox(ack, "").Key("workspace-removal-risk").Label(caption).Style(style.NoShrink(true)).Disabled(func() bool {
+				changed.Get()
+				return state.Loading || state.Removing
+			})
+			label(caption, 11, p.amber).Style(style.Wrap(true), style.Grow(1))
+		})
+	}
 }
 
 func workspaceRemovalDialogWidth(windowWidth float32) float32 {

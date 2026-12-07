@@ -157,15 +157,14 @@ func textEditorProjectedByteOffset(source string, sourceRune int) int {
 	return bytes
 }
 
-func (s *app) jsonNativeInput(c *ui.Context, state *toolPageState) func(ui.InputEvent) bool {
-	services := c.Services()
-	return func(event ui.InputEvent) bool {
+func (s *app) jsonNativeInput(state *toolPageState, c *ui.Context) func(codeeditor.InputEvent) bool {
+	return func(event codeeditor.InputEvent) bool {
 		s.pullJSONNativeInput(state)
 		command := ""
-		if event.Kind == ui.InputCommand {
+		if event.Kind == codeeditor.InputCommand {
 			command = event.Text
 		}
-		if event.Kind == ui.InputKeyDown {
+		if event.Kind == codeeditor.InputKeyDown {
 			switch {
 			case event.Mods == ui.Cmd:
 				switch event.Key {
@@ -183,18 +182,18 @@ func (s *app) jsonNativeInput(c *ui.Context, state *toolPageState) func(ui.Input
 					command = "redo"
 				case ui.KeyF:
 					state.jsonEditor.finding, state.jsonEditor.findChanged = true, true
-					services.Invalidate()
+					s.publishDeveloperToolChange()
 					return true
 				}
 			case event.Mods == ui.Cmd|ui.Shift && event.Key == ui.KeyZ:
 				command = "redo"
 			}
 		}
-		return s.runJSONNativeCommand(state, services, command)
+		return s.runJSONNativeCommand(state, c, command)
 	}
 }
 
-func (s *app) runJSONNativeCommand(state *toolPageState, services ui.Services, command string) bool {
+func (s *app) runJSONNativeCommand(state *toolPageState, c *ui.Context, command string) bool {
 	e := &state.jsonEditor
 	start, end := e.nativeSelection()
 	switch command {
@@ -203,11 +202,11 @@ func (s *app) runJSONNativeCommand(state *toolPageState, services ui.Services, c
 	case "undo", "redo":
 		s.moveJSONEditorHistory(state, command == "redo")
 	case "copy", "cut":
-		if start != end && s.copyTextToClipboard(services, jsonEditorSelectedSource(state, start, end), "") && command == "cut" {
+		if start != end && s.copyTextToClipboard(c, jsonEditorSelectedSource(state, start, end), "") && command == "cut" {
 			s.replaceJSONEditorSelection(state, "", min(start, end), max(start, end))
 		}
 	case "paste", "pasteAndMatchStyle":
-		text := services.ReadClipboard()
+		text := c.Clipboard().Text()
 		if !s.rejectJSONToolPaste(state, text) {
 			s.applyJSONEditorPaste(state, text, min(start, end), max(start, end))
 		}
@@ -219,6 +218,6 @@ func (s *app) runJSONNativeCommand(state *toolPageState, services ui.Services, c
 	if e.pendingSelection {
 		e.selectNative(e.selectionStart, e.selectionEnd)
 	}
-	services.Invalidate()
+	s.publishDeveloperToolChange()
 	return true
 }

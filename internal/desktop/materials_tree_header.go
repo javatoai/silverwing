@@ -1,26 +1,29 @@
 package desktop
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
-// Reserve space for the title, count and the existing sort/more/pane controls.
+// Reserve space for the title, count and the sort, menu, and pane controls.
 const materialsTreeInlineActionsMinWidth = float32(320)
 
-func (s *app) materialsTreeHeaderActions(c *ui.Context, p palette, canWrite bool) {
-	ui.Row(c).Gap(0).Shrink(0).AlignItems(ui.Center).Children(func() {
-		ui.Row(c).Disabled(!canWrite || s.materialsFileInputBusy()).Children(func() {
-			if fileTreeIconButton(c, p, "materials-header-new-file", "file-plus", "新建文档").Clicked() {
+func (s *app) materialsTreeHeaderActions(p palette, canWrite func() bool) {
+	ui.Row().Style(style.Gap(0), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+		ui.Row().Disabled(func() bool { return !canWrite() || s.materialsFileInputBusy() }).Children(func() {
+			fileTreeIconButton(p, "materials-header-new-file", "file-plus", "新建文档").OnClick(s.completeMaterialsAction(func() {
 				s.openMaterialsNewEntry("document.create", "新建文档")
-			}
-			if fileTreeIconButton(c, p, "materials-header-new-folder", "folder-plus", "新建文件夹").Clicked() {
+			}))
+			fileTreeIconButton(p, "materials-header-new-folder", "folder-plus", "新建文件夹").OnClick(s.completeMaterialsAction(func() {
 				s.openMaterialsNewEntry("document.mkdir", "新建文件夹")
-			}
+			}))
 		})
-		if fileTreeIconButton(c, p, "materials-header-refresh", "refresh", "刷新资料").Clicked() {
+		fileTreeIconButton(p, "materials-header-refresh", "refresh", "刷新资料").OnClick(s.completeMaterialsAction(func() {
 			s.reloadMaterialsDocuments()
-		}
-		if fileTreeIconButton(c, p, "materials-header-collapse", "collapse-folders", "收起全部文件夹").Clicked() {
+		}))
+		fileTreeIconButton(p, "materials-header-collapse", "collapse-folders", "收起全部文件夹").OnClick(s.completeMaterialsAction(func() {
 			s.collapseMaterialsTreeDirectories()
-		}
+		}))
 	})
 }
 

@@ -9,6 +9,7 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -46,11 +47,14 @@ func (s *app) beginTagTargetEdit(t task, w application.Workspace) {
 	if original != nil {
 		draft = *original
 	}
-	s.releaseUnit.state.tagTarget = &tagTargetViewState{
+	state := &tagTargetViewState{
 		Open: true, FocusPending: true, TaskID: t.id, TaskPath: t.path, TaskCreatedAt: t.createdAt,
 		Home: s.snapshot.Home, TaskRoot: s.configString("taskRoot"), Workspace: w,
 		OriginalTarget: original, Draft: draft,
 	}
+	s.releaseUnit.state.tagTarget = state
+	s.requestTagTargetBranchChoices(state, "", true)
+	s.refreshDesktop()
 }
 
 func (s *app) tagTargetIdentityCurrent(state *tagTargetViewState) bool {
@@ -62,18 +66,32 @@ func (s *app) tagTargetIdentityCurrent(state *tagTargetViewState) bool {
 		s.workspaceTagTargetEnabled(t, state.Workspace) && tagBuildWorkspaceCurrent(t, state.Workspace)
 }
 
+func (s *app) tagTargetDraftRef(state *tagTargetViewState) (domain.RemoteBranchRef, error) {
+	ref := strings.TrimSpace(state.Draft)
+	remote := s.tagTargetSoleRemote(state)
+	if remote != "" {
+		ref = qualifyGitBranchInput(strings.TrimSpace(displayGitRemoteRef(ref, remote)), remote)
+	}
+	return domain.ParseRemoteBranchRef(ref)
+}
+
 func (s *app) submitTagTargetEdit() {
+	defer s.refreshDesktop()
 	state := s.releaseUnit.state.tagTarget
-	if state == nil || !state.Open || state.Saving || s.busy {
+	if state == nil || !state.Open || state.Saving || s.busy || state.Choices.readingRemotes() {
 		return
 	}
 	if !s.tagTargetIdentityCurrent(state) {
 		state.Error = "任务工作区或测试目标已变化，请关闭后重新打开设置。"
 		return
 	}
-	target, err := domain.ParseRemoteBranchRef(strings.TrimSpace(state.Draft))
+	target, err := s.tagTargetDraftRef(state)
 	if err != nil || strings.HasPrefix(target.Remote, "-") {
-		state.Error = "请输入完整的 remote/branch，例如 origin/release/test。"
+		if s.tagTargetSoleRemote(state) != "" {
+			state.Error = "请输入有效的分支名，例如 release/test。"
+		} else {
+			state.Error = "请输入完整的 remote/branch，例如 origin/release/test。"
+		}
 		return
 	}
 	if s.backend == nil {
@@ -158,66 +176,101 @@ func (s *app) applyTagTargetFailure(action application.Action, err error) bool {
 	return true
 }
 
-func (s *app) renderTagTargetDialog(c *ui.Context, p palette) {
+func (s *app) renderTagTargetDialog(p palette) {
+	c := ui.Current()
 	state := s.releaseUnit.state.tagTarget
-	if state == nil {
+	if state == nil || !state.Open {
 		return
 	}
-	if state.Saving {
-		state.Open = true
-	}
-	if !state.Open {
+	changes := s.desktopState().changes
+	size := c.Size()
+	open := ui.NewSignal(true)
+	close := func() {
+		if s.releaseUnit.state.tagTarget != state || state.Saving {
+			return
+		}
+		state.Open = false
 		cancelTagTargetBranchChoices(&state.Choices)
 		s.releaseUnit.state.tagTarget = nil
-		return
+		open.Set(false)
+		s.refreshDesktop()
 	}
-	if !s.tagTargetIdentityCurrent(state) {
-		state.Error = "任务工作区或测试目标已变化，请关闭后重新打开设置。"
+	soleRemote := func() string {
+		changes.Get()
+		return s.tagTargetSoleRemote(state)
 	}
-	c.OnShortcut(ui.Cmd, ui.KeyEnter, func() { s.submitTagTargetEdit() })
-	ui.DialogBase(c.Key("tag-target-dialog"), &state.Open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.34))
-		w, h := c.Size()
-		panel.Width(max(320, min(620, w-48))).MaxHeight(max(260, min(520, h-48))).Padding(20).Gap(12).
-			Background(p.surface).Border(1, p.line).Radius(14)
-		panel.Children(func() {
-			label(c, "设置测试目标分支", 18, p.text).FontWeight(600)
-			label(c, firstNonEmpty(state.Workspace.Record.ServiceName, state.Workspace.Name)+" / "+state.Workspace.Record.ModuleName, 13, p.text).Wrap()
-			current := "未设置"
-			if state.OriginalTarget != nil {
-				current = *state.OriginalTarget
-			}
-			label(c, "当前目标："+current, 12, p.muted).Wrap().Selectable()
-			field := ui.TextInput(c.Key("tag-target-ref"), &state.Draft).FillWidth().Height(40).
-				Label("测试目标分支输入").Placeholder("origin/release/test").Disabled(state.Saving).
-				OnChange(func() { state.Error = "" })
-			if state.FocusPending {
-				field.Focus()
-				state.FocusPending = false
-			}
-			s.renderTagTargetBranchPicker(c, p, state)
-			label(c, "仅影响当前任务此模块之后创建的测试Tag。历史操作重试沿用原目标。", 12, p.muted).Wrap()
-			if state.Error != "" {
-				label(c, state.Error, 12, p.danger).Wrap()
-			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if toolButtonWithEnabled(c, "tag-target-cancel", "取消", p, false, !state.Saving) {
-					state.Open = false
+	readingRemotes := func() bool {
+		changes.Get()
+		return state.Choices.readingRemotes()
+	}
+	saving := func() bool {
+		changes.Get()
+		return state.Saving
+	}
+	message := func() string {
+		changes.Get()
+		if !s.tagTargetIdentityCurrent(state) {
+			return "任务工作区或测试目标已变化，请关闭后重新打开设置。"
+		}
+		return state.Error
+	}
+	displayedBranch := func() string { return displayGitRemoteRef(state.Draft, soleRemote()) }
+	branch := ui.NewSignal(displayGitRemoteRef(state.Draft, s.tagTargetSoleRemote(state)))
+	ui.Watch(displayedBranch, func(value, _ string) { branch.Set(value) })
+
+	ui.DialogBaseDismiss(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.34)))
+		panel.Key("tag-target-dialog").OnShortcut(ui.Cmd, ui.KeyEnter, s.submitTagTargetEdit).Style(
+			style.Width(func() float32 { return max(320, min(620, size.Get().Width-48)) }),
+			style.MaxHeight(func() float32 { return max(260, min(520, size.Get().Height-48)) }),
+			style.Padding(20), style.Gap(12), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(14),
+		).Children(func() {
+			label("设置测试目标分支", 18, p.text).Style(style.FontWeight(600))
+			label(firstNonEmpty(state.Workspace.Record.ServiceName, state.Workspace.Name)+" / "+state.Workspace.Record.ModuleName, 13, p.text).Style(style.Wrap(true))
+			ui.Text(func() string {
+				current := "未设置"
+				if state.OriginalTarget != nil {
+					current = displayGitRemoteRef(*state.OriginalTarget, soleRemote())
 				}
-				ref, err := domain.ParseRemoteBranchRef(strings.TrimSpace(state.Draft))
-				canSave := err == nil && !strings.HasPrefix(ref.Remote, "-") && !state.Saving && !s.busy && s.tagTargetIdentityCurrent(state)
-				text := "保存"
-				if state.Saving {
-					text = "正在验证并保存…"
+				return "当前目标：" + current
+			}).Style(style.FontSize(12), style.TextColor(p.muted), style.Wrap(true)).Selectable()
+			field := ui.TextInput(branch).Placeholder(func() string {
+				if soleRemote() != "" {
+					return "release/test"
 				}
-				if toolButtonWithEnabled(c, "tag-target-save", text, p, true, canSave) {
-					s.submitTagTargetEdit()
+				return "origin/release/test"
+			}).OnChange(func() {
+				state.Draft = qualifyGitBranchInput(branch.Peek(), s.tagTargetSoleRemote(state))
+				state.Error = ""
+				s.refreshDesktop()
+			}).Key("tag-target-ref").Style(style.Width(style.Fill), style.Height(40)).
+				Label("测试目标分支输入").Disabled(func() bool { return saving() || readingRemotes() })
+			ui.Watch(readingRemotes, func(reading, _ bool) {
+				if !reading && state.FocusPending {
+					state.FocusPending = false
+					c.Post(func() { field.Focus() })
 				}
 			})
+			s.renderTagTargetBranchPicker(p, state)
+			label("仅影响当前任务此模块之后创建的测试Tag。历史操作重试沿用原目标。", 12, p.muted).Style(style.Wrap(true))
+			ui.Show(func() bool { return message() != "" }, func() {
+				ui.Text(message).Style(style.FontSize(12), style.TextColor(p.danger), style.Wrap(true))
+			})
+			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+				reactiveToolButton("tag-target-cancel", "取消", p, false, func() bool { return !saving() }).
+					OnClick(close)
+				ui.DynamicOn(saving, func(isSaving bool) {
+					text := "保存"
+					if isSaving {
+						text = "正在验证并保存…"
+					}
+					reactiveToolButton("tag-target-save", text, p, true, func() bool {
+						ref, err := s.tagTargetDraftRef(state)
+						return err == nil && !strings.HasPrefix(ref.Remote, "-") && !saving() &&
+							!readingRemotes() && !s.busy && s.tagTargetIdentityCurrent(state)
+					}).OnClick(s.submitTagTargetEdit)
+				})
+			})
 		})
-	})
-	if !state.Open && !state.Saving && s.releaseUnit.state.tagTarget == state {
-		cancelTagTargetBranchChoices(&state.Choices)
-		s.releaseUnit.state.tagTarget = nil
-	}
+	}, close)
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/domain"
 )
@@ -16,8 +17,8 @@ func TestSettingsAboutLayoutAcrossSizesAndThemes(test *testing.T) {
 			test.Run(fmt.Sprintf("%d-dark-%t", width, dark), func(test *testing.T) {
 				state := &app{}
 				state.snapshot.Home = filepath.Join("Silver Wing Home", "data", "silverwing")
-				tester := settingsSystemPageTester(state, width, dark, func(context *ui.Context, theme palette) {
-					state.settingsAbout(context, theme)
+				tester := settingsSystemPageTester(state, width, dark, func(theme palette) {
+					state.settingsAbout(theme)
 				})
 
 				if !tester.HasText("SilverWing") || !tester.HasText("MyGO 原生桌面") || !tester.HasText("当前版本") || !tester.HasText(domain.CurrentProductVersion) {
@@ -93,8 +94,8 @@ func TestSettingsAppDataLayoutPathsCopyAndKeyboardOrder(test *testing.T) {
 				test.Run(fmt.Sprintf("%d-dark-%t-%s", width, dark, pathCase.name), func(test *testing.T) {
 					state := &app{}
 					state.snapshot.Home = pathCase.path
-					tester := settingsSystemPageTester(state, width, dark, func(context *ui.Context, theme palette) {
-						state.settingsAppData(context, theme)
+					tester := settingsSystemPageTester(state, width, dark, func(theme palette) {
+						state.settingsAppData(theme)
 					})
 
 					assertSettingsSystemCardBounds(test, tester, width)
@@ -133,13 +134,13 @@ func TestSettingsAppDataLayoutPathsCopyAndKeyboardOrder(test *testing.T) {
 	}
 }
 
-func settingsSystemPageTester(state *app, width int, dark bool, render func(*ui.Context, palette)) *ui.Tester {
-	return ui.NewTester(func(context *ui.Context) {
-		theme := setTheme(context, dark)
-		ui.Column(context).Fill().MinWidth(0).Padding(12).Background(theme.bg).Children(func() {
-			render(context, theme)
+func settingsSystemPageTester(state *app, width int, dark bool, render func(palette)) *ui.Tester {
+	return ui.NewTester(func() {
+		theme := setTheme(dark)
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinWidth(0), s.Padding(12), s.Background(theme.bg)).Children(func() {
+			render(theme)
 		})
-	}, width, 720)
+	}, float32(width), 720)
 }
 
 func assertSettingsSystemCardBounds(test *testing.T, tester *ui.Tester, width int) {

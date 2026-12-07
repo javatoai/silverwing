@@ -26,7 +26,7 @@ func (s *EditorState) GetViewState() ViewState {
 		}
 		s.pendingView = nil
 	}
-	return ViewState{Anchor: s.anchor, Caret: s.caret, ScrollX: s.scroll.X, ScrollY: s.scroll.Y}
+	return ViewState{Anchor: s.anchor, Caret: s.caret, ScrollX: s.scroll.X(), ScrollY: s.scroll.Y()}
 }
 func (s *EditorState) RestoreViewState(state ViewState) error {
 	s.sync()
@@ -39,7 +39,7 @@ func (s *EditorState) RestoreViewState(state ViewState) error {
 	state.Anchor, state.Caret = byteBoundary(s.source, state.Anchor), byteBoundary(s.source, state.Caret)
 	state.ScrollX, state.ScrollY = max(0, state.ScrollX), max(0, state.ScrollY)
 	s.anchor, s.caret = state.Anchor, state.Caret
-	s.pendingView = &pendingViewRestore{state: state, version: s.snapshot.Version(), interaction: s.InteractionVersion(), beforeX: s.scroll.X, beforeY: s.scroll.Y}
+	s.pendingView = &pendingViewRestore{state: state, version: s.snapshot.Version(), interaction: s.InteractionVersion(), beforeX: s.scroll.X(), beforeY: s.scroll.Y()}
 	s.codeGapFocus.valid = false
 	s.omittedTableCell = nil
 	s.formatPending = false
@@ -57,8 +57,7 @@ func (s *EditorState) applyViewRestore(scrollBeforeLayout float32) bool {
 	if pending.version != s.buffer.Version() || pending.interaction != s.InteractionVersion() || scrollBeforeLayout != pending.beforeY {
 		return false
 	}
-	s.scroll.X = max(0, min(s.scroll.MaxX, pending.state.ScrollX))
-	s.scroll.Y = max(0, min(s.scroll.MaxY, pending.state.ScrollY))
+	s.scroll.ScrollTo(max(0, min(s.scroll.MaxX(), pending.state.ScrollX)), max(0, min(s.scroll.MaxY(), pending.state.ScrollY)))
 	s.reveal = false
 	s.viewport = editorViewportAnchor{}
 	s.affinity = ui.TextDownstream

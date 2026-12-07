@@ -78,15 +78,15 @@ func (client *genbuClient) enableUATRelease(request UATPodOperationRequest, oper
 		Enable    int    `json:"enable"`
 	}{VersionID: operation.version.VersionID, Env: uatPodEnvironment, Enable: 1})
 	if err != nil {
-		return &uatPodRequestNotSent{cause: fmt.Errorf("无法生成开启 UAT 发布的请求")}
+		return &mutationNotSent{cause: fmt.Errorf("无法生成开启 UAT 发布的请求")}
 	}
 	switchErr := client.writeUATMutation(http.MethodPost, uatReleaseEnablePath, body, result.AppID, token)
 	if switchErr != nil && !errors.Is(switchErr, ErrUATPodSubmitUnknown) {
 		if errors.Is(switchErr, ErrUATPodSubmitRejected) {
 			result.EnableStatus = "rejected"
-			return &uatPodRequestNotSent{cause: fmt.Errorf("开启 Tag %s 的 UAT 发布失败，未提交发版：%v", result.Tag, switchErr)}
+			return &mutationNotSent{cause: fmt.Errorf("开启 Tag %s 的 UAT 发布失败，未提交发版：%v", result.Tag, switchErr)}
 		}
-		return &uatPodRequestNotSent{cause: fmt.Errorf("开启 Tag %s 的 UAT 发布失败，未提交发版：%w", result.Tag, switchErr)}
+		return &mutationNotSent{cause: fmt.Errorf("开启 Tag %s 的 UAT 发布失败，未提交发版：%w", result.Tag, switchErr)}
 	}
 
 	// Verify the switch on the exact version even if its write receipt was ambiguous.
@@ -94,20 +94,20 @@ func (client *genbuClient) enableUATRelease(request UATPodOperationRequest, oper
 	if !enabled {
 		if switchErr == nil && verifyErr == nil {
 			result.EnableStatus = "rejected"
-			return &uatPodRequestNotSent{cause: fmt.Errorf("开启请求返回成功，但 Tag %s 的 UAT 发布开关仍关闭，未提交发版", result.Tag)}
+			return &mutationNotSent{cause: fmt.Errorf("开启请求返回成功，但 Tag %s 的 UAT 发布开关仍关闭，未提交发版", result.Tag)}
 		}
 		result.EnableStatus = "unknown"
 		if err := client.ctx.Err(); err != nil {
-			return &uatPodRequestNotSent{cause: fmt.Errorf("无法确认 Tag %s 的 UAT 发布开关已开启，未提交发版：%w", result.Tag, err)}
+			return &mutationNotSent{cause: fmt.Errorf("无法确认 Tag %s 的 UAT 发布开关已开启，未提交发版：%w", result.Tag, err)}
 		}
-		return &uatPodRequestNotSent{cause: fmt.Errorf("无法确认 Tag %s 的 UAT 发布开关已开启，未提交发版", result.Tag)}
+		return &mutationNotSent{cause: fmt.Errorf("无法确认 Tag %s 的 UAT 发布开关已开启，未提交发版", result.Tag)}
 	}
 	result.EnableStatus = "enabled"
 	if verifyErr != nil {
-		return &uatPodRequestNotSent{cause: verifyErr}
+		return &mutationNotSent{cause: verifyErr}
 	}
 	if err := client.recheckEnabledUATRelease(request, *result, operation.version.VersionID, token); err != nil {
-		return &uatPodRequestNotSent{cause: err}
+		return &mutationNotSent{cause: err}
 	}
 	return nil
 }

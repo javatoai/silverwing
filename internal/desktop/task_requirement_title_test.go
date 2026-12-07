@@ -7,25 +7,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func taskRequirementTitleTester(s *app, width int, dark, reference bool) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, dark)
-		ui.Column(c).Fill().Padding(16).Gap(6).Children(func() {
+	return ui.NewTester(func() {
+		p := setTheme(dark)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16), style.Gap(6)).Children(func() {
 			if reference {
 				// The original static title row is the geometry reference.
 				title := strings.TrimSpace(*s.requirementUnit.state.taskRequirementMetadata[s.taskUnit.currentTask().id].Metadata.Title)
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					label(c, title, 14, p.muted).FontWeight(500).Grow(1).SingleLine()
+				ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+					label(title, 14, p.muted).Style(style.FontWeight(500), style.Grow(1), style.SingleLine(true))
 				})
 			} else {
-				s.renderTaskRequirementMetadata(c, p, s.taskUnit.currentTask())
+				s.renderTaskRequirementMetadata(p, s.taskUnit.currentTask())
 			}
-			label(c, "后续内容", 12, p.text)
+			label("后续内容", 12, p.text)
 		})
-	}, width, 220)
+	}, float32(width), 220)
 }
 
 func taskRequirementTitleFixture(title *string) *app {
@@ -117,7 +118,7 @@ func TestTaskRequirementTitleTooltip(t *testing.T) {
 	if !ok {
 		t.Fatal("title action missing")
 	}
-	tester.Move(r.X+r.W/2, r.Y+r.H/2)
+	tester.MoveTo(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tester.Advance(650 * time.Millisecond)
 	if !tester.HasText("点击复制需求名称") || !tester.HasText(full) {
 		t.Fatal("hover did not expose the copy instruction and complete name")

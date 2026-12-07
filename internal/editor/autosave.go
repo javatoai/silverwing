@@ -60,6 +60,7 @@ type Autosave struct {
 	isBusy       func() bool
 	save         SaveFunc
 	onSaved      func(string, SaveSnapshot)
+	onStatus     func()
 	debounce     time.Duration
 	context      context.Context
 	cancel       context.CancelFunc
@@ -88,6 +89,15 @@ func (a *Autosave) SetOnSaved(onSaved func(string, SaveSnapshot)) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.onSaved = onSaved
+}
+
+// SetOnBackgroundStatusChange reports a failed save or a draft cache error
+// changing after the worker publishes the new status. The callback may read
+// Status and runs on the worker goroutine.
+func (a *Autosave) SetOnBackgroundStatusChange(notify func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.onStatus = notify
 }
 
 func (a *Autosave) Seed(path, content string) {
@@ -747,7 +757,11 @@ func (a *Autosave) runWorker(done chan struct{}) {
 				if errors.As(saveErr, &conflict) || errors.As(saveErr, &conflictPointer) {
 					entry.conflict = true
 				}
+				notify := a.onStatus
 				a.mu.Unlock()
+				if notify != nil {
+					notify()
+				}
 				break
 			}
 			if entry.content == snapshot.Content {

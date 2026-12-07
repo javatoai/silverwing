@@ -239,7 +239,7 @@ func (s *Service) RefreshBuild(ctx context.Context, id string) (Batch, error) {
 				message := commandruntime.Redact(c, probeErr.Error())
 				tags[n].Status.FailureReason = &message
 			} else {
-				tags[n].Status = normalizeStatus(status)
+				tags[n].observeBuild(status)
 			}
 		}
 		b.Tags = tags

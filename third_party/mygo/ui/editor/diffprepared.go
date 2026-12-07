@@ -60,5 +60,6 @@ func (d *DiffState) SetPreparedHunks(hunks []DiffHunk) bool {
 	d.model.version++
 	d.partial = nil
 	d.prepared = diffPrepared{}
+	d.update()
 	return true
 }

@@ -10,6 +10,7 @@ import (
 
 	"silverwing-go/internal/editor"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -17,13 +18,11 @@ import (
 // top-level lightbox layer. Include that same layer here so Expand must show
 // its canvas, rather than merely assigning a viewer state.
 func markdownStabilityAcceptanceTester(s *app, dark bool, width int) *ui.Tester {
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, dark)
-		s.beginOverflowMenuFrame()
-		ui.Column(c).Fill().Children(func() { s.materials(c, p) })
-		s.renderMarkdownBitmapViewer(c, p)
-		s.endOverflowMenuFrame()
-	}, width, 850)
+	tester := ui.NewTester(func() {
+		p := setTheme(dark)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.materials(p) })
+		s.renderMarkdownBitmapViewer(p)
+	}, float32(width), 850)
 	tester.SetLocale("zh-Hans")
 	return tester
 }
@@ -36,16 +35,23 @@ func markdownStabilityAcceptanceDiagram(t *testing.T, s *app, state *markdownEdi
 		if part.Kind != editor.PartMermaid {
 			continue
 		}
-		if old := state.diagrams[part.ID]; old != nil && old.cancel != nil {
-			old.cancel()
+		diagram := state.diagrams[part.ID]
+		if diagram == nil {
+			diagram = &markdownDiagramState{}
+			state.diagrams[part.ID] = diagram
+		}
+		if diagram.cancel != nil {
+			diagram.cancel()
+			diagram.cancel = nil
 		}
 		code := editor.FindFence(part.Source).Code(part.Source)
 		key := code
 		if s.dark {
 			key += "\x00dark"
 		}
-		diagram := &markdownDiagramState{key: key, source: code, bitmap: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, width, height)))}
-		state.diagrams[part.ID] = diagram
+		diagram.key, diagram.source, diagram.loading, diagram.error = key, code, false, ""
+		diagram.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, width, height)))
+		diagram.refresh()
 		return diagram
 	}
 	t.Fatal("fixture did not parse a Mermaid fence")
@@ -146,9 +152,9 @@ func TestMarkdownLiveStabilityAcceptanceMermaidActionsKeepSelection(t *testing.T
 						t.Fatalf("production Mermaid target %q missing: %+v texts=%q", target, bounds, tester.Texts())
 					}
 					x, y := bounds.X+bounds.W/2, bounds.Y+bounds.H/2
-					tester.Press(x, y)
+					tester.Press(ui.Point{X: x, Y: y}, 0)
 					if strings.HasSuffix(action, "-source") {
-						tester.Release(x, y)
+						tester.Release(ui.Point{X: x, Y: y})
 						normalized := strings.ReplaceAll(source, "\r\n", "\n")
 						start := strings.Index(normalized, rawFence)
 						a, z := live.Selection()
@@ -169,9 +175,9 @@ func TestMarkdownLiveStabilityAcceptanceMermaidActionsKeepSelection(t *testing.T
 						// Stay inside the document but outside the control. The release
 						// must cancel the button, without starting an editor drag.
 						x, y = bounds.X-45, bounds.Y+bounds.H+45
-						tester.Move(x, y)
+						tester.MoveTo(ui.Point{X: x, Y: y})
 					}
-					tester.Release(x, y)
+					tester.Release(ui.Point{X: x, Y: y})
 					assertMarkdownStabilityUnchanged(t, s, state, source, version, anchor, caret)
 					if state.live != live || live.Buffer() != buffer {
 						t.Fatal("control replaced the live editor or its Buffer")
@@ -313,6 +319,7 @@ func TestMarkdownLiveStabilityAcceptanceImagesRetainedUntilLastReference(t *test
 	bitmap := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 160, 48)))
 	releases := 0
 	loaded.bitmap, loaded.loading, loaded.error = bitmap, false, ""
+	loaded.refresh()
 	loaded.cancel = func() { releases++ }
 	retained := func(stage string) {
 		t.Helper()
@@ -395,7 +402,7 @@ func TestMarkdownLiveStabilityAcceptanceAsyncDiagramResize(t *testing.T) {
 			}
 			// Move the visible caret away from the viewport edge so the assertion
 			// cannot pass merely because ordinary reveal clamps to the same edge.
-			tester.Scroll(viewport.X+viewport.W/2, viewport.Y+viewport.H/2, 0, before.Y-(viewport.Y+viewport.H/2))
+			tester.Scroll(viewport.Center(), 0, before.Y-viewport.Center().Y)
 			before, active = tester.TextCaret()
 			if !active || before.Y <= viewport.Y+20 || before.Y+before.H >= viewport.Y+viewport.H-20 {
 				t.Fatalf("test did not place the editing caret inside the viewport: caret=%+v viewport=%+v", before, viewport)
@@ -415,6 +422,7 @@ func TestMarkdownLiveStabilityAcceptanceAsyncDiagramResize(t *testing.T) {
 			}
 			for _, height := range test.heights {
 				diagram.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 240, height)))
+				diagram.refresh()
 				tester.Frame()
 				after, active := tester.TextCaret()
 				assertMarkdownStabilityUnchanged(t, s, state, source, version, anchor, caret)

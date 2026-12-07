@@ -198,6 +198,32 @@ func (a *App) productionAction(ctx context.Context, action Action) (ActionResult
 		batch, err = s.AbortMerge(ctx, id, request.Target, request.Merge)
 	case "production.refresh-build":
 		batch, err = s.RefreshBuild(ctx, id)
+	case "production.rebuild-tag":
+		if !confirmed {
+			return ActionResult{}, errors.New("请先确认要重新构建的生产 Tag")
+		}
+		var request struct {
+			Target    production.Target `json:"target"`
+			Tag       string            `json:"tag"`
+			TagCommit string            `json:"tagCommit"`
+			TagObject string            `json:"tagObject"`
+		}
+		if err := decodePayload(action.Payload, &request); err != nil {
+			return ActionResult{}, err
+		}
+		if action.ServiceID == "" || action.ServiceID != request.Target.ServiceID {
+			return ActionResult{}, errors.New("生产服务已变化，请重新确认要构建的 Tag")
+		}
+		batch, err := s.RebuildTag(ctx, id, request.Target, request.Tag, request.TagCommit, request.TagObject)
+		if err != nil && batch.ID != "" {
+			// A failed receipt can still have a saved pending state. Reload the
+			// record so a save failure never publishes an unpersisted status.
+			batch, _ = s.Store.Load(batch.ID)
+		}
+		if batch.ID != "" && batch.Target == request.Target {
+			report.Batch = &batch
+		}
+		return ActionResult{Message: "已提交重新构建", Data: report}, err
 	case "production.reconcile-ended":
 		batch, err = s.ReconcileEnded(ctx, id)
 	case "production.open-ide":

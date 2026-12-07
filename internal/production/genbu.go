@@ -149,13 +149,35 @@ func (g NativeGenbu) Status(ctx context.Context, cfg domain.AppConfig, service, 
 	if err != nil {
 		return status, genbuReadError(ctx, cfg, client, err)
 	}
+	return genbuProbeStatus(result, checked), nil
+}
+
+func (g NativeGenbu) rebuildTag(ctx context.Context, cfg domain.AppConfig, service, tag string) (domain.GenbuTagProbeStatus, error) {
+	ctx, client, err := g.client(ctx, cfg)
+	if err != nil {
+		return domain.GenbuTagProbeStatus{}, err
+	}
+	result, err := client.RebuildTag(ctx, genbuapi.QueryTagRequest{Service: service, Tag: tag})
+	status := genbuProbeStatus(result, timestamp())
+	if err != nil && !errors.Is(err, genbuapi.ErrTagRebuildSubmitUnknown) && !errors.Is(err, genbuapi.ErrTagRebuildRunning) {
+		return status, genbuReadError(ctx, cfg, client, err)
+	}
+	return status, err
+}
+
+func genbuProbeStatus(result genbuapi.TagStatus, checked string) domain.GenbuTagProbeStatus {
+	status := unknownStatus()
+	status.CheckedAt = &checked
 	status.Build = genbuStage(result.BuildStatus)
+	if result.BuildStep != nil {
+		status.BuildStepTime = result.BuildStep.CreatedTime
+	}
 	status.UAT = genbuStage(result.UATStatus)
 	status.Production = genbuStage(result.ProductionStatus)
 	status.BuiltCompletedAt = genbuCompletedAt(status.Build, result.BuildStep)
 	status.ReleasedCompletedAt = genbuCompletedAt(status.UAT, result.UATStep)
 	status.ProductionReleasedCompletedAt = genbuCompletedAt(status.Production, result.ProductionStep)
-	return status, nil
+	return status
 }
 
 func genbuStage(stage genbuapi.PipelineStatus) domain.GenbuStageStatus {

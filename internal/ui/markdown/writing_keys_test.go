@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,8 +17,8 @@ func TestPublicEditorOrderedContinuationSharesDraftAndUndo(t *testing.T) {
 	t.Cleanup(state.Close)
 	buffer := state.native.Buffer()
 	var drafts []Snapshot
-	view := ui.NewTester(func(c *ui.Context) {
-		MarkdownEditor(c, state, EditorOptions{OnChange: func(value Snapshot) { drafts = append(drafts, value) }}).Fill()
+	view := ui.NewTester(func() {
+		MarkdownEditor(state, EditorOptions{OnChange: func(value Snapshot) { drafts = append(drafts, value) }}).Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 700, 420)
 	at := len(buffer.String())
 	state.native.SetSelection(at, at)
@@ -67,9 +68,9 @@ func TestPublicEditorContinuationKeepsReadOnlyAndSourceEscapeHatch(t *testing.T)
 	const source = "1. first\n2. second"
 	state := NewEditorState(Document{ID: "writing-modes", Source: source})
 	t.Cleanup(state.Close)
-	readOnly := true
-	view := ui.NewTester(func(c *ui.Context) {
-		MarkdownEditor(c, state, EditorOptions{ReadOnly: readOnly}).Fill()
+	readOnly := ui.NewSignal(true)
+	view := ui.NewTester(func() {
+		MarkdownEditor(state, EditorOptions{ReadOnlyWhen: readOnly.Get}).Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 700, 420)
 	state.native.SetSelection(len(source), len(source))
 	state.native.Focus()
@@ -79,7 +80,7 @@ func TestPublicEditorContinuationKeepsReadOnlyAndSourceEscapeHatch(t *testing.T)
 	if state.Snapshot().Source != source {
 		t.Fatal("read-only editor accepted writing aids")
 	}
-	readOnly = false
+	readOnly.Set(false)
 	if err := state.SetMode(Source); err != nil {
 		t.Fatal(err)
 	}

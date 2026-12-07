@@ -97,6 +97,57 @@ func (u *UpdaterModule) SetSource(s UpdateSource) {
 	updateSource.Store(&s)
 }
 
+// customUpdateClient is the client of SetHTTPClient, copied with the
+// updater's redirect policy installed; nil selects the default client.
+var customUpdateClient atomic.Pointer[http.Client]
+
+// SetHTTPClient makes the updater fetch the feed of mygo.config.ts and the
+// files it names through client instead of its own, as for a corporate
+// proxy, the app's own CA roots, or a RoundTripper of the app's policy;
+// nil restores the default client. It may be called from any goroutine,
+// and applies to the requests that start after it, including the download
+// of an Update that Check already returned. It does not apply to an
+// UpdateSource (SetSource), which makes its own requests.
+//
+// The updater keeps its rules over the client: it still requires HTTPS
+// (but from the loopback interface) and refuses a redirect to anything
+// else, before and after the client's own CheckRedirect, which it calls
+// too. It keeps its own deadlines, for the headers of a response and for a
+// body that stops arriving, and ignores Client.Timeout, which would end the
+// download of a large archive. It takes a copy of client: changing client
+// later changes nothing. The Transport and Jar must be safe for concurrent
+// use.
+//
+// The default client goes through the system's proxy (package netproxy);
+// a client of the app's replaces that, so a transport built from
+// netproxy.Transport().Clone() keeps it. Requests carry the User-Agent
+// mygo-updater: a transport that rewrites it with bytes outside ASCII gets
+// 400 from GitHub's store of release assets.
+//
+// Builds for browsers have no updater, nor net/http, and no SetHTTPClient.
+func (u *UpdaterModule) SetHTTPClient(client *http.Client) {
+	if client == nil {
+		customUpdateClient.Store(nil)
+		return
+	}
+	c := *client
+	c.Timeout = 0
+	policy := c.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := checkRedirect(req, via); err != nil {
+			return err
+		}
+		if policy != nil {
+			if err := policy(req, via); err != nil {
+				// Not tried again, as the updater's refusals are not.
+				return fmt.Errorf("%w: %w", errRedirect, err)
+			}
+		}
+		return checkRedirect(req, via)
+	}
+	customUpdateClient.Store(&c)
+}
+
 // ErrUpdatesDisabled is returned by Check for builds without updates:
 // development builds, and builds of apps without updates in mygo.config.ts.
 var ErrUpdatesDisabled = errors.New("mygo: updates are not enabled for this build")
@@ -230,10 +281,17 @@ func (up *Update) Install(ctx context.Context, progress func(downloaded, total i
 	if err := installUpdate(ctx, get, up.manifest, up.key, up.current, target, progress); err != nil {
 		return fmt.Errorf("mygo: installing the update: %w", err)
 	}
-	if runtime.GOOS == "linux" {
+	switch runtime.GOOS {
+	case "linux":
 		// install.sh registered the desktop entry of the version it installed.
 		if err := update.RefreshDesktopEntry(target, filepath.Base(startExe)); err != nil {
 			log.Printf("mygo: registering the desktop entry of the update: %v", err)
+		}
+	case "windows":
+		// The installer registered the version it installed in Settings > Apps.
+		info, _ := packageInfo()
+		if err := update.RefreshUninstallEntry(target, info.Identifier, up.Version); err != nil {
+			log.Printf("mygo: registering the version of the update in Settings > Apps: %v", err)
 		}
 	}
 	return nil
@@ -291,6 +349,9 @@ func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
 	if d := m.Delta(current); d != nil {
 		err := applyDelta(ctx, get, *d, pub, m.Version, target, work, unpacked, progress)
 		if err == nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return swap(unpacked, target)
 		}
 		if ctx.Err() != nil {
@@ -316,6 +377,9 @@ func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
 	err = update.ExtractArchive(f, unpacked)
 	f.Close()
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return swap(unpacked, target)
@@ -504,15 +568,21 @@ func swapFiles(dir, target string) error {
 	}
 	suffix := ".old-" + strconv.Itoa(os.Getpid())
 	var moved, placed [][2]string // renamed: old name, new name
-	undo := func() {
+	undo := func(cause error) error {
 		for i := len(placed) - 1; i >= 0; i-- {
-			if rename(placed[i][1], placed[i][0]) != nil {
-				_ = os.RemoveAll(placed[i][1])
+			if err := rename(placed[i][1], placed[i][0]); err != nil {
+				cause = errors.Join(cause, fmt.Errorf("returning installed update %q: %w", placed[i][1], err))
+				if err := os.RemoveAll(placed[i][1]); err != nil {
+					cause = errors.Join(cause, fmt.Errorf("removing installed update %q: %w", placed[i][1], err))
+				}
 			}
 		}
 		for i := len(moved) - 1; i >= 0; i-- {
-			_ = rename(moved[i][1], moved[i][0])
+			if err := rename(moved[i][1], moved[i][0]); err != nil {
+				cause = errors.Join(cause, fmt.Errorf("restoring update backup %q: %w", moved[i][1], err))
+			}
 		}
+		return cause
 	}
 	moveAside := func(dst string) error {
 		aside := filepath.Join(target, "."+filepath.Base(dst)+suffix)
@@ -546,21 +616,18 @@ func swapFiles(dir, target string) error {
 		}
 	}
 	if err := update.WriteFileList(dir, append(names, left...)); err != nil {
-		undo()
-		return err
+		return undo(err)
 	}
 
 	for _, name := range append(names, update.FileList) {
 		src, dst := filepath.Join(dir, name), filepath.Join(target, name)
 		if _, err := os.Lstat(dst); err == nil {
 			if err := moveAside(dst); err != nil {
-				undo()
-				return err
+				return undo(err)
 			}
 		}
 		if err := rename(src, dst); err != nil {
-			undo()
-			return err
+			return undo(err)
 		}
 		placed = append(placed, [2]string{src, dst})
 	}
@@ -665,28 +732,59 @@ func openBundle(args []string) bool {
 }
 
 // cleanUpdateLeftovers removes what an update could not remove while the
-// previous version ran (Windows keeps running executables).
+// previous version ran (Windows keeps running executables). Only a build
+// with updates can own such entries — they are made by swapFiles during an
+// update — so a build without updates touches nothing: matching names
+// beside its executable belong to whoever made them. Even then only the
+// names swapFiles gives are removed, and not those of this process, which
+// may be updating.
 func cleanUpdateLeftovers() {
+	if packageUpdateFeed == "" || packageUpdateKey == "" {
+		return
+	}
 	if runtime.GOOS == "darwin" || startExe == "" {
 		return
 	}
 	olds, _ := filepath.Glob(filepath.Join(filepath.Dir(startExe), ".*.old-*"))
 	for _, p := range olds {
-		_ = os.RemoveAll(p)
+		if isUpdateLeftover(filepath.Base(p), os.Getpid()) {
+			_ = os.RemoveAll(p)
+		}
 	}
 }
 
+// isUpdateLeftover reports whether name is one that swapFiles gives an
+// entry it moves aside, .<name>.old-<pid>, of a process other than pid.
+func isUpdateLeftover(name string, pid int) bool {
+	i := strings.LastIndex(name, ".old-")
+	if i < 2 || name[0] != '.' {
+		return false
+	}
+	digits := name[i+len(".old-"):]
+	if digits == "" || len(digits) > 10 {
+		return false
+	}
+	for _, c := range digits {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return digits != strconv.Itoa(pid)
+}
+
 // httpGet fetches a URL over HTTPS (or plain HTTP from the loopback
-// interface, for tests), through the system's proxy (package netproxy).
+// interface, for tests), through the system's proxy (package netproxy) or
+// the app's client (SetHTTPClient).
 // A failure that a moment may mend, as a gateway timing out in front of
 // the store of a release's assets, is tried again (httpRetries).
 //
-// The deadlines of the request are these: the headers must arrive within
-// httpHeaderTimeout, and a body that sends nothing for httpStallTimeout is
-// given up. Without them a connection that the network dropped without a
-// reset holds the caller until the socket times out, which keepalive may
-// never do, and a check in the background has no window to cancel it from
-// and keeps the updater from scheduling the next one.
+// The deadlines of the request are these, whatever the client's transport:
+// the headers must arrive within httpHeaderTimeout, and a body that sends
+// nothing for httpStallTimeout is given up. Without them a connection that
+// the network dropped without a reset holds the caller until the socket
+// times out, which keepalive may never do, and a check in the background
+// has no window to cancel it from and keeps the updater from scheduling
+// the next one.
 func httpGet(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -710,12 +808,22 @@ func httpGet(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 		// answers 400 to a User-Agent with bytes outside ASCII, as 云音乐, for
 		// every file its CDN has not cached yet.
 		req.Header.Set("User-Agent", "mygo-updater")
+		// The deadline of the headers is here rather than in the transport,
+		// so that it holds for the app's transport too. A response that
+		// arrives as it fires had its request canceled: it is late too.
+		headers := time.AfterFunc(httpHeaderTimeout, cancel)
 		resp, err := client.Do(req)
+		if !headers.Stop() && ctx.Err() == nil {
+			if err == nil {
+				resp.Body.Close()
+			}
+			err = fmt.Errorf("GET %s: no response within %v", rawURL, httpHeaderTimeout)
+		}
 		var wait time.Duration
 		switch {
 		case err != nil:
 			cancel()
-			if ctx.Err() != nil || try >= len(httpRetries) {
+			if ctx.Err() != nil || try >= len(httpRetries) || errors.Is(err, errRedirect) {
 				return nil, err
 			}
 		case resp.StatusCode == http.StatusOK:
@@ -738,8 +846,9 @@ func httpGet(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 }
 
 // httpHeaderTimeout is how long the headers of a response may take to
-// arrive: the client has no deadline above the socket. Five minutes of a
-// check in the background would be five minutes without the next check.
+// arrive (httpGet): the client has no deadline above the socket. Five
+// minutes of a check in the background would be five minutes without the
+// next check.
 var httpHeaderTimeout = 30 * time.Second
 
 // httpStallTimeout is how long a body may send nothing before the download
@@ -747,25 +856,44 @@ var httpHeaderTimeout = 30 * time.Second
 // stopped is not, and its reads never return.
 var httpStallTimeout = time.Minute
 
-// httpClient is the client of the updater's requests: the transport of
-// package netproxy, so that the system's proxy settings apply, with the
-// deadline for the headers that it leaves to its callers. A test that needs
-// another deadline changes the transport for its run.
+// httpClient is the client of the updater's requests: the app's
+// (SetHTTPClient), or by default the transport of package netproxy, so
+// that the system's proxy settings apply.
 var updateHTTPClient struct {
 	once   sync.Once
 	client *http.Client
 }
 
 func httpClient() *http.Client {
+	if client := customUpdateClient.Load(); client != nil {
+		return client
+	}
 	updateHTTPClient.once.Do(func() { updateHTTPClient.client = newHTTPClient() })
 	return updateHTTPClient.client
 }
 
 func newHTTPClient() *http.Client {
-	transport := netproxy.Transport().Clone()
-	transport.ResponseHeaderTimeout = httpHeaderTimeout
-	return &http.Client{Transport: transport}
+	return &http.Client{Transport: netproxy.Transport().Clone(), CheckRedirect: checkRedirect}
 }
+
+// checkRedirect follows a redirect of an update's request only to HTTPS,
+// as httpGet asks of the address it starts from: a feed or an archive
+// served over HTTPS that redirects to plain HTTP would otherwise be read
+// from anyone on the way. A test's server on the loopback may redirect over
+// HTTP, as it may serve over it.
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("%w: stopped after 10", errRedirect)
+	}
+	if req.URL.Scheme != "https" && !(req.URL.Scheme == "http" && isLoopback(req.URL.Hostname())) {
+		return fmt.Errorf("%w to %s: updates need HTTPS", errRedirect, req.URL.Redacted())
+	}
+	return nil
+}
+
+// errRedirect is the error of a redirect checkRedirect refuses, which
+// httpGet does not try again: the server would only redirect again.
+var errRedirect = errors.New("refusing the redirect")
 
 // stalledBody cancels the request of a body that stops arriving, and says
 // so instead of the canceled request it would otherwise be read as.

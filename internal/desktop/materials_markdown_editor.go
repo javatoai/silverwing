@@ -9,6 +9,7 @@ import (
 	"silverwing-go/internal/editor"
 	markdownui "silverwing-go/internal/ui/markdown"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	codeeditor "github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
@@ -208,40 +209,31 @@ func (s *app) materialsMarkdownEditorVisible() bool {
 	return s.materialsMarkdownWritable(s.materialsUnit.state.documentPath) && !s.materialsSearchSourcePreviewActive()
 }
 
-func (s *app) renderMaterialsMarkdownEditor(c *ui.Context, p palette) {
-	state := s.ensureMarkdownEditor()
-	if state.live == nil || state.readOnly {
+func liveMarkdownFramework(state *markdownEditorState) *frameworkMarkdownState {
+	snapshot := state.live.Buffer().Snapshot()
+	source := snapshot.OriginalText()
+	if native := state.liveFramework; native != nil && native.original == source {
+		return native
+	}
+	native := &frameworkMarkdownState{
+		original: source, projection: editor.ReadingProjection{Source: snapshot.String()},
+		document: parser.Parse(snapshot.String()),
+		sourceOffset: func(offset int) int {
+			return editor.RuneToByteOffset(source, textEditorSourceRuneOffset(source, offset))
+		},
+	}
+	native.imageTargets = frameworkMarkdownImageTargets(native.document)
+	state.liveFramework = native
+	return native
+}
+
+func (s *app) pruneLiveMarkdownImages(state *markdownEditorState) {
+	if len(state.inlineImages) == 0 {
 		return
 	}
-	s.observeMaterialsMarkdownInput(state)
-	source := state.liveSource
-	if state.liveFramework == nil || state.liveFramework.original != source {
-		snapshot := state.live.Buffer().Snapshot()
-		native := &frameworkMarkdownState{original: source, projection: editor.ReadingProjection{Source: snapshot.String()}}
-		native.document = parser.Parse(snapshot.String())
-		native.imageTargets = frameworkMarkdownImageTargets(native.document)
-		native.sourceOffset = func(offset int) int {
-			return editor.RuneToByteOffset(source, textEditorSourceRuneOffset(source, offset))
-		}
-		state.liveFramework = native
-	}
-	native := state.liveFramework
-	if state.componentEditor == nil {
-		state.componentEditor = markdownui.AdoptEditorState(markdownui.Document{ID: markdownEditorHostID(state), Path: state.path}, state.live)
-	}
-	s.bindMarkdownViewMemory(state)
-	s.restoreMarkdownViewMemory(state)
-	if fragment := s.materialsUnit.state.documentLinkFragment; fragment != "" {
-		line, column := markdownLinkLocation(fragment)
-		s.materialsUnit.state.documentLinkFragment = ""
-		if err := state.componentEditor.RevealLocation(line, column, fragment); err != nil {
-			state.liveError = err.Error()
-		}
-	}
-	state.zoom = s.markdownZoom()
-	state.imageRenderSeen = make(map[string]bool)
-	// Source expansion hides rendered images without removing their references.
-	// Keep every resource in the document, including repeated and offscreen ones.
+	native := liveMarkdownFramework(state)
+	seen := make(map[string]bool)
+	// Source expansion hides projected images while preserving their references.
 	for index := 1; index < native.document.Len(); index++ {
 		for _, node := range native.document.Inlines(index) {
 			if node.Kind != parser.Image {
@@ -251,43 +243,101 @@ func (s *app) renderMaterialsMarkdownEditor(c *ui.Context, p palette) {
 			original := editor.Node{Destination: node.Dest, Range: editor.SourceRange{
 				Start: native.originalOffset(node.Start), End: native.originalOffset(node.End),
 			}}
-			state.imageRenderSeen[markdownImageNodeKey(part, original)] = true
+			seen[markdownImageNodeKey(part, original)] = true
 		}
 	}
-	s.configureFrameworkMarkdown(c, p, state, native)
-	defer func() {
-		s.pruneMarkdownImagePreviews(state, state.imageRenderSeen)
-		state.imageRenderSeen = nil
-	}()
-	ui.Column(c.Key("materials-markdown-editor-pane")).Grow(1).FillWidth().MinHeight(0).Padding(12).Children(func() {
-		markdownui.MarkdownEditor(c.Key("materials-markdown-editor-"+markdownEditorHostID(state)), state.componentEditor, markdownui.EditorOptions{
+	s.pruneMarkdownImagePreviews(state, seen)
+}
+
+func (s *app) renderMaterialsMarkdownEditor(p palette) {
+	state := s.ensureMarkdownEditor()
+	if state == nil || state.live == nil || state.readOnly {
+		return
+	}
+	s.observeMaterialsMarkdownInput(state)
+	if state.componentEditor == nil {
+		state.componentEditor = markdownui.AdoptEditorState(markdownui.Document{ID: markdownEditorHostID(state), Path: state.path}, state.live)
+	}
+	component := state.componentEditor
+	s.bindMarkdownViewMemory(state)
+	s.restoreMarkdownViewMemory(state)
+	state.zoom = s.markdownZoom()
+	native := liveMarkdownFramework(state)
+	s.configureFrameworkMarkdown(p, state, native, func() *frameworkMarkdownState { return liveMarkdownFramework(state) })
+	native.options.Theme.FontSize = markdownDocumentFontSize
+	s.pruneLiveMarkdownImages(state)
+	changes := s.desktopState().changes
+	component.SetZoom(state.zoom)
+	ui.Watch(func() float32 {
+		changes.Get()
+		return s.markdownZoom()
+	}, func(zoom, _ float32) {
+		state.zoom = zoom
+		component.SetZoom(zoom)
+	})
+	ui.Column().Key("materials-markdown-editor-pane").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Padding(12)).Children(func() {
+		markdownui.MarkdownEditor(component, markdownui.EditorOptions{
 			ReadClipboard: s.markdownClipboardContent,
 			OnImportResources: func(ctx context.Context, request markdownui.ImportRequest, complete func(markdownui.ImportResult, error)) {
 				s.importMarkdownResources(state, ctx, request, complete)
 			},
-			ReaderOptions: markdownui.ReaderOptions{Native: &native.options, OnError: func(err error) {
+			ReaderOptions: markdownui.ReaderOptions{Native: &native.options, OnScroll: s.handleMarkdownZoomScroll, OnError: func(err error) {
 				if err != nil && s.markdownEditorIsCurrent(state) {
 					state.liveError = err.Error()
+					s.refreshDesktop()
 				}
-			}}, Label: "Markdown 编辑区", ReadOnly: !s.materialsUnit.state.documentEditing || s.materialsFileReadBlocked(),
-			OnChange: func(markdownui.Snapshot) { s.observeMaterialsMarkdownInput(state) },
+			}}, Label: "Markdown 编辑区",
+			ReadOnlyWhen: func() bool {
+				changes.Get()
+				return !s.markdownEditorIsCurrent(state) || !s.materialsUnit.state.documentEditing || s.materialsFileReadBlocked()
+			},
+			OnChange: func(markdownui.Snapshot) {
+				if s.markdownEditorIsCurrent(state) {
+					s.observeMaterialsMarkdownInput(state)
+					s.pruneLiveMarkdownImages(state)
+					s.refreshDesktop()
+				}
+			},
 			OnCompositionChanged: func(composing bool) {
 				if s.markdownEditorIsCurrent(state) {
 					s.setMarkdownEditorComposing(state, composing)
 					if !composing {
 						s.observeMaterialsMarkdownInput(state)
 					}
+					s.refreshDesktop()
 				}
 			},
 			OnSave: func(markdownui.Snapshot) { s.saveMarkdownEditor(state) },
 			OnModeChanged: func(mode markdownui.Mode) {
 				if s.markdownEditorIsCurrent(state) {
 					state.sourceMode = mode == markdownui.Source
+					s.refreshDesktop()
 				}
 			},
-		}).Grow(1).FillWidth().MinHeight(0)
+		}).Key("materials-markdown-editor-"+markdownEditorHostID(state)).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
 	})
-	s.revealMaterialsMarkdownFind(state)
+	type findTarget struct {
+		state *documentFindState
+		rev   uint64
+	}
+	ui.Watch(func() findTarget {
+		changes.Get()
+		find := s.materialsUnit.state.documentFind
+		return findTarget{find, find.revision()}
+	}, func(_, _ findTarget) { s.revealMaterialsMarkdownFind(state) })
+	ui.Watch(func() string {
+		changes.Get()
+		return s.materialsUnit.state.documentLinkFragment
+	}, func(fragment, _ string) {
+		if fragment == "" || !s.markdownEditorIsCurrent(state) {
+			return
+		}
+		line, column := markdownLinkLocation(fragment)
+		s.materialsUnit.state.documentLinkFragment = ""
+		if err := component.RevealLocation(line, column, fragment); err != nil {
+			state.liveError = err.Error()
+		}
+	})
 }
 
 func (s *app) setMaterialsMarkdownMode(mode string) {
@@ -314,56 +364,77 @@ func (s *app) setMaterialsMarkdownMode(mode string) {
 			return
 		}
 	}
-	state.live.SourceMode = mode == "source"
+	state.live.SetSourceMode(mode == "source")
 	state.sourceMode = state.live.SourceMode
 	state.live.Focus()
+	s.refreshDesktop()
 }
 
 // Successful saves remain silent; only errors and recovered drafts need a header.
-func (s *app) renderMaterialsMarkdownHeader(c *ui.Context, p palette) {
-	if !s.materialsMarkdownWritable(s.materialsUnit.state.documentPath) {
-		return
+func (s *app) renderMaterialsMarkdownHeader(p palette) {
+	changes := s.desktopState().changes
+	type header struct {
+		owner                     *markdownEditorState
+		message, key              string
+		conflict, retry, restored bool
 	}
-	state := s.ensureMarkdownEditor()
-	if state.live == nil {
-		return
-	}
-	s.observeMaterialsMarkdownInput(state)
-	key, status := s.markdownSaveState()
-	ref, _ := s.materialsUnit.documentSaveRef(key)
-	c.OnShortcut(ui.Cmd, ui.KeyS, func() { s.saveMarkdownEditor(state) })
-	message := markdownSaveLabel(status)
-	if state.liveError != "" {
-		message = state.liveError
-	} else if message == "" && ref.restoredDraft {
-		message = "有未保存草稿"
-	}
-	if message == "" {
-		return
-	}
-	ui.Row(c.Key("materials-markdown-header")).Height(32).Shrink(0).Padding(0, 12).Gap(7).AlignItems(ui.Center).Children(func() {
-		label(c, message, 11, p.amber).Grow(1).SingleLine().Tooltip(message)
-		if status.Conflict {
-			if action(c, "materials-markdown-use-disk", "refresh", "使用磁盘版本", p, false) {
-				s.confirmNative("使用磁盘版本？", "确认后将丢弃当前文件的本地草稿。", filepath.Base(state.path), s.discardMarkdownAndReload)
+	ui.DynamicOn(func() header {
+		changes.Get()
+		if !s.materialsMarkdownWritable(s.materialsUnit.state.documentPath) {
+			return header{}
+		}
+		state := s.materialsUnit.state.markdown
+		if state == nil || state.live == nil {
+			return header{}
+		}
+		key, status := s.markdownSaveState()
+		ref, _ := s.materialsUnit.documentSaveRef(key)
+		message := firstNonEmpty(state.liveError, markdownSaveLabel(status))
+		if message == "" && ref.restoredDraft {
+			message = "有未保存草稿"
+		}
+		return header{state, message, key, status.Conflict, status.Error != "" || status.CacheError != "" || ref.restoredDraft, ref.restoredDraft}
+	}, func(view header) {
+		state := view.owner
+		if state == nil {
+			return
+		}
+		ui.Shortcut(ui.Cmd, ui.KeyS, func() {
+			if s.markdownEditorIsCurrent(state) {
+				s.saveMarkdownEditor(state)
 			}
-			if action(c, "materials-markdown-overwrite", "save", "覆盖磁盘版本", p, true) {
-				s.confirmNative("覆盖磁盘版本？", "确认后将用当前本地内容替换磁盘上的外部修改。", filepath.Base(state.path), func() {
+		})
+		if view.message == "" {
+			return
+		}
+		ui.Row().Key("materials-markdown-header").Style(
+			style.Height(32), style.NoShrink(true), style.Padding(0, 12), style.Gap(7), style.Align(style.Center),
+		).Children(func() {
+			label(view.message, 11, p.amber).Style(style.Grow(1), style.SingleLine(true)).Tooltip(view.message)
+			if view.conflict {
+				action("materials-markdown-use-disk", "refresh", "使用磁盘版本", p, false).OnClick(func() {
+					s.confirmNative("使用磁盘版本？", "确认后将丢弃当前文件的本地草稿。", filepath.Base(state.path), s.discardMarkdownAndReload)
+				})
+				action("materials-markdown-overwrite", "save", "覆盖磁盘版本", p, true).OnClick(func() {
+					s.confirmNative("覆盖磁盘版本？", "确认后将用当前本地内容替换磁盘上的外部修改。", filepath.Base(state.path), func() {
+						if s.captureMaterialsMarkdownInput(state) == nil {
+							s.overwriteMarkdownAfterConflict(view.key)
+						}
+					})
+				})
+			} else if view.retry {
+				action("materials-markdown-retry", "refresh", "重试保存", p, false).OnClick(func() {
 					if s.captureMaterialsMarkdownInput(state) == nil {
-						s.overwriteMarkdownAfterConflict(key)
+						s.retryMarkdownAutosave(view.key)
 					}
 				})
-			}
-		} else if status.Error != "" || status.CacheError != "" || ref.restoredDraft {
-			if action(c, "materials-markdown-retry", "refresh", "重试保存", p, false) {
-				if s.captureMaterialsMarkdownInput(state) == nil {
-					s.retryMarkdownAutosave(key)
+				if view.restored {
+					action("materials-markdown-discard", "close", "丢弃草稿", p, false).OnClick(func() {
+						s.confirmNative("丢弃草稿？", "确认后将使用磁盘上的当前版本。", filepath.Base(state.path), s.discardMarkdownAndReload)
+					})
 				}
 			}
-			if ref.restoredDraft && action(c, "materials-markdown-discard", "close", "丢弃草稿", p, false) {
-				s.confirmNative("丢弃草稿？", "确认后将使用磁盘上的当前版本。", filepath.Base(state.path), s.discardMarkdownAndReload)
-			}
-		}
+		})
 	})
 }
 

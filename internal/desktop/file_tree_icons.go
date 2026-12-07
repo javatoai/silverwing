@@ -4,10 +4,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
+	s "github.com/egoist/mygo/style"
 )
 
-func fileTreeIcon(row FileTreeRow, expanded bool, p palette) (string, ui.Color) {
+func fileTreeIcon(row FileTreeRow, expanded bool, p palette) (string, s.Color) {
 	if row.Directory {
 		if expanded {
 			return "folder-open", p.muted

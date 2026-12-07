@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -84,10 +85,10 @@ func TestTaskCommentOptimizationVisualFixtures(t *testing.T) {
 			name := fmt.Sprintf("task-comment-reader-%d-dark-%t", width, dark)
 			t.Run(name, func(t *testing.T) {
 				state, reader := taskCommentOptimizationVisualFixture(t)
-				tester := ui.NewTester(func(context *ui.Context) {
-					theme := setTheme(context, dark)
-					state.renderRequirementReadonlyMarkdownReader(context, theme, reader)
-				}, width, 1280)
+				tester := ui.NewTester(func() {
+					theme := setTheme(dark)
+					state.renderRequirementReadonlyMarkdownReader(theme, reader)
+				}, float32(width), 1280)
 				tester.SetLocale("zh-Hans")
 				if width == 640 && dark {
 					tester.SetScale(1.5)
@@ -109,16 +110,15 @@ func TestTaskCommentOptimizationVisualFixtures(t *testing.T) {
 				state, _ := taskCommentOptimizationVisualFixture(t)
 				state.tab = tab
 				dark := size[0] == 1440
-				tester := ui.NewTester(func(context *ui.Context) {
-					theme := setTheme(context, dark)
-					ui.Row(context).Fill().AlignItems(ui.Stretch).Background(theme.bg).Children(func() {
-						state.sidebar(context, theme, size[0] < 1180)
-						ui.Column(context).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-							state.taskWorkspace(context, theme)
+				tester := ui.NewTester(func() {
+					theme := setTheme(dark)
+					ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch), s.Background(theme.bg)).Children(func() {
+						state.sidebar(theme, size[0] < 1180)
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0)).Children(func() {
+							state.taskWorkspace(theme)
 						})
 					})
-					state.bindVisibleRequirementReaderShortcuts(context)
-				}, size[0], size[1])
+				}, float32(size[0]), float32(size[1]))
 				tester.SetLocale("zh-Hans")
 				if !tester.HasText("搜索任务") || tester.HasText("最近访问") {
 					t.Fatal("task page should show search without the removed recent-visit mode")

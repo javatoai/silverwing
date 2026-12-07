@@ -103,7 +103,7 @@ func TestStandaloneTaskCreateEntryAndLayouts(t *testing.T) {
 				if s.taskUnit.state.taskCreation.token != token {
 					t.Fatal("repeated entry click replaced the active form")
 				}
-				modal := ui.NewTester(func(c *ui.Context) { s.renderTaskCreationDialog(c, setTheme(c, dark)) }, width, 800)
+				modal := &taskCreationTestView{Tester: ui.NewTester(func() { s.renderTaskCreationDialog(setTheme(dark)) }, float32(width), 800), app: s}
 				if !modal.HasText("新建任务") || !modal.HasText("创建任务") {
 					t.Fatal("standalone creation UI is missing")
 				}
@@ -114,6 +114,56 @@ func TestStandaloneTaskCreateEntryAndLayouts(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestStandaloneTaskCreateAcceptsAlreadyAssociatedRequirement(t *testing.T) {
+	const link = "https://project.feishu.cn/obt/userstory/detail/1000000005"
+	const title = "测试支付优化"
+	for _, method := range []string{"paste", "select"} {
+		t.Run(method, func(t *testing.T) {
+			s := taskNavigationFixture()
+			s.taskUnit.state.tasks[0].requirementURL = link
+			s.taskUnit.state.tasks[0].requirementTitle = title
+			s.backend = &annualMaterialsUIBackend{}
+			s.snapshot.Home = t.TempDir()
+			config := domain.DefaultAppConfig()
+			config.AIRequirementNamingEnabled = false
+			taskRoot := filepath.Join(t.TempDir(), "tasks")
+			config.TaskRoot = &taskRoot
+			raw, err := json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.settingsUnit.state.configJSON, s.snapshot.ConfigJSON = string(raw), string(raw)
+
+			index := taskNavigationTester(s, 1100, 800)
+			navigationClick(t, index, "新建任务")
+			form := s.taskUnit.state.taskCreation
+			if form == nil || form.draft.RequirementLink != "" {
+				t.Fatal("task index did not open a blank creation form")
+			}
+			t.Cleanup(func() { s.discardTaskCreation(form) })
+			requirements := s.ensureTaskCreationRequirements()
+			requirements.candidatesLoaded = true
+			requirements.candidates = []taskCreationRequirementCandidate{{Title: title, URL: link}}
+			modal := ui.NewTester(func() { s.renderTaskCreationDialog(setTheme(false)) }, 1100, 800)
+			navigationClick(t, modal, "任务名称")
+			modal.Type("支付优化补充任务")
+			navigationClick(t, modal, "需求链接或搜索")
+			if method == "paste" {
+				modal.SetClipboard(link)
+				modal.Key(ui.Ctrl, ui.KeyV)
+			} else {
+				modal.Type(title)
+				modal.Key(0, ui.KeyEnter)
+			}
+
+			payload, err := s.taskCreationPayload()
+			if err != nil || payload["requirementLink"] != link || payload["folderName"] != "支付优化补充任务" {
+				t.Fatalf("manual creation lost the already associated requirement: payload=%+v err=%v", payload, err)
+			}
+		})
 	}
 }
 

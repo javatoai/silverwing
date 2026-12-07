@@ -20,9 +20,9 @@ func (state *workspaceHistoryState) resetWorkspaceContentPreview() {
 
 // The workspace preview owns one current editor. Its native buffer may
 // normalize line endings for display; the service source stays unchanged.
-func renderWorkspaceFileContentPreview(c *ui.Context, p palette, state *workspaceHistoryState, preview *workspace.WorkspaceGitFilePreview) ui.Element {
+func renderWorkspaceFileContentPreview(p palette, state *workspaceHistoryState, preview *workspace.WorkspaceGitFilePreview) ui.Element {
 	bindWorkspaceFileContentPreview(state, preview)
-	return renderNativeCodePreview(c, p, &state.ContentPreview,
+	return renderNativeCodePreview(p, &state.ContentPreview,
 		workspaceFileContentIdentity(state, preview), state.SelectedPath, preview.Content.Text,
 		"workspace-file-content-preview")
 }

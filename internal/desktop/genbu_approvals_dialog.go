@@ -12,6 +12,7 @@ import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/production"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -26,10 +27,11 @@ type genbuApprovalsDialogState struct {
 	detailID                   int64
 	listError, detailError     string
 	listRequest, detailRequest *genbuReadRequest
-	listScroll, detailScroll   ui.ScrollState
+	listScroll, detailScroll   *ui.ScrollState
 	comparisonFile             string
 	comparison                 *editor.DiffState
 	metadataOpen               bool
+	metadataVisible            *ui.Signal[bool]
 	approvalError              string
 }
 
@@ -80,7 +82,7 @@ func (s *app) readGenbuApprovals(d *genbuApprovalsDialogState, page int) {
 	d.listError, d.listed = "", false
 	d.listPage = page
 	d.list = production.GenbuApprovalPage{}
-	d.listScroll = ui.ScrollState{}
+	d.listScroll = ui.NewScrollState()
 	request := s.taskServiceAction(d.source.view, d.source.row, "task.services.approvals")
 	request.Payload["openedAt"] = d.openedAt
 	request.Payload["page"] = page
@@ -103,13 +105,13 @@ func (s *app) readGenbuApprovalDetail(d *genbuApprovalsDialogState, id int64) {
 		return
 	}
 	cancelGenbuRead(&d.listRequest)
-	d.metadataOpen = false
+	d.setMetadataOpen(false)
 	if d.detailID != id {
 		d.comparisonFile = ""
 	}
 	d.detailID, d.detailError, d.detailed = id, "", false
 	d.detail, d.comparison, d.approvalError = production.GenbuApprovalDetail{}, nil, ""
-	d.detailScroll = ui.ScrollState{}
+	d.detailScroll = ui.NewScrollState()
 	request := s.taskServiceAction(d.source.view, d.source.row, "task.services.approval-detail")
 	request.Payload["approvalId"] = strconv.FormatInt(id, 10)
 	s.runGenbuRead(&d.detailRequest, func() bool { return s.genbuApprovalsCurrent(d) && d.detailID == id }, request, func(result application.ActionResult, err error) {
@@ -127,6 +129,7 @@ func (s *app) readGenbuApprovalDetail(d *genbuApprovalsDialogState, id int64) {
 }
 
 func (s *app) setGenbuApprovalDetail(d *genbuApprovalsDialogState, data production.GenbuApprovalDetail) {
+	defer s.publishGenbuReadDialogs()
 	d.detailed, d.detail, d.comparison = true, data, nil
 	if genbuApprovalTerminal(data.Status) && s.taskServicesUnit.approvalWrites[data.ID] != genbuApprovalSubmitting {
 		delete(s.taskServicesUnit.approvalWrites, data.ID)
@@ -134,103 +137,128 @@ func (s *app) setGenbuApprovalDetail(d *genbuApprovalsDialogState, data producti
 }
 
 func (s *app) backToGenbuApprovals(d *genbuApprovalsDialogState) {
+	defer s.publishGenbuReadDialogs()
 	if !s.genbuApprovalsCurrent(d) {
 		return
 	}
 	cancelGenbuRead(&d.detailRequest)
 	d.detailID, d.detailError, d.detailed = 0, "", false
 	d.detail, d.comparison = production.GenbuApprovalDetail{}, nil
-	d.comparisonFile, d.approvalError, d.metadataOpen = "", "", false
+	d.comparisonFile, d.approvalError = "", ""
+	d.setMetadataOpen(false)
 	if !d.listed {
 		s.readGenbuApprovals(d, max(1, d.listPage))
 	}
 }
 
-func (s *app) renderGenbuApprovalsDialog(c *ui.Context, p palette, d *genbuApprovalsDialogState) {
-	row := d.source.row
-	title := "配置审批"
-	if d.detailID > 0 {
-		title = "审批详情 #" + strconv.FormatInt(d.detailID, 10)
+func (d *genbuApprovalsDialogState) setMetadataOpen(open bool) {
+	d.metadataOpen = open
+	if d.metadataVisible != nil {
+		d.metadataVisible.Set(open)
+	}
+}
+
+func (s *app) renderGenbuApprovalsDialog(p palette, d *genbuApprovalsDialogState) {
+	if d.metadataVisible == nil {
+		d.metadataVisible = ui.NewSignal(d.metadataOpen)
+	}
+	if d.listScroll == nil {
+		d.listScroll = ui.NewScrollState()
+	}
+	if d.detailScroll == nil {
+		d.detailScroll = ui.NewScrollState()
+	}
+	changed := s.genbuReadChanges()
+	title := func() string {
+		changed.Get()
+		if d.detailID > 0 {
+			return "审批详情 #" + strconv.FormatInt(d.detailID, 10)
+		}
+		return "配置审批"
 	}
 	closeDialog := func() {
 		if s.genbuApprovals == d {
 			s.closeGenbuReadDialogs()
 		}
 	}
-	genbuReadDialog(c, p, "genbu-approvals", title, d.source.view.dialogScope(row), &d.open, closeDialog, func(panel ui.Element) {
-		if !d.metadataOpen {
-			panel.OnShortcut(0, ui.KeyEscape, func() {
-				if d.metadataOpen {
-					return
-				}
-				closeDialog()
-			})
-		}
-		if d.detailID > 0 {
-			s.renderGenbuApprovalDetail(c, p, d)
-			return
-		}
-		s.renderGenbuApprovalList(c, p, d)
+	genbuReadDialog(p, "genbu-approvals", title, d.source.view.dialogScope(d.source.row), closeDialog, func(panel ui.Element) {
+		panel.OnShortcut(0, ui.KeyEscape, closeDialog)
+		ui.Dynamic(func() {
+			changed.Get()
+			if d.detailID > 0 {
+				s.renderGenbuApprovalDetail(p, d)
+			} else {
+				s.renderGenbuApprovalList(p, d)
+			}
+		})
 	})
-	if d.metadataOpen && d.detailed && d.detailID == d.detail.ID && s.genbuApprovalsCurrent(d) {
-		renderGenbuApprovalMetadataDialog(c, p, d)
-	}
+	ui.DynamicOn(func() int64 {
+		changed.Get()
+		if d.metadataVisible.Get() && d.detailed && d.detailID == d.detail.ID {
+			return d.detailID
+		}
+		return 0
+	}, func(id int64) {
+		if id != 0 {
+			s.renderGenbuApprovalMetadataDialog(p, d)
+		}
+	})
 }
 
-func renderGenbuApprovalMetadataDialog(c *ui.Context, p palette, d *genbuApprovalsDialogState) {
+func (s *app) renderGenbuApprovalMetadataDialog(p palette, d *genbuApprovalsDialogState) {
+	c := ui.Current()
 	data := d.detail
 	title := "审批信息 #" + strconv.FormatInt(data.ID, 10)
 	scope := d.source.view.dialogScope(d.source.row)
-	closeDialog := func() { d.metadataOpen = false }
-	width, height := c.Size()
-	ui.DialogBase(c.Key("genbu-approval-metadata-dialog"), &d.metadataOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .38))
-		panel.Width(max(1, min(560, width-32))).MaxHeight(max(1, height-32)).Padding(18).Gap(10).
-			Background(p.surface).Border(1, p.line).Radius(16).Label(title).Description(scope).
-			OnShortcut(0, ui.KeyEscape, closeDialog).Children(func() {
-			ui.Row(c).FillWidth().Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					label(c, title, 17, p.text).FontWeight(600)
-					label(c, scope, 12, p.muted).SingleLine().Tooltip(scope)
+	closeDialog := func() { d.setMetadataOpen(false) }
+	ui.DialogBaseDismiss(d.metadataVisible, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, .38)))
+		panel.Key("genbu-approval-metadata-dialog").Style(
+			style.Width(func() style.Length { return style.Px(max(1, min(560, c.Size().Get().Width-32))) }),
+			style.MaxHeight(func() style.Length { return style.Px(max(1, c.Size().Get().Height-32)) }),
+			style.Padding(18), style.Gap(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(16)).
+			Label(title).Description(scope).OnShortcut(0, ui.KeyEscape, closeDialog).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+					label(title, 17, p.text).Style(style.FontWeight(600))
+					label(scope, 12, p.muted).Style(style.SingleLine(true)).Tooltip(scope)
 				})
-				if iconButton(c, "genbu-approval-metadata-close", "close", "关闭", p).Clicked() {
-					closeDialog()
-				}
+				iconButton("genbu-approval-metadata-close", "close", "关闭", p).OnClick(closeDialog)
 			})
-			ui.Divider(c)
-			ui.Scroll(c.Key("genbu-approval-metadata-body")).FillWidth().MinHeight(0).Shrink(1).Gap(9).Children(func() {
-				renderGenbuApprovalField(c, p, "审批状态", genbuApprovalStatusLabel(data.Status))
-				renderGenbuApprovalField(c, p, "执行结果", data.Result)
-				ui.Divider(c)
-				renderGenbuApprovalMetadata(c, p, data)
+			ui.Divider()
+			ui.ScrollView().Key("genbu-approval-metadata-body").Style(style.Width(style.Fill), style.MinHeight(0), style.Shrink(1), style.Gap(9)).Children(func() {
+				renderGenbuApprovalField(p, "审批状态", genbuApprovalStatusLabel(data.Status))
+				renderGenbuApprovalField(p, "执行结果", data.Result)
+				ui.Divider()
+				renderGenbuApprovalMetadata(p, data)
 			})
 		})
-	})
+	}, closeDialog)
 }
 
-func (s *app) renderGenbuApprovalList(c *ui.Context, p palette, d *genbuApprovalsDialogState) {
+func (s *app) renderGenbuApprovalList(p palette, d *genbuApprovalsDialogState) {
 	if d.listRequest != nil {
-		label(c, "正在查询审批…", 12, p.muted).Wrap()
+		label("正在查询审批…", 12, p.muted).Style(style.Wrap(true))
 	}
 	if d.listError != "" {
-		label(c, d.listError, 12, p.danger).Wrap().Selectable()
-		if ui.Button(c.Key("genbu-approval-retry-page"), "重试本页").AlignSelf(ui.Start).Clicked() {
+		label(d.listError, 12, p.danger).Style(style.Wrap(true)).Selectable()
+		ui.Button("重试本页").Key("genbu-approval-retry-page").Style(style.AlignSelf(style.Start)).OnClick(func() {
 			s.readGenbuApprovals(d, d.listPage)
-		}
+		})
 	}
 	if !d.listed {
 		return
 	}
-	ui.Scroll(c.Key("genbu-approval-list")).TrackScroll(&d.listScroll).Grow(1).FillWidth().MinHeight(0).Gap(0).Children(func() {
+	ui.ScrollView().Key("genbu-approval-list").TrackScroll(d.listScroll).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Gap(0)).Children(func() {
 		for index, item := range d.list.Items {
 			if index > 0 {
-				ui.Divider(c)
+				ui.Divider()
 			}
-			s.renderGenbuApprovalRow(c.Key(fmt.Sprintf("%d:%d", index, item.ID)), p, d, item)
+			s.renderGenbuApprovalRow(p, d, item)
 		}
 	})
 	if d.list.Page > 1 || d.list.Total > 0 {
-		genbuReadPagination(c.Key("genbu-approval-pages"), p, d.list.Page, d.list.PageSize, d.list.Total, false, false,
+		genbuReadPagination(p, d.list.Page, d.list.PageSize, d.list.Total, false, false,
 			func(page int) { s.readGenbuApprovals(d, page) })
 	}
 }
@@ -250,24 +278,24 @@ func genbuApprovalStatusLabel(status string) string {
 	}
 }
 
-func (s *app) renderGenbuApprovalRow(c *ui.Context, p palette, d *genbuApprovalsDialogState, item production.GenbuApprovalItem) {
+func (s *app) renderGenbuApprovalRow(p palette, d *genbuApprovalsDialogState, item production.GenbuApprovalItem) {
 	id := "#" + strconv.FormatInt(item.ID, 10)
-	ui.Row(c).FillWidth().Padding(9, 6).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-				label(c, id, 13, p.text).FontWeight(600).NoWrap()
-				label(c, genbuApprovalStatusLabel(item.Status), 12, p.text).NoWrap()
+	ui.Row().Style(style.Width(style.Fill), style.Padding(9, 6), style.Gap(10), style.Align(style.Center)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+				label(id, 13, p.text).Style(style.FontWeight(600), style.NoWrap(true))
+				label(genbuApprovalStatusLabel(item.Status), 12, p.text).Style(style.NoWrap(true))
 				if item.Result != "" {
-					label(c, "执行结果  "+item.Result, 11, p.muted).Wrap()
+					label("执行结果  "+item.Result, 11, p.muted).Style(style.Wrap(true))
 				}
 			})
 			if metadata := strings.Join(nonemptyGenbuApprovalFields(item.Creator, item.CreatedAt), " · "); metadata != "" {
-				label(c, metadata, 11, p.muted).Wrap()
+				label(metadata, 11, p.muted).Style(style.Wrap(true))
 			}
 		})
-		if ui.Button(c.Key("details"), "查看详情").Label("查看审批 " + id).Shrink(0).Clicked() {
+		ui.Button("查看详情").Key("details").Label("查看审批 " + id).Style(style.NoShrink(true)).OnClick(func() {
 			s.readGenbuApprovalDetail(d, item.ID)
-		}
+		})
 	})
 }
 
@@ -275,37 +303,37 @@ func nonemptyGenbuApprovalFields(fields ...string) []string {
 	return slices.DeleteFunc(fields, func(field string) bool { return strings.TrimSpace(field) == "" })
 }
 
-func renderGenbuApprovalField(c *ui.Context, p palette, field, value string) {
-	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
-		label(c, field, 12, p.muted).Width(84).Shrink(0).Wrap()
-		label(c, firstNonEmpty(value, "未返回"), 12, p.text).Grow(1).MinWidth(0).Wrap().Selectable()
+func renderGenbuApprovalField(p palette, field, value string) {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(10), style.Align(style.Start)).Children(func() {
+		label(field, 12, p.muted).Style(style.Width(84), style.NoShrink(true), style.Wrap(true))
+		label(firstNonEmpty(value, "未返回"), 12, p.text).Style(style.Grow(1), style.MinWidth(0), style.Wrap(true)).Selectable()
 	})
 }
 
-func (s *app) renderGenbuApprovalDetail(c *ui.Context, p palette, d *genbuApprovalsDialogState) {
+func (s *app) renderGenbuApprovalDetail(p palette, d *genbuApprovalsDialogState) {
 	writeState := s.taskServicesUnit.approvalWrites[d.detailID]
-	ui.Row(c).FillWidth().Shrink(0).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-		if ui.Button(c.Key("genbu-approval-back"), "返回审批列表").Clicked() {
+	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+		ui.Button("返回审批列表").Key("genbu-approval-back").OnClick(func() {
 			s.backToGenbuApprovals(d)
-		}
-		if ui.Button(c.Key("genbu-approval-reload"), "刷新详情").Disabled(d.detailRequest != nil || d.detailID == 0 || writeState == genbuApprovalSubmitting).Clicked() {
+		})
+		ui.Button("刷新详情").Key("genbu-approval-reload").Disabled(d.detailRequest != nil || d.detailID == 0 || writeState == genbuApprovalSubmitting).OnClick(func() {
 			s.readGenbuApprovalDetail(d, d.detailID)
-		}
+		})
 		if d.detailed && len(d.detail.Changes) > 0 {
-			ui.Spacer(c)
-			if ui.Button(c.Key("genbu-approval-metadata"), "审批信息").Clicked() {
-				d.metadataOpen = true
-			}
+			ui.Spacer()
+			ui.Button("审批信息").Key("genbu-approval-metadata").OnClick(func() {
+				d.setMetadataOpen(true)
+			})
 		}
 	})
 	if d.detailRequest != nil {
-		label(c, "正在读取审批详情…", 12, p.muted).Wrap()
+		label("正在读取审批详情…", 12, p.muted).Style(style.Wrap(true))
 	}
 	if d.detailError != "" {
-		label(c, d.detailError, 12, p.danger).Wrap().Selectable()
+		label(d.detailError, 12, p.danger).Style(style.Wrap(true)).Selectable()
 	}
 	if !d.detailed {
-		renderGenbuApprovalWriteStatus(c, p, d, writeState)
+		renderGenbuApprovalWriteStatus(p, d, writeState)
 		return
 	}
 	data := d.detail
@@ -314,99 +342,105 @@ func (s *app) renderGenbuApprovalDetail(c *ui.Context, p palette, d *genbuApprov
 		note = "没有可显示的配置差异。"
 	}
 	if note != "" {
-		label(c, note, 12, p.muted).Wrap().Shrink(0)
+		label(note, 12, p.muted).Style(style.Wrap(true), style.NoShrink(true))
 	}
 	if len(data.Changes) == 0 {
-		ui.Scroll(c.Key("genbu-approval-detail")).TrackScroll(&d.detailScroll).Grow(1).FillWidth().MinHeight(0).Padding(8, 0).Gap(9).Children(func() {
-			renderGenbuApprovalField(c, p, "审批状态", genbuApprovalStatusLabel(data.Status))
-			renderGenbuApprovalField(c, p, "执行结果", data.Result)
-			ui.Divider(c)
-			renderGenbuApprovalMetadata(c, p, data)
+		ui.ScrollView().Key("genbu-approval-detail").TrackScroll(d.detailScroll).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.Padding(8, 0), style.Gap(9)).Children(func() {
+			renderGenbuApprovalField(p, "审批状态", genbuApprovalStatusLabel(data.Status))
+			renderGenbuApprovalField(p, "执行结果", data.Result)
+			ui.Divider()
+			renderGenbuApprovalMetadata(p, data)
 		})
 	} else {
-		ui.Row(c).FillWidth().Shrink(0).Gap(16).AlignItems(ui.Center).Wrap().Children(func() {
-			label(c, "审批状态", 12, p.muted).NoWrap()
-			label(c, genbuApprovalStatusLabel(data.Status), 12, p.text).FontWeight(600).NoWrap()
-			label(c, "执行结果", 12, p.muted).NoWrap()
-			label(c, firstNonEmpty(data.Result, "未返回"), 12, p.text).Wrap()
+		ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(16), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			label("审批状态", 12, p.muted).Style(style.NoWrap(true))
+			label(genbuApprovalStatusLabel(data.Status), 12, p.text).Style(style.FontWeight(600), style.NoWrap(true))
+			label("执行结果", 12, p.muted).Style(style.NoWrap(true))
+			label(firstNonEmpty(data.Result, "未返回"), 12, p.text).Style(style.Wrap(true))
 		})
-		renderGenbuApprovalComparison(c, p, d)
+		renderGenbuApprovalComparison(p, d)
 	}
-	renderGenbuApprovalWriteStatus(c, p, d, writeState)
+	renderGenbuApprovalWriteStatus(p, d, writeState)
 	if data.CanApprove && genbuApprovalPending(data.Status) && canEditTaskServiceConfig(d.source.view, d.source.row) {
-		ui.Row(c).FillWidth().Shrink(0).Justify(ui.End).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Justify(style.End)).Children(func() {
 			canApprove := s.canApproveGenbuDetail(d, data.ID, data.Revision)
-			if productionButton(c, "genbu-approval-accept", "同意审批", p, true, !canApprove) {
+			productionButton("genbu-approval-accept", "同意审批", p, true, !canApprove).OnClick(func() {
+
 				s.confirmGenbuApproval(d)
-			}
+				s.publishConfirmationDialog()
+				s.refreshDesktop()
+			})
 		})
 	}
 }
 
-func renderGenbuApprovalMetadata(c *ui.Context, p palette, data production.GenbuApprovalDetail) {
-	renderGenbuApprovalField(c, p, "服务", data.Service)
-	renderGenbuApprovalField(c, p, "创建人", data.Creator)
-	renderGenbuApprovalField(c, p, "创建时间", data.CreatedAt)
-	renderGenbuApprovalField(c, p, "审批人", data.Approver)
-	renderGenbuApprovalField(c, p, "审批时间", data.ApprovedAt)
+func renderGenbuApprovalMetadata(p palette, data production.GenbuApprovalDetail) {
+	renderGenbuApprovalField(p, "服务", data.Service)
+	renderGenbuApprovalField(p, "创建人", data.Creator)
+	renderGenbuApprovalField(p, "创建时间", data.CreatedAt)
+	renderGenbuApprovalField(p, "审批人", data.Approver)
+	renderGenbuApprovalField(p, "审批时间", data.ApprovedAt)
 	for _, field := range slices.Sorted(maps.Keys(data.Details)) {
-		renderGenbuApprovalField(c, p, field, data.Details[field])
+		renderGenbuApprovalField(p, field, data.Details[field])
 	}
 	if len(data.FileNames) > 0 {
-		renderGenbuApprovalField(c, p, "配置文件", strings.Join(data.FileNames, "\n"))
+		renderGenbuApprovalField(p, "配置文件", strings.Join(data.FileNames, "\n"))
 	}
 }
 
-func renderGenbuApprovalComparison(c *ui.Context, p palette, d *genbuApprovalsDialogState) {
+func renderGenbuApprovalComparison(p palette, d *genbuApprovalsDialogState) {
 	changes := d.detail.Changes
 	index := slices.IndexFunc(changes, func(change production.GenbuApprovalConfigChange) bool { return change.File == d.comparisonFile })
 	if index < 0 {
 		index = 0
 	}
-	file := changes[index].File
+	file := ui.NewSignal(changes[index].File)
 	if len(changes) > 1 {
 		files := make([]string, len(changes))
 		for index, change := range changes {
 			files[index] = change.File
 		}
-		if ui.Select(c.Key("genbu-approval-file"), &file, files).AlignSelf(ui.Start).Width(350).MaxWidthPercent(100).
-			Height(32).Shrink(0).Label("选择审批配置文件").Tooltip(file).Changed() {
-			if selected := slices.Index(files, file); selected >= 0 {
-				index = selected
-			}
-		}
+		ui.Select(file, files).Key("genbu-approval-file").
+			Style(style.AlignSelf(style.Start), style.Width(350), style.MaxWidth(style.Percent(100)), style.Height(32), style.NoShrink(true)).
+			Label("选择审批配置文件").Tooltip(file)
 	} else {
-		label(c, file, 12, p.text).FontWeight(600).SingleLine().Tooltip(file).Shrink(0)
+		label(file.Peek(), 12, p.text).Style(style.FontWeight(600), style.SingleLine(true), style.NoShrink(true)).Tooltip(file)
 	}
-	change := changes[index]
-	if d.comparison == nil || d.comparisonFile != change.File {
-		d.comparisonFile = change.File
-		d.comparison = &editor.DiffState{
-			Old: taskServiceConfigEditorBuffer(change.File, change.Before), New: taskServiceConfigEditorBuffer(change.File, change.After),
-			Layout: editor.DiffSplit, ExpandUnchanged: true, Inline: editor.DiffInlineWordAlt,
-			Indicators: editor.DiffClassic, SyncHorizontal: true,
-			Font: ui.Font{Family: "monospace", Size: textEditorFontSize}, LineHeight: textEditorLineHeight,
+	ui.DynamicOn(file.Get, func(selected string) {
+		index := slices.IndexFunc(changes, func(change production.GenbuApprovalConfigChange) bool { return change.File == selected })
+		if index < 0 {
+			return
 		}
-	}
-	d.comparison.Theme = textEditorTheme(p)
-	before, after := "当前配置（读取时）", "审批变更"
-	if !change.BeforeExists {
-		before = "当前配置（文件不存在）"
-	}
-	if !change.AfterExists {
-		after += "（已删除）"
-	}
-	if change.BeforeExists && change.AfterExists && change.Before == change.After {
-		label(c, "脱敏后两侧的可见内容一致。", 12, p.muted).Wrap().Shrink(0)
-	}
-	ui.Column(c.Key("genbu-approval-compare")).Grow(1).FillWidth().MinHeight(0).MinWidth(0).Border(1, p.line).Radius(8).Clip().Children(func() {
-		ui.Row(c).FillWidth().Height(30).Shrink(0).Background(p.soft).AlignItems(ui.Center).Children(func() {
-			for _, title := range []string{before, after} {
-				ui.Box(c).Grow(1).Basis(0).MinWidth(0).Padding(0, 10).Children(func() {
-					label(c, title, 12, p.muted).SingleLine()
-				})
+		change := changes[index]
+		if d.comparison == nil || d.comparisonFile != change.File {
+			d.comparisonFile = change.File
+			d.comparison = &editor.DiffState{
+				Old: taskServiceConfigEditorBuffer(change.File, change.Before), New: taskServiceConfigEditorBuffer(change.File, change.After),
+				Layout: editor.DiffSplit, ExpandUnchanged: true, Inline: editor.DiffInlineWordAlt,
+				Indicators: editor.DiffClassic, SyncHorizontal: true,
+				Font: editor.Font{Family: "monospace", Size: textEditorFontSize}, LineHeight: textEditorLineHeight,
 			}
+		}
+		d.comparison.Theme = textEditorTheme(p)
+		before, after := "当前配置（读取时）", "审批变更"
+		if !change.BeforeExists {
+			before = "当前配置（文件不存在）"
+		}
+		if !change.AfterExists {
+			after += "（已删除）"
+		}
+		if change.BeforeExists && change.AfterExists && change.Before == change.After {
+			label("脱敏后两侧的可见内容一致。", 12, p.muted).Style(style.Wrap(true), style.NoShrink(true))
+		}
+		ui.Column().Key("genbu-approval-compare").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.MinWidth(0), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8), style.Overflow(style.Clip)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Height(30), style.NoShrink(true), style.Background(p.soft), style.Align(style.Center)).Children(func() {
+				for _, title := range []string{before, after} {
+					ui.Box().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(0, 10)).Children(func() {
+						label(title, 12, p.muted).Style(style.SingleLine(true))
+					})
+				}
+			})
+			editor.DiffView(d.comparison).Key(fmt.Sprintf("%d:%s", d.detailID, change.File)).Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill))
 		})
-		editor.DiffView(c.Key(fmt.Sprintf("%d:%s", d.detailID, change.File)), d.comparison).Grow(1).MinHeight(0).FillWidth()
 	})
 }

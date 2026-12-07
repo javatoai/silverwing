@@ -34,9 +34,9 @@ func TestProductionIDEFailureLinksToSelectedToolSettings(t *testing.T) {
 
 func assertDevelopmentToolSettingsToast(t *testing.T, s *app, failure *application.DevelopmentToolUnavailableError) {
 	t.Helper()
-	tester := ui.NewTester(func(c *ui.Context) {
-		setTheme(c, false)
-		s.renderOperationNotifications(c)
+	tester := ui.NewTester(func() {
+		setTheme(false)
+		s.renderOperationNotifications()
 	}, 800, 600)
 	tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
 	if !tester.HasText(failure.Error()) {
@@ -46,7 +46,7 @@ func assertDevelopmentToolSettingsToast(t *testing.T, s *app, failure *applicati
 		t.Fatal(err)
 	}
 	settings := &s.settingsUnit.state
-	if s.page != "settings" || settings.settingsTab != "工具与连接" || settings.settingsPage != "dev-tools" || settings.settingsSearchTarget != failure.Tool.DisplayName() {
+	if s.page != "settings" || settings.settingsTab != "编辑器与 IDE" || settings.settingsPage != "dev-tools" || settings.settingsSearchTarget != failure.Tool.DisplayName() {
 		t.Fatalf("IDE settings target was not selected: page=%q, tab=%q, settings page=%q, target=%q", s.page, settings.settingsTab, settings.settingsPage, settings.settingsSearchTarget)
 	}
 }

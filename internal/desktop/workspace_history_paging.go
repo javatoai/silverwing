@@ -8,6 +8,7 @@ import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -17,7 +18,12 @@ func (state *workspaceHistoryState) resetHistoryPages() {
 	state.HistoryNextOffset, state.HistoryHasMore, state.HistorySummaries = 0, false, false
 	state.HistoryMessages, state.HistoryMessageErrors, state.HistoryMessageOrder = nil, nil, nil
 	state.ExpandedCommits = make(map[string]bool)
-	state.HistoryList, state.CommitPickerList = ui.ListState{}, ui.ListState{}
+	if state.CommitPickerScroll != nil {
+		state.CommitPickerScroll.ScrollTo(0, 0)
+	}
+	if state.HistoryList != nil {
+		state.HistoryList.ScrollTo(0, style.Start)
+	}
 	state.StartCommit, state.EndCommit, state.CommitHashes = "", "", nil
 	state.HistoryPageError = ""
 	state.HistoryPageDiagnostic = workspaceHistoryDiagnosticState{}
@@ -76,6 +82,7 @@ func (s *app) readWorkspaceHistoryPage(state *workspaceHistoryState, reset bool)
 	} else {
 		s.cancelWorkspaceHistoryPurpose(workspaceHistoryPage)
 	}
+	defer state.publishHistoryView()
 	state.HistoryPageError, state.HistoryLoading, state.Loading = "", true, true
 	baseline := state.BaselineRef
 	if state.AllHistory {
@@ -99,6 +106,7 @@ func (s *app) readWorkspaceCommitMessage(state *workspaceHistoryState, sha strin
 	}
 	s.cancelWorkspaceHistoryPurpose(workspaceHistoryMessage)
 	state.HistoryMessageSHA = sha
+	defer state.publishHistoryView()
 	if state.HistoryMessageErrors != nil {
 		delete(state.HistoryMessageErrors, sha)
 	}
@@ -167,22 +175,27 @@ func workspaceHistoryPageActionMatches(state *workspaceHistoryState, action appl
 		(request.Offset == 0 && request.HeadSHA == "" || request.HeadSHA == state.HistoryHeadSHA && request.BaselineSHA == state.HistoryBaselineSHA)
 }
 
-func (s *app) renderWorkspaceHistoryMore(c *ui.Context, p palette, state *workspaceHistoryState, key string) {
-	if !state.HistorySummaries {
-		return
-	}
-	ui.Row(c).FillWidth().Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-		s.renderWorkspaceHistoryPagingControls(c, p, state, key)
+func (s *app) renderWorkspaceHistoryMore(p palette, state *workspaceHistoryState, key string) {
+	ui.Show(func() bool { state.historyChanges().Get(); return state.HistorySummaries }, func() {
+		ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+			s.renderWorkspaceHistoryPagingControls(p, state, key)
+		})
 	})
 }
 
-func (s *app) renderWorkspaceHistoryPagingControls(c *ui.Context, p palette, state *workspaceHistoryState, key string) {
-	text := fmt.Sprintf("已读取 %d 条", len(state.Commits))
-	if state.HistoryHasMore {
-		text += " · 还有更多提交"
-	}
-	label(c, text, 10, p.muted).Grow(1).MinWidth(0).SingleLine()
-	if state.HistoryHasMore && action(c, key+"-history-more", "chevron-down", "加载更多", p, state.HistoryLoading) {
-		s.readWorkspaceHistoryPage(state, false)
-	}
+func (s *app) renderWorkspaceHistoryPagingControls(p palette, state *workspaceHistoryState, key string) {
+	changes := state.historyChanges()
+	ui.Text(func() string {
+		changes.Get()
+		text := fmt.Sprintf("已读取 %d 条", len(state.Commits))
+		if state.HistoryHasMore {
+			text += " · 还有更多提交"
+		}
+		return text
+	}).Style(style.FontSize(10), style.TextColor(p.muted), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+	ui.Show(func() bool { changes.Get(); return state.HistoryHasMore }, func() {
+		action(key+"-history-more", "chevron-down", "加载更多", p, false).
+			Disabled(func() bool { changes.Get(); return state.HistoryLoading }).
+			OnClick(func() { s.readWorkspaceHistoryPage(state, false) })
+	})
 }

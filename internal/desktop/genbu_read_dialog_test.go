@@ -68,8 +68,8 @@ func TestGenbuReadTaskHistoryOmitsBuildLogAction(t *testing.T) {
 	for _, page := range []string{"tasks", "archive"} {
 		t.Run(page, func(t *testing.T) {
 			s, record := genbuTaskHistoryFixture(t, page)
-			tester := ui.NewTester(func(c *ui.Context) {
-				s.renderTagHistory(c, setTheme(c, false))
+			tester := ui.NewTester(func() {
+				s.renderTagHistory(setTheme(false))
 			}, 1100, 650)
 			if !tester.HasText(record.Tag) || tester.HasText("构建日志") {
 				t.Fatal("Tag history lost the record or retained the build log action")
@@ -101,8 +101,8 @@ func TestGenbuReadProductionLogFindCopyAndTail(t *testing.T) {
 	}
 	d.logError = ""
 	d.loaded, d.text = true, "[INFO] building application\r\n[INFO] BUILD SUCCESS\r\n"
-	tester := ui.NewTester(func(c *ui.Context) {
-		s.renderGenbuReadDialogs(c, setTheme(c, false))
+	tester := ui.NewTester(func() {
+		s.renderGenbuReadDialogs(setTheme(false))
 	}, 980, 650)
 	tester.Frame()
 	tester.Frame()
@@ -140,10 +140,10 @@ func TestGenbuReadProductionLogClosesWhenDisplayedTagChanges(t *testing.T) {
 	batch.Tags = []production.Tag{tag}
 	s.releaseUnit.state.production.batches[0] = batch
 	calls := genbuPendingReads(t, s)
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.renderProductionTagRecords(c, p, view, *s.productionBatch(view))
-		s.renderGenbuReadDialogs(c, p)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		s.renderProductionTagRecords(p, view, *s.productionBatch(view))
+		s.renderGenbuReadDialogs(p)
 	}, 980, 650)
 	if err := tester.Click("构建日志"); err != nil {
 		t.Fatal(err)
@@ -158,6 +158,7 @@ func TestGenbuReadProductionLogClosesWhenDisplayedTagChanges(t *testing.T) {
 	replacement := tag
 	replacement.Object = "replacement-tag-object"
 	s.releaseUnit.state.production.batches[0].Tags = []production.Tag{replacement}
+	s.publishProductionPresentation()
 	tester.Frame()
 	if call.ctx.Err() != context.Canceled || s.genbuBuildLog != nil || d.text != "" {
 		t.Fatal("production log retained the prior Tag object or output")
@@ -184,10 +185,11 @@ func TestGenbuReadConfigApprovalListOpensRetriesAndPaginatesWithSameDate(t *test
 		cancelGenbuRead(&d.listRequest)
 	}
 	assertPage(1)
-	tester := ui.NewTester(func(c *ui.Context) {
-		s.renderGenbuReadDialogs(c, setTheme(c, false))
+	tester := ui.NewTester(func() {
+		s.renderGenbuReadDialogs(setTheme(false))
 	}, 1100, 650)
 	d.listError = "审批读取失败"
+	s.publishGenbuReadDialogs()
 	tester.Frame()
 	if err := tester.Click("重试本页"); err != nil {
 		t.Fatal(err)
@@ -195,6 +197,7 @@ func TestGenbuReadConfigApprovalListOpensRetriesAndPaginatesWithSameDate(t *test
 	assertPage(1)
 	d.listed = true
 	d.list = production.GenbuApprovalPage{Page: 1, PageSize: 20}
+	s.publishGenbuReadDialogs()
 	tester.Frame()
 	for _, text := range []string{"审批状态", "审批类型", "分类", "日期类型", "开始日期", "结束日期", "查询", "本页没有符合当前服务及筛选条件的审批。", "上一页", "下一页", "第 1 / 1 页"} {
 		if tester.HasText(text) {
@@ -202,12 +205,14 @@ func TestGenbuReadConfigApprovalListOpensRetriesAndPaginatesWithSameDate(t *test
 		}
 	}
 	d.list.Total = 21
+	s.publishGenbuReadDialogs()
 	tester.Frame()
 	if err := tester.Click("下一页"); err != nil {
 		t.Fatal(err)
 	}
 	assertPage(2)
 	d.listError = "审批读取失败"
+	s.publishGenbuReadDialogs()
 	tester.Frame()
 	if err := tester.Click("重试本页"); err != nil {
 		t.Fatal(err)
@@ -215,6 +220,7 @@ func TestGenbuReadConfigApprovalListOpensRetriesAndPaginatesWithSameDate(t *test
 	assertPage(2)
 	d.listed = true
 	d.list = production.GenbuApprovalPage{Page: 2, PageSize: 20}
+	s.publishGenbuReadDialogs()
 	tester.Frame()
 	if err := tester.Click("上一页"); err != nil {
 		t.Fatal(err)
@@ -235,8 +241,8 @@ func TestGenbuReadApprovalDetailSeparatesStatusAndExecutionResult(t *testing.T) 
 		ID: 42, Service: row.genbuName, Environment: "uat", Status: "approved", Result: "执行失败: 超时",
 	}}
 	d.detailID, d.detail, d.detailed = detail.ID, detail, true
-	tester := ui.NewTester(func(c *ui.Context) {
-		s.renderGenbuReadDialogs(c, setTheme(c, false))
+	tester := ui.NewTester(func() {
+		s.renderGenbuReadDialogs(setTheme(false))
 	}, 1100, 650)
 	if !tester.HasText("已通过") || !tester.HasText("执行失败: 超时") || !tester.HasText("审批状态") || !tester.HasText("执行结果") {
 		t.Fatalf("approval status and execution result were not presented independently: %v", tester.Texts())

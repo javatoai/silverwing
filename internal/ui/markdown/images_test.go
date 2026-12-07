@@ -3,6 +3,7 @@ package markdownui
 import (
 	"context"
 	"fmt"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	md "github.com/egoist/mygo/ui/markdown"
 	"strings"
@@ -69,7 +70,7 @@ func TestPublicImageAsyncImportNoPrematureMutation(t *testing.T) {
 			s := NewEditorState(Document{ID: "image-import", Path: "D:/synthetic/doc.md", Source: "hello"})
 			var complete func(ImportResult, error)
 			opts := EditorOptions{OnImportResources: func(_ context.Context, _ ImportRequest, done func(ImportResult, error)) { complete = done }}
-			v := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, s, opts).Fill() }, 800, 600)
+			v := ui.NewTester(func() { MarkdownEditor(s, opts).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 800, 600)
 			v.Frame()
 			s.native.SetSelection(5, 5)
 			s.importResources(ImportRequest{ImagePNG: []byte("synthetic")})
@@ -117,7 +118,7 @@ func TestPublicImageValidationCancelEscAndHostPicker(t *testing.T) {
 		}
 		return nil
 	}}, OnImportResources: func(_ context.Context, _ ImportRequest, done func(ImportResult, error)) { complete = done }}
-	v := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, s, opts).Fill() }, 800, 600)
+	v := ui.NewTester(func() { MarkdownEditor(s, opts).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 800, 600)
 	v.Frame()
 	_ = s.native.SelectImage(s.native.Images()[0])
 	s.editImage(s.native.Images()[0], ui.Rect{})
@@ -161,7 +162,7 @@ func TestPublicImageImportCancelAndDocumentSwitchRejectLateResult(t *testing.T) 
 				importContext = ctx
 				complete = done
 			}}
-			v := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, s, opts).Fill() }, 700, 500)
+			v := ui.NewTester(func() { MarkdownEditor(s, opts).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 700, 500)
 			v.Frame()
 			s.editImage(s.native.Images()[0], ui.Rect{})
 			s.importReplacement(s.image)
@@ -226,7 +227,7 @@ func TestReviewPublicImageDirtyAndImportingEscapeCancel(t *testing.T) {
 			importContext = ctx
 			done = complete
 		}}
-		v := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, s, opts).Fill() }, 800, 600)
+		v := ui.NewTester(func() { MarkdownEditor(s, opts).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 800, 600)
 		v.Frame()
 		s.editImage(s.native.Images()[0], ui.Rect{})
 		v.Frame()
@@ -258,18 +259,21 @@ func TestReviewPublicImageURLAndNavigationContracts(t *testing.T) {
 	}
 	s = NewEditorState(Document{ID: "navigate", Source: "![a](https://example.invalid/a.png)"})
 	opens := 0
-	opts := EditorOptions{ReaderOptions: ReaderOptions{OnNavigate: func(LinkTarget) { opens++ }}}
-	v = ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, s, opts).Fill() }, 800, 600)
-	if err := v.Click("图片：a"); err != nil {
-		t.Fatal(err)
+	readOnly := ui.NewSignal(false)
+	opts := EditorOptions{
+		ReaderOptions: ReaderOptions{OnNavigate: func(LinkTarget) { opens++ }},
+		ReadOnlyWhen:  readOnly.Get,
 	}
-	if err := v.Click("图片：a"); err != nil {
-		t.Fatal(err)
+	v = ui.NewTester(func() { MarkdownEditor(s, opts).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 800, 600)
+	bounds, ok := v.Find("图片：a")
+	if !ok {
+		t.Fatal("image missing")
 	}
+	v.ClickCount(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2}, 2)
 	if opens != 1 {
 		t.Fatalf("double click did not use navigation bridge: %d", opens)
 	}
-	opts.ReadOnly = true
+	readOnly.Set(true)
 	v.Frame()
 	opens = 0
 	if err := v.Click("图片：a"); err != nil {

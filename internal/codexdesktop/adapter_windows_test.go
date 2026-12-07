@@ -24,6 +24,9 @@ import (
 
 func TestMain(m *testing.M) {
 	if len(os.Args) >= 2 && os.Args[1] == "--fixture-codex-resident" {
+		if len(os.Args) == 3 && os.Args[2] == "--exit" {
+			return
+		}
 		if len(os.Args) == 3 && os.Args[2] == "--visible" {
 			// The fixture simulates a window that stays open after WM_CLOSE. It
 			// is visible to Win32 but positioned offscreen, and never activates.
@@ -217,6 +220,67 @@ func TestWindowsCodexExcludesChromiumChildren(t *testing.T) {
 	}
 }
 
+func TestWindowsCodexLaunchConfirmsProxyForDesktopRoot(t *testing.T) {
+	const endpoint = "http://127.0.0.1:7897"
+	const bypass = "localhost,*.local"
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		existing bool
+		want     string
+	}{
+		{name: "launch with proxy", args: []string{"--proxy-server=" + endpoint, "--proxy-bypass-list=" + bypass}},
+		{name: "external launch with same proxy", args: []string{"--proxy-server=" + endpoint, "--proxy-bypass-list=" + bypass}, existing: true},
+		{name: "external launch without proxy", existing: true, want: "Codex 已在运行，启动参数与当前网络代理设置不一致"},
+		{name: "launch without configured bypass", args: []string{"--proxy-server=" + endpoint}, want: "Codex 已启动，但启动参数与当前网络代理设置不一致"},
+		{name: "proxy explicitly disabled", args: []string{"--proxy-server=" + endpoint, "--proxy-bypass-list=" + bypass, "--no-proxy-server"}, want: "Codex 已启动，但启动参数与当前网络代理设置不一致"},
+		{name: "positional text is not a switch", args: []string{"proxy-server=" + endpoint, "--proxy-bypass-list=" + bypass}, want: "Codex 已启动，但启动参数与当前网络代理设置不一致"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity := testWindowsCodexExecutable(t)
+			spec, err := NewLaunchSpec(identity, endpoint, bypass)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			pid := startTestCodexProcess(t, ctx, identity, tc.args...)
+			err = confirmWindowsCodexLaunch(ctx, spec, windowsLaunchReply{PID: uint32(pid), Existing: tc.existing})
+			if tc.want == "" && err == nil || err != nil && err.Error() == tc.want {
+				return
+			}
+			t.Fatalf("launch confirmation = %v, want %q", err, tc.want)
+		})
+	}
+}
+
+func TestWindowsCodexLaunchAllowsOnlyVerifiedHandoff(t *testing.T) {
+	identity := testWindowsCodexExecutable(t)
+	spec, err := NewLaunchSpec(identity, "http://127.0.0.1:7897", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	exiting := exec.CommandContext(ctx, identity.Executable, "--fixture-codex-resident", "--exit")
+	exiting.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	if err := exiting.Run(); err != nil {
+		t.Fatal(err)
+	}
+	reply := windowsLaunchReply{PID: uint32(exiting.Process.Pid)}
+	startTestCodexProcess(t, ctx, identity, "--type=renderer", spec.Arguments[0])
+	wait, stop := context.WithTimeout(ctx, 150*time.Millisecond)
+	err = confirmWindowsCodexLaunch(wait, spec, reply)
+	stop()
+	if err == nil || err.Error() != "Codex 桌面进程在启动后退出，请在 Codex 中检查启动错误" {
+		t.Fatalf("exited process with only a Chromium child = %v", err)
+	}
+	startTestCodexProcess(t, ctx, identity, spec.Arguments...)
+	if err := confirmWindowsCodexLaunch(ctx, spec, reply); err != nil {
+		t.Fatalf("could not verify replacement desktop process: %v", err)
+	}
+}
+
 func TestWindowsCodexLaunchPipeRoundTrip(t *testing.T) {
 	login, err := processWindowsLogin(windows.CurrentProcess())
 	if err != nil {
@@ -257,7 +321,8 @@ func TestWindowsCodexLaunchPipeRoundTrip(t *testing.T) {
 	if err := readWindowsLaunchMessage(ctx, client, &got); err != nil || want != got {
 		t.Fatalf("unexpected launch request %+v, %v", got, err)
 	}
-	if err := writeWindowsLaunchMessage(ctx, client, windowsLaunchReply{}); err != nil {
+	wantReply := windowsLaunchReply{PID: 42, Existing: true}
+	if err := writeWindowsLaunchMessage(ctx, client, wantReply); err != nil {
 		t.Fatal(err)
 	}
 	// The helper releases its side after the receipt. The caller can still
@@ -265,7 +330,7 @@ func TestWindowsCodexLaunchPipeRoundTrip(t *testing.T) {
 	windows.CloseHandle(client)
 	client = 0
 	var reply windowsLaunchReply
-	if err := readWindowsLaunchMessage(ctx, server, &reply); err != nil || reply.Error != "" {
+	if err := readWindowsLaunchMessage(ctx, server, &reply); err != nil || reply != wantReply {
 		t.Fatalf("lost launch receipt: %+v, %v", reply, err)
 	}
 }
@@ -329,7 +394,7 @@ func TestWindowsCodexPackagedHelperReadOnly(t *testing.T) {
 	}
 	// Both the endpoint and target are invalid. No combination of a package
 	// resolution or environment difference can reach the desktop start call.
-	err = invokeWindowsPackageLaunch(ctx, app, windowsLaunchRequest{})
+	_, err = invokeWindowsPackageLaunch(ctx, app, windowsLaunchRequest{})
 	if err == nil || err.Error() != "Codex 安装信息已变化，请重新检测" {
 		t.Fatalf("package helper did not verify the target receipt: %v", err)
 	}

@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
+
 	"silverwing-go/internal/application"
 )
 
@@ -37,7 +37,6 @@ type settingsAutosaveState struct {
 	active  *settingsAutosaveAttempt
 	timer   *time.Timer
 	failure string
-	saved   bool
 	closing bool
 	closed  bool
 }
@@ -93,7 +92,7 @@ func (s *app) armSettingsAutosave() {
 	window := s.win
 	state.timer = time.AfterFunc(max(time.Until(next), 0), func() {
 		if !window.IsDestroyed() {
-			window.Update(func() {
+			s.postDesktop(window, func() {
 				if s.settingsUnit.state.settingsAutosave == state && !state.closed {
 					s.flushSettingsAutosaves(false)
 				}
@@ -106,6 +105,10 @@ func (s *app) flushSettingsAutosaves(force bool) {
 	state := s.settingsUnit.state.settingsAutosave
 	if state == nil || state.closed || state.home != s.snapshot.Home || state.active != nil || s.busy {
 		return
+	}
+	if force {
+		// Keyboard submit and toast retry run outside the job publication path.
+		defer s.refreshDesktop()
 	}
 	for {
 		now := time.Now()
@@ -157,7 +160,6 @@ func (s *app) finishSettingsAutosaveAction(action application.Action, result app
 			s.lastError = ""
 		} else {
 			attempt.entry.failed = false
-			state.saved = true
 			// Only the successful save may normalize its unchanged draft. Other
 			// background reads must leave the in-flight input intact.
 			if !attempt.entry.pending && attempt.entry.latest != nil && attempt.entry.latest() == attempt.value {
@@ -178,13 +180,13 @@ func (s *app) finishSettingsAutosaveAction(action application.Action, result app
 	s.flushSettingsAutosaves(false)
 }
 
-func (s *app) renderSettingsAutosaveNotification(c *ui.Context) {
+func (s *app) renderSettingsAutosaveNotification() {
 	state := s.settingsUnit.state.settingsAutosave
 	if state == nil {
 		return
 	}
 	empty := ""
-	s.operationNotifications.present(c, "settings-autosave", &empty, &state.failure, func() {
+	s.operationNotifications.present("settings-autosave", &empty, &state.failure, func() {
 		for _, entry := range state.entries {
 			if entry.failed {
 				entry.failed, entry.pending, entry.due = false, true, time.Now()

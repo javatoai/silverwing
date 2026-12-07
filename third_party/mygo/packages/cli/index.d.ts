@@ -228,6 +228,13 @@ export interface MacOSConfig {
   minimumSystemVersion?: string;
   /** The identity that signs the app and its disk image, e.g. `Developer ID Application: Jane Doe (TEAMID)` (default: `-`, ad hoc). */
   signingIdentity?: string;
+  /**
+   * Instead of codesign, a command that signs the app bundle, with `%1` for
+   * its path, on any system, e.g. `scripts/sign-macos.sh %1` running
+   * rcodesign on Linux. `mygo build` runs it before the disk image and the
+   * update files take the bundle; a failing command fails the build.
+   */
+  signCommand?: string;
   /** A property list of entitlements to sign the app with. */
   entitlements?: string;
   /**
@@ -249,6 +256,18 @@ export interface MacOSConfig {
   dmgTitle?: string;
   /** Notarizes the app and the disk image of production builds. */
   notarize?: NotarizeConfig;
+  /**
+   * App extensions built apart, as a share extension built with Xcode, which
+   * the app carries in `Contents/PlugIns`, each signed with the app's identity
+   * before the app, keeping its entitlements. `mygo dev` leaves them out.
+   */
+  extensions?: MacOSExtension[];
+}
+
+/** A prebuilt app extension of the macOS app. */
+export interface MacOSExtension {
+  /** The `.appex`, signed with its own entitlements, which hold the App Sandbox, and whose identifier starts with the app's and a dot, as `com.example.app.share`. */
+  path: string;
 }
 
 /** Credentials of `xcrun notarytool store-credentials <profile>`. */
@@ -283,11 +302,32 @@ export interface WindowsConfig {
   timestampUrl?: string;
   /**
    * An NSIS script that the installer includes, e.g. `build/installer.nsh`:
-   * the macros it defines among `customInit`, `customInstall` and
-   * `customUnInstall` run when the installer starts, at the end of the
-   * install, and in the uninstall before the app's folder is removed.
+   * the macros it defines among `customInit`, `customInstall`,
+   * `customUnInstallBefore` and `customUnInstall` run when the installer
+   * starts, at the end of the install, in the uninstall right after closing
+   * the app (before deleting shortcuts and registry keys), and in the
+   * uninstall before the app's folder is removed; `customUnPage` (left with
+   * `customUnPageLeave`) adds an uninstaller page before the confirm page,
+   * and `customUnConfirmShow` and `customUnConfirmLeave` run as the confirm
+   * page shows and is left.
    */
   installerInclude?: string;
+  /**
+   * The identity of an external-location MSIX (sparse) package that the app
+   * registers apart, declared in an `<msix>` element of the executable's
+   * manifest, so that Windows gives the executable the package's identity.
+   */
+  packageIdentity?: WindowsPackageIdentity;
+}
+
+/** An external-location MSIX package, as its `AppxManifest.xml` names it. */
+export interface WindowsPackageIdentity {
+  /** The package's name, its `Identity` element's `Name`. */
+  name: string;
+  /** The package's publisher, its `Identity` element's `Publisher`, e.g. `CN=Example`. */
+  publisher: string;
+  /** The `Id` of the package's `Application` element for the executable. */
+  applicationId: string;
 }
 
 /** Linux packaging. */
@@ -320,6 +360,20 @@ export interface IOSConfig {
   launchScreen?: IOSLaunchScreen;
   /** The app's `UIBackgroundModes`, as `audio`, `fetch` or `remote-notification`, with those its plugins ask for. */
   backgroundModes?: string[];
+  /**
+   * App extensions built apart, as a Network Extension's packet tunnel built
+   * with Xcode, which the app carries in `PlugIns/`, each signed with its own
+   * provisioning profile before the app.
+   */
+  extensions?: IOSExtension[];
+}
+
+/** A prebuilt app extension of the iOS app. */
+export interface IOSExtension {
+  /** The `.appex`, whose identifier starts with the app's and a dot, as `com.example.app.tunnel`. */
+  path: string;
+  /** The profile to sign it with for `distribution`: its name, UUID or the path of a `.mobileprovision` (default: the installed profile that best fits its identifier and the distribution, with the app's certificate). */
+  provisioningProfile?: string;
 }
 
 /** The launch screen of the iOS app: at least one of its fields. */
@@ -332,6 +386,8 @@ export interface IOSLaunchScreen {
 
 /** The Android app. */
 export interface AndroidConfig {
+  /** The Android app's package, in place of `identifier`, for an app whose package was settled before: Android builds, their development app and Google Play's uploads use it (default: `identifier`). */
+  identifier?: string;
   /** The oldest Android API level the app runs on (default: `26`, Android 8.0). */
   minSdk?: number;
   /** The integer version Google Play orders uploads by (default: from the version, major×10000 + minor×100 + patch). */
@@ -352,6 +408,26 @@ export interface AndroidConfig {
   adaptiveIcon?: AndroidAdaptiveIcon;
   /** The color of the screen the system shows while the app starts, as `#102030` (default: the theme's). */
   splash?: string;
+  /**
+   * Has the installer extract the app's native libraries to `nativeLibraryDir`,
+   * the one place an app may exec its own files from: for an executable that
+   * ships as `lib<name>.so` in a native module's `jniLibs` (default: `false`,
+   * they stay in the APK).
+   */
+  extractNativeLibs?: boolean;
+  /**
+   * The ABIs the app is built for, as `arm64`, `arm` or `amd64` (or
+   * `arm64-v8a`, `armeabi-v7a`, `x86_64`): for an app whose native modules
+   * ship prebuilt libraries for some only. The APK then carries no library of
+   * another ABI (default: all three).
+   */
+  abis?: string[];
+  /**
+   * Signs the APK with the JAR signature (v1) as well, which the build leaves
+   * out from `minSdk` 24 but some phones' installers still ask for
+   * (default: `false`).
+   */
+  v1Signing?: boolean;
 }
 
 /** An icon of two layers. */

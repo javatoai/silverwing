@@ -2,6 +2,7 @@ package markdownui
 
 import (
 	"errors"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	md "github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -38,90 +39,113 @@ func (s *EditorState) openInsert(kind CommandKind) {
 	}
 	text := strings.Join(parts, " ")
 	s.insert = &insertDialog{open: true, kind: kind, version: s.Snapshot().Version, text: text, originalText: text, position: position, positioned: positioned, needsFocus: true, point: s.native.CaptureInsertionPoint()}
+	s.publish()
 }
 
-func (s *EditorState) insertPopover(c *ui.Context, anchor ui.Element) {
+func (s *EditorState) insertPopover(surface ui.Element) {
 	dialog := s.insert
-	if dialog == nil || !dialog.open {
-		return
+	open := ui.NewSignal(true)
+	textInput, address := ui.NewSignal(dialog.text), ui.NewSignal(dialog.target)
+	errText := ui.NewSignal(dialog.errorText)
+	closeDialog := func() {
+		dialog.open = false
+		s.insert = nil
+		s.publish()
+		s.native.Focus()
 	}
-	width, height := c.Size()
-	if !dialog.positioned {
-		bounds := anchor.Bounds()
-		dialog.position = ui.Rect{X: bounds.X + 12, Y: bounds.Y + 12, W: 1, H: 1}
-		dialog.positioned = true
+	restore := func() bool {
+		if s.closed || s.options.ReadOnly || s.Snapshot().Version != dialog.version {
+			dialog.errorText = ErrStale.Error()
+		} else if err := s.native.RestoreInsertionPoint(dialog.point); err != nil {
+			dialog.errorText = err.Error()
+		} else {
+			return true
+		}
+		errText.Set(dialog.errorText)
+		return false
 	}
-	position := dialog.position
-	position.X = max(6, min(position.X, width-min(float32(350), width-12)-6))
-	position.Y = max(6, min(position.Y, height-30))
-	ui.Overlay(c, func() {
-		point := ui.Box(c.Key("markdown-insert-anchor")).Absolute().Left(position.X).Top(position.Y).Width(1).Height(max(1, position.H))
-		ui.PopoverBase(c, point, &dialog.open, func(panel ui.Element) {
-			th := c.Theme()
-			panel.Width(min(float32(350), max(1, width-12))).Margin(6, 0, 0, 0).Padding(12).Radius(8).Background(th.Background).Border(1, th.Border).Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, .18))
-			ui.Column(c.Key("markdown-insert")).FillWidth().Gap(8).Children(func() {
-				title := "插入链接"
-				if dialog.kind == InsertImage {
-					title = "插入图片"
-				}
-				ui.Text(c, title).FontWeight(600)
-				textInput := ui.TextInput(c.Key("insert-text"), &dialog.text).Label("显示文字").Placeholder("显示文字或图片说明").FillWidth().Height(34)
-				targetInput := ui.TextInput(c.Key("insert-target"), &dialog.target).Label("链接地址").Placeholder("网址或本地路径").FillWidth().Height(34)
-				if dialog.needsFocus {
-					if dialog.text != "" {
-						targetInput.Focus()
-					} else {
-						textInput.Focus()
+	docPopover(surface, dialog.position, dialog.positioned, open, "markdown-insert-anchor", func() {
+		title := "插入链接"
+		if dialog.kind == InsertImage {
+			title = "插入图片"
+		}
+		ui.Column().Key("markdown-insert").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			ui.Text(title).Style(style.FontWeight(600))
+			label := ui.TextInput(textInput).Placeholder("显示文字或图片说明").Key("insert-text").Label("显示文字").
+				Style(style.Width(style.Fill), style.Height(34)).OnChange(func() { dialog.text = textInput.Peek() })
+			target := ui.TextInput(address).Placeholder("网址或本地路径").Key("insert-target").Label("链接地址").
+				Style(style.Width(style.Fill), style.Height(34)).OnChange(func() { dialog.target = address.Peek() })
+			if dialog.text == "" {
+				label.AutoFocus()
+			} else {
+				target.AutoFocus()
+			}
+			if dialog.kind == InsertImage && s.options.OnImportResources != nil {
+				ui.Button("选择本地图片").OnClick(func() {
+					if restore() {
+						closeDialog()
+						s.importResources(ImportRequest{Pick: true, Text: dialog.text})
 					}
-					dialog.needsFocus = false
-				}
-				if dialog.kind == InsertImage && s.options.OnImportResources != nil {
-					if ui.Button(c, "选择本地图片").Clicked() {
-						if s.Snapshot().Version != dialog.version {
-							dialog.errorText = ErrStale.Error()
-						} else {
-							if err := s.native.RestoreInsertionPoint(dialog.point); err != nil {
-								dialog.errorText = err.Error()
-								return
-							}
-							dialog.open = false
-							s.insert = nil
-							s.importResources(ImportRequest{Pick: true, Text: dialog.text})
-						}
+				})
+			}
+			ui.Show(func() bool { return errText.Get() != "" }, func() {
+				ui.Text(errText).Style(style.TextColor(style.Palette.Danger), style.FontSize(12))
+			})
+			ui.Row().Style(style.Gap(6)).Children(func() {
+				ui.Spacer()
+				ui.Button("取消").OnClick(closeDialog)
+				ui.Button("插入").OnClick(func() {
+					if !restore() {
+						return
 					}
-				}
-				if dialog.errorText != "" {
-					ui.Text(c, dialog.errorText).TextColor(c.Theme().Danger).FontSize(12)
-				}
-				ui.Row(c).Gap(6).Children(func() {
-					ui.Spacer(c)
-					if ui.Button(c, "取消").Clicked() {
-						dialog.open = false
-						s.insert = nil
-						s.native.Focus()
+					text := dialog.text
+					if dialog.kind == InsertLink && text == dialog.originalText {
+						text = "" // Let the SDK preserve the original selected source.
 					}
-					if ui.Button(c, "插入").Clicked() {
-						if s.closed || s.options.ReadOnly || s.Snapshot().Version != dialog.version {
-							dialog.errorText = ErrStale.Error()
-							return
-						}
-						if err := s.native.RestoreInsertionPoint(dialog.point); err != nil {
-							dialog.errorText = err.Error()
-							return
-						}
-						text := dialog.text
-						if dialog.kind == InsertLink && text == dialog.originalText {
-							text = ""
-						} // let the SDK preserve the original selected source
-						if err := s.Execute(EditorCommand{Kind: dialog.kind, Text: text, Target: dialog.target}); err != nil {
-							dialog.errorText = err.Error()
-						} else {
-							dialog.open = false
-							s.insert = nil
-						}
+					if err := s.Execute(EditorCommand{Kind: dialog.kind, Text: text, Target: dialog.target}); err != nil {
+						dialog.errorText = err.Error()
+						errText.Set(dialog.errorText)
+						return
 					}
+					closeDialog()
 				})
 			})
 		})
+	})
+	ui.Watch(open.Get, func(value, _ bool) {
+		dialog.open = value
+		if !value {
+			if pendingInsertInput(dialog) {
+				open.Set(true)
+			} else {
+				closeDialog()
+			}
+		}
+	})
+}
+
+// docPopover attaches the native panel to a selection or an image's painted
+// position; the editor element supplies a stable fallback for caret commands.
+func docPopover(surface ui.Element, position ui.Rect, positioned bool, open *ui.Signal[bool], key string, content func()) {
+	context := ui.Current()
+	size := context.Size()
+	if !positioned {
+		bounds := surface.Bounds()
+		position = ui.Rect{X: bounds.X + 12, Y: bounds.Y + 12, W: 1, H: 1}
+	}
+	ui.Overlay(func() {
+		width := func() float32 { return min(350, max(1, size.Get().Width-12)) }
+		point := ui.Box().Key(key).Style(
+			style.Position(style.Absolute),
+			style.Left(func() style.Length { return style.Px(max(6, min(position.X, size.Get().Width-width()-6))) }),
+			style.Top(func() style.Length { return style.Px(max(6, min(position.Y, size.Get().Height-30))) }),
+			style.Width(1), style.Height(max(1, position.H)),
+		)
+		ui.PopoverBase(point, open, func(panel ui.Element) {
+			panel.Style(style.Width(func() style.Length { return style.Px(width()) }), style.Padding(12), style.Radius(8),
+				style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+				style.Shadow(style.BoxShadow{Y: 6, Blur: 20, Color: style.RGBA(0, 0, 0, .18)}))
+			content()
+		}, ui.Placement{Side: ui.SideBottom, Offset: 6})
 	})
 }

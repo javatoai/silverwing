@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -80,15 +82,44 @@ func TestFlyout(t *testing.T) {
 	eventually(t, "the flyout closed with its parent", fl.IsDestroyed)
 }
 
+// TestNativeFlyoutClickKeepsKeyboard clicks the native UI of a flyout
+// that is not focusable, once it is drawn and in place: the click reaches its
+// content, and the keyboard stays in the parent (#2462).
+func TestNativeFlyoutClickKeepsKeyboard(t *testing.T) {
+	var parentClicks, clicks, frames atomic.Int32
+	parent := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, Content: ui.View(func() {
+		ui.Box().Style(fill).OnClick(func() { parentClicks.Add(1) })
+	})})
+	parent.Focus()
+	eventually(t, "the parent focused", parent.IsFocused)
+	anchor := mygo.Rectangle{X: 10, Y: 10, Width: 20, Height: 20}
+	fl := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Anchor: anchor, Width: 200, Height: 120, Content: ui.View(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 204, 0))).
+			OnClick(func() { clicks.Add(1) }).Draw(countFrames(&frames))
+	})})
+	defer fl.Destroy()
+	eventually(t, "a frame of the flyout", func() bool { return frames.Load() > 0 })
+	eventuallyAt(t, "the flyout below its anchor", fl, func() mygo.Rectangle {
+		c := parent.ContentBounds()
+		return mygo.Rectangle{X: c.X + anchor.X, Y: c.Y + anchor.Y + anchor.Height, Width: 200, Height: 120}
+	})
+	if !click(fl, 50, 50) {
+		t.Skip("click automation not available")
+	}
+	eventually(t, "the click in the flyout", func() bool { return clicks.Load() == 1 })
+	if n := parentClicks.Load(); n != 0 {
+		t.Errorf("the click in the flyout reached the parent too (%d)", n)
+	}
+	if fl.IsFocused() || !parent.IsFocused() {
+		t.Errorf("after a click in the flyout: flyout focused %v, parent focused %v", fl.IsFocused(), parent.IsFocused())
+	}
+}
+
 // eventuallyAt waits for a flyout to be at the bounds want returns.
 func eventuallyAt(t *testing.T, what string, fl *mygo.Window, want func() mygo.Rectangle) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for fl.Bounds() != want() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s: at %+v, not %+v", what, fl.Bounds(), want())
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !wait.Poll(func() bool { return fl.Bounds() == want() }) {
+		t.Fatalf("%s never happened (waited %v): at %+v, not %+v", what, wait.Guard, fl.Bounds(), want())
 	}
 }
 
@@ -131,7 +162,7 @@ func TestFlyoutModalWindow(t *testing.T) {
 	parent := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200})
 	parent.Focus()
 	eventually(t, "the parent focused", parent.IsFocused)
-	fl := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Anchor: mygo.Rectangle{X: 10, Y: 10}, Width: 160, Height: 100, Focusable: true, Content: ui.View(func(c *ui.Context) {})})
+	fl := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Anchor: mygo.Rectangle{X: 10, Y: 10}, Width: 160, Height: 100, Focusable: true, Content: ui.View(func() {})})
 	defer fl.Destroy()
 	eventually(t, "the flyout focused", fl.IsFocused)
 	var closes atomic.Int32
@@ -139,7 +170,7 @@ func TestFlyoutModalWindow(t *testing.T) {
 
 	open := func() *mygo.Window {
 		t.Helper()
-		dialog := mygo.NewWindow(mygo.WindowOptions{Parent: fl, Modal: true, Width: 360, Height: 160, Content: ui.View(func(c *ui.Context) {})})
+		dialog := mygo.NewWindow(mygo.WindowOptions{Parent: fl, Modal: true, Width: 360, Height: 160, Content: ui.View(func() {})})
 		eventually(t, "the modal window focused", dialog.IsFocused)
 		return dialog
 	}
@@ -210,30 +241,30 @@ func TestPopoverFlyout(t *testing.T) {
 // does not turn into opening it again: quick, or held as a user clicks,
 // whose press closes the flyout before the release would click the button
 // where the press goes on (macOS) but for the flyout's anchor. The click
-// hooks return once the app handled the click: a frame the parent builds
-// after that reports a click the button got.
+// hooks return once the app handled the click, which runs the button's
+// OnClick as it comes.
 func TestFlyoutToggle(t *testing.T) {
 	var parent, fl *mygo.Window // main thread only
 	var shown atomic.Pointer[mygo.Window]
-	var builds atomic.Int64
 	opened := make(chan struct{}, 4)
 	closed := make(chan struct{}, 4)
-	view := func(c *ui.Context) {
-		builds.Add(1)
-		if !ui.Button(c.Key("toggle"), "Toggle").Width(120).Height(30).Clicked() {
-			return
-		}
+	toggle := func() {
 		if fl != nil {
 			fl.Close()
 			return
 		}
-		fl = mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Anchor: mygo.Rectangle{Width: 120, Height: 30}, Width: 150, Height: 100, Focusable: true, Content: ui.View(func(c *ui.Context) {})})
+		fl = mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Anchor: mygo.Rectangle{Width: 120, Height: 30}, Width: 150, Height: 100, Focusable: true, Content: ui.View(func() {})})
 		shown.Store(fl)
 		fl.OnClosed(func() {
 			fl = nil
 			closed <- struct{}{}
 		})
 		opened <- struct{}{}
+	}
+	view := func() {
+		ui.Box().Children(func() {
+			ui.Button("Toggle").Style(style.Width(120), style.Height(30)).OnClick(toggle)
+		})
 	}
 	drawn := make(chan struct{}, 1)
 	mygo.RunOnMain(func() {
@@ -242,23 +273,9 @@ func TestFlyoutToggle(t *testing.T) {
 		parent.Show()
 	})
 	defer parent.Destroy()
-	wait := func(ch chan struct{}, what string) {
-		t.Helper()
-		select {
-		case <-ch:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("timed out waiting for %s", what)
-		}
-	}
-	// built waits for the parent to build a frame after the clicks the
-	// hooks handled, which reports a click of the button.
-	built := func() {
-		t.Helper()
-		n := builds.Load()
-		parent.Invalidate()
-		eventually(t, "a frame of the parent built", func() bool { return builds.Load() > n })
-	}
-	wait(drawn, "the parent drawn")
+	// built lets what the clicks the hooks handled posted run.
+	built := func() { mygo.RunOnMain(func() {}) }
+	wait.For(t, "the parent drawn", drawn)
 	parent.Focus()
 	eventually(t, "the parent focused", parent.IsFocused)
 	// The button lays out at the top-left of the window.
@@ -266,7 +283,7 @@ func TestFlyoutToggle(t *testing.T) {
 		if !appClick(parent, 60, 15) {
 			t.Skip("clicks not available on this platform")
 		}
-		wait(opened, "the flyout opened")
+		wait.For(t, "the flyout opened", opened)
 		// A user clicks again once the flyout shows, with the keyboard.
 		eventually(t, "the flyout focused", func() bool { return shown.Load().IsFocused() || len(closed) > 0 })
 		select {
@@ -276,7 +293,7 @@ func TestFlyoutToggle(t *testing.T) {
 		default:
 		}
 		closing(parent, 60, 15)
-		wait(closed, "the flyout closed")
+		wait.For(t, "the flyout closed", closed)
 		built()
 		select {
 		case <-opened:
@@ -293,17 +310,32 @@ func TestFlyoutEscape(t *testing.T) {
 	parent := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200})
 	parent.Focus()
 	eventually(t, "the parent focused", parent.IsFocused)
-	var handled, received atomic.Bool
-	native := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Width: 150, Height: 100, Focusable: true, Content: ui.View(func(c *ui.Context) {
-		if handled.Load() && c.Shortcut(0, ui.KeyEscape) {
-			received.Store(true)
+	// escapeCloses presses Escape in fl and waits for it to close. Where
+	// it doesn't, it says where keys went before and after, where the
+	// platform tells.
+	escapeCloses := func(fl *mygo.Window, what string) {
+		t.Helper()
+		before := keyboardTarget(fl)
+		pressEscape(fl)
+		if !wait.Poll(fl.IsDestroyed) {
+			if before == "" {
+				t.Fatalf("%s never happened (waited %v)", what, wait.Guard)
+			}
+			t.Fatalf("%s never happened (waited %v): before the Escape, %s; now %s", what, wait.Guard, before, keyboardTarget(fl))
 		}
+	}
+	var received atomic.Bool
+	handled := ui.NewSignal(false)
+	native := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Width: 150, Height: 100, Focusable: true, Content: ui.View(func() {
+		ui.Show(handled, func() {
+			ui.Shortcut(0, ui.KeyEscape, func() { received.Store(true) })
+		})
 	})})
 	defer native.Destroy()
 	eventually(t, "the flyout focused", native.IsFocused)
-	// The view asks for Escape from the frame that handles the key on,
-	// whether or not a frame built since showed it.
-	handled.Store(true)
+	// The view takes Escape once its shortcut is made, whether or not a
+	// frame painted since showed it.
+	mygo.RunOnMain(func() { handled.Set(true) })
 	if !pressEscape(native) {
 		t.Skip("keys not available on this platform")
 	}
@@ -312,10 +344,9 @@ func TestFlyoutEscape(t *testing.T) {
 	if native.IsDestroyed() {
 		t.Fatal("an Escape the content handled closed the flyout")
 	}
-	// It no longer does, from the frame that handles the key on.
-	handled.Store(false)
-	pressEscape(native)
-	eventually(t, "the flyout of native UI closed", native.IsDestroyed)
+	// It no longer does once its shortcut went.
+	mygo.RunOnMain(func() { handled.Set(false) })
+	escapeCloses(native, "the flyout of native UI closed")
 
 	parent.Focus()
 	eventually(t, "the parent focused", parent.IsFocused)
@@ -324,47 +355,55 @@ func TestFlyoutEscape(t *testing.T) {
 	page.Page().LoadHTML(`<input id=i autofocus>`, "")
 	waitFor(t, page, "document.activeElement && document.activeElement.id === 'i'")
 	eventually(t, "the page's flyout focused", page.IsFocused)
-	pressEscape(page)
-	eventually(t, "the page's flyout closed", page.IsDestroyed)
+	escapeCloses(page, "the page's flyout closed")
 
 	// A flyout of native UI showing a web view whose page has the
 	// keyboard closes on an Escape the page leaves.
 	parent.Focus()
 	eventually(t, "the parent focused", parent.IsFocused)
-	var view *mygo.WebView
+	view := ui.NewSignal[*mygo.WebView](nil)
 	var shown atomic.Int32
-	reader := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Width: 150, Height: 100, Focusable: true, Content: ui.View(func(c *ui.Context) {
-		if view != nil {
-			ui.WebView(c, view).Fill()
-			shown.Add(1)
-		}
+	reader := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Width: 150, Height: 100, Focusable: true, Content: ui.View(func() {
+		ui.Dynamic(func() {
+			if v := view.Get(); v != nil {
+				// The web view's element paints a hole: a box around it
+				// counts the frames.
+				ui.Box().Style(fill).Draw(countFrames(&shown)).Children(func() {
+					ui.WebView(v).Style(fill)
+				})
+			}
+		})
 	})})
 	defer reader.Destroy()
 	v, err := reader.NewWebView(mygo.WebViewOptions{Page: mygo.PageOptions{Untrusted: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader.Update(func() { view = v })
+	mygo.RunOnMain(func() { view.Set(v) })
 	v.Page().LoadHTML(`<p>Text to read.</p><script>window.ready = true</script>`, "")
 	waitForPage(t, v.Page(), "window.ready")
-	eventually(t, "two frames showing the web view", func() bool {
-		reader.Invalidate()
-		return shown.Load() >= 2
-	})
+	// The frame painting the web view's element places the web view.
+	eventually(t, "a frame showing the web view", func() bool { return shown.Load() >= 1 })
 	eventually(t, "the reader focused", reader.IsFocused)
 	v.Focus()
 	waitForPage(t, v.Page(), "document.hasFocus()")
-	pressEscape(reader)
-	eventually(t, "the reader closed", reader.IsDestroyed)
+	// Its web view, going with it, does not take the keyboard back to it:
+	// that would activate it again, after its parent was.
+	var again atomic.Int32
+	reader.OnFocus(func() { again.Add(1) })
+	escapeCloses(reader, "the reader closed")
+	mygo.RunOnMain(func() {}) // the events of its closing were reported
+	if n := again.Load(); n != 0 {
+		t.Errorf("the reader got the focus %d times as it closed", n)
+	}
 
 	// A popover of the system's (macOS) closes so too.
 	parent.Focus()
 	eventually(t, "the parent focused", parent.IsFocused)
-	popover := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Width: 150, Height: 100, Focusable: true, Popover: true, Content: ui.View(func(c *ui.Context) {})})
+	popover := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Width: 150, Height: 100, Focusable: true, Popover: true, Content: ui.View(func() {})})
 	defer popover.Destroy()
 	eventually(t, "the popover focused", popover.IsFocused)
-	pressEscape(popover)
-	eventually(t, "the popover closed", popover.IsDestroyed)
+	escapeCloses(popover, "the popover closed")
 }
 
 // TestTrayFlyout places a flyout next to a tray icon, below the macOS menu
@@ -380,7 +419,7 @@ func TestTrayFlyout(t *testing.T) {
 	waitTrayLaidOut(tray)
 	for _, popover := range []bool{false, true} {
 		fl := mygo.NewFlyout(mygo.FlyoutOptions{Tray: tray, Placement: mygo.PlacementBottom, Gap: 4, Width: 200, Height: 120, Focusable: true, Popover: popover,
-			Content: ui.View(func(c *ui.Context) {})})
+			Content: ui.View(func() {})})
 		eventually(t, "the flyout shown", fl.IsVisible)
 		if popover && runtime.GOOS == "darwin" {
 			// AppKit places a popover, its arrow pointing at the icon.

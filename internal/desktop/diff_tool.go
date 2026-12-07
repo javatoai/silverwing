@@ -8,146 +8,227 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/tools"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
-func (s *app) renderDiffTool(c *ui.Context, p palette, state *toolPageState) {
-	s.pullDiffInput(state, &state.diffLeft, &state.diffInputHistory[0])
-	s.pullDiffInput(state, &state.diffRight, &state.diffInputHistory[1])
-	ui.Column(c).Grow(1).MinHeight(0).Gap(9).Children(func() {
-		s.renderDiffModes(c, p, state)
-		state.diffInputHistory[0].sync(state.diffLeft)
-		state.diffInputHistory[1].sync(state.diffRight)
-		if state.diffJSONMode {
-			s.renderJSONDiffTool(c, p, state)
-			return
+type diffToolPresentation struct {
+	hasData, pending, compare, wrap, auto, collapse bool
+	options                                         tools.DiffOptions
+	err                                             string
+	activeHunk, hunks, added, removed, changed      int
+}
+
+func (s *app) renderDiffTool(p palette, state *toolPageState) {
+	for side, input := range []*string{&state.diffLeft, &state.diffRight} {
+		s.pullDiffInput(state, input, &state.diffInputHistory[side])
+		state.diffInputHistory[side].sync(*input)
+	}
+	percent := ui.NewSignal(state.diffSplitRatio * 100)
+	ui.Watch(percent.Get, func(v, _ float32) { state.diffSplitRatio = v / 100 })
+	mode := projectDeveloperTool(state, func() bool { return state.diffJSONMode })
+	presentation := projectDeveloperTool(state, func() diffToolPresentation {
+		hunks := len(state.diffResult.Hunks)
+		if state.diffActiveHunk >= hunks {
+			state.diffActiveHunk = 0
 		}
-		state.syncDiffEditableDecorations(p)
-		s.renderDiffToolToolbar(c, p, state)
-		// Keep the splitter ratio in the tool state so resizing survives tab
-		// switches and rebuilding either editor pane. Both scroll axes keep
-		// corresponding code positions aligned between the two inputs.
-		s.syncDiffEditableScroll(state)
-		ui.SplitRatio(c.Key("tool-diff-editable-split"), &state.diffSplitRatio,
-			func() { s.diffEditor(c, p, state, "左侧文本", "tool-diff-left", &state.diffLeft) },
-			func() { s.diffEditor(c, p, state, "右侧文本", "tool-diff-right", &state.diffRight) },
-		).Grow(1).MinHeight(0).FillWidth()
-		s.recordDiffEditableScroll(state)
+		return diffToolPresentation{
+			hasData: state.diffHasData, pending: state.diffPending || s.developerToolJobBusy("tool.diff"),
+			compare: s.toolPrimaryActionEnabled(state, "文本对比"),
+			wrap:    state.diffWrap, auto: state.diffAuto, collapse: state.diffCollapseEqual, options: state.diffOptions,
+			err: state.diffError, hunks: hunks, activeHunk: state.diffActiveHunk,
+			added: state.diffResult.AddedLines, removed: state.diffResult.RemovedLines, changed: state.diffResult.ChangedLines,
+		}
+	})
+	state.mountToolProjection(func() { state.refreshDiffEditableViews(p) })
+	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Gap(9)).Children(func() {
+		s.renderDiffModes(p, state, mode)
+		ui.Show(mode, func() {
+			s.renderJSONDiffTool(p, state, presentation, percent)
+		}, func() {
+			s.renderDiffToolToolbar(p, state, presentation)
+			s.renderDiffToolSplit(p, state, percent, false)
+		})
 	})
 }
 
-func (s *app) renderDiffToolToolbar(c *ui.Context, p palette, state *toolPageState) {
-	hunkCount := len(state.diffResult.Hunks)
-	if state.diffActiveHunk >= hunkCount {
-		state.diffActiveHunk = 0
-	}
-	toolbar := ui.Row(c.Key("tool-diff-toolbar")).FillWidth().MinWidth(0).Height(34).Shrink(0).Gap(6).AlignItems(ui.Center).Label("文本对比操作栏")
-	width := toolbar.Bounds().W
-	if width <= 0 {
-		width, _ = c.Size()
-		c.Invalidate()
-	}
-	inlineRules, inlineAutomatic, inlineStatistics := width >= 1280, width >= 760, width >= 480
-	statistics := fmt.Sprintf("新增 %d 行，删除 %d 行，修改 %d 行", state.diffResult.AddedLines, state.diffResult.RemovedLines, state.diffResult.ChangedLines)
-	optionsLabel := "比较选项"
-	var enabledRules []string
-	for _, rule := range []struct {
-		enabled bool
-		name    string
-	}{{state.diffOptions.IgnoreCase, "忽略大小写"}, {state.diffOptions.IgnoreLineWhitespace, "忽略行首尾空白"}, {state.diffOptions.IgnoreEmptyLines, "忽略空行"}} {
-		if rule.enabled {
-			enabledRules = append(enabledRules, rule.name)
+func (state *toolPageState) refreshDiffEditableViews(p palette) {
+	state.diffInputHistory[0].sync(state.diffLeft)
+	state.diffInputHistory[1].sync(state.diffRight)
+	state.syncDiffEditableDecorations(p)
+	for side := range state.diffInputHistory {
+		h := &state.diffInputHistory[side]
+		h.view.NoFolding = h.decorations == nil
+		h.view.SoftWrap = state.diffJSONMode || state.diffWrap
+		if state.diffJSONMode {
+			h.view.MinHorizontalExtent = 0
 		}
+		h.view.Refresh()
 	}
-	if len(enabledRules) > 0 {
-		optionsLabel += " · 已启用：" + strings.Join(enabledRules, "、")
+}
+
+func (s *app) renderDiffToolSplit(p palette, state *toolPageState, percent *ui.Signal[float32], jsonMode bool) {
+	left, right, grow := "左侧文本", "右侧文本", float32(1)
+	if jsonMode {
+		left, right, grow = "左侧 JSON", "右侧 JSON", 3
+	}
+	state.refreshDiffEditableViews(p)
+	split := ui.SplitPercent(percent,
+		func() { s.diffEditor(p, state, left, "tool-diff-left", &state.diffLeft, jsonMode) },
+		func() { s.diffEditor(p, state, right, "tool-diff-right", &state.diffRight, jsonMode) },
+	).Reset(50)
+	split.Key("tool-diff-editable-split").Style(style.Grow(grow), style.MinHeight(0), style.Width(style.Fill))
+	if !jsonMode {
+		ui.Watch(func() [2]editor.Viewport {
+			return [2]editor.Viewport{state.diffInputHistory[0].view.Viewport(), state.diffInputHistory[1].view.Viewport()}
+		}, func(_, _ [2]editor.Viewport) {
+			s.syncDiffEditableScroll(state)
+			s.recordDiffEditableScroll(state)
+		})
+	}
+}
+
+type diffCompareRule struct {
+	key, text string
+	enabled   func(diffToolPresentation) bool
+}
+
+var diffCompareRules = []diffCompareRule{
+	{"ignore-case", "忽略大小写", func(v diffToolPresentation) bool { return v.options.IgnoreCase }},
+	{"ignore-whitespace", "忽略行首尾空白", func(v diffToolPresentation) bool { return v.options.IgnoreLineWhitespace }},
+	{"ignore-empty", "忽略空行", func(v diffToolPresentation) bool { return v.options.IgnoreEmptyLines }},
+	{"collapse-equal", "折叠相同行", func(v diffToolPresentation) bool { return v.collapse }},
+}
+
+func (v diffToolPresentation) statistics() string {
+	return fmt.Sprintf("新增 %d 行，删除 %d 行，修改 %d 行", v.added, v.removed, v.changed)
+}
+
+func (s *app) renderDiffToolToolbar(p palette, state *toolPageState, view *ui.Signal[diffToolPresentation]) {
+	c := ui.Current()
+	toolbar := ui.Row().Key("tool-diff-toolbar").Style(
+		style.Width(style.Fill), style.MinWidth(0), style.Height(34), style.NoShrink(true), style.Gap(6), style.Align(style.Center),
+	).Label("文本对比操作栏")
+	width := toolbar.Size()
+	statistics := func() string { return view.Get().statistics() }
+	position := func() string {
+		current := view.Get()
+		if !current.hasData {
+			return "—"
+		}
+		return fmt.Sprintf("%d / %d", min(current.activeHunk+1, current.hunks), current.hunks)
+	}
+	toggleWrap := func() {
+		state.diffWrap = !state.diffWrap
+		s.publishDeveloperToolChange()
+	}
+	toggleAuto := func() {
+		state.diffAuto = !state.diffAuto
+		s.queueDiff()
+		s.publishDeveloperToolChange()
 	}
 	toolbar.Children(func() {
-		if toolButtonWithEnabled(c, "diff-compare", "比较", p, true, s.toolPrimaryActionEnabled(state, "文本对比")) {
+		reactiveToolButton("diff-compare", "比较", p, true, func() bool { return view.Get().compare }).OnClick(func() {
 			s.runDeveloperToolPrimaryAction(state, "文本对比")
-		}
-		ui.Row(c).Shrink(0).Gap(2).AlignItems(ui.Center).Children(func() {
-			canNavigate := state.diffHasData && hunkCount > 0
-			if iconButtonDisabled(c, "diff-prev-hunk", "chevron-left", "上一处", p, !canNavigate).Width(30).Height(30).Clicked() {
-				state.moveDiffHunk(nil, -1, hunkCount)
-			}
-			position := "—"
-			if state.diffHasData {
-				position = fmt.Sprintf("%d / %d", min(state.diffActiveHunk+1, hunkCount), hunkCount)
-			}
-			ui.Box(c).Shrink(0).Label("差异位置").Tooltip("差异位置：" + position + "\n" + statistics).Children(func() {
-				label(c, position, 11, p.muted).NoWrap()
-			})
-			if iconButtonDisabled(c, "diff-next-hunk", "chevron-right", "下一处", p, !canNavigate).Width(30).Height(30).Clicked() {
-				state.moveDiffHunk(nil, 1, hunkCount)
-			}
+			s.publishDeveloperToolChange()
 		})
-		if iconButtonDisabled(c, "diff-copy-differences", "copy", "复制差异", p, !state.diffHasData).Width(30).Height(30).Clicked() {
-			s.copyTextToClipboard(c.Services(), state.diffResult.DifferencesText(), "")
-		}
-		ui.Row(c).Grow(1).MinWidth(0).Gap(5).AlignItems(ui.Center).Children(func() {
-			switch {
-			case state.diffError != "":
-				label(c, state.diffError, 11, p.amber).MinWidth(0).SingleLine().Tooltip(state.diffError)
-			case state.diffPending || s.developerToolJobBusy("tool.diff"):
-				label(c, "正在比较…", 11, p.muted).MinWidth(0).SingleLine()
-			case state.diffHasData && inlineStatistics:
-				ui.Row(c).Shrink(0).Gap(7).Label("差异统计").Tooltip(statistics).Children(func() {
-					label(c, fmt.Sprintf("+%d", state.diffResult.AddedLines), 11, p.green).NoWrap()
-					label(c, fmt.Sprintf("−%d", state.diffResult.RemovedLines), 11, p.danger).NoWrap()
-					label(c, fmt.Sprintf("~%d", state.diffResult.ChangedLines), 11, p.blue).NoWrap()
+		ui.Row().Style(style.NoShrink(true), style.Gap(2), style.Align(style.Center)).Children(func() {
+			canNavigate := func() bool {
+				current := view.Get()
+				return current.hasData && current.hunks > 0
+			}
+			reactiveJSONEditorIconButton("diff-prev-hunk", "上一处", "chevron-left", p, canNavigate, func() bool { return false }).
+				Style(style.Width(30), style.Height(30)).OnClick(func() {
+				state.moveDiffHunk(nil, -1, len(state.diffResult.Hunks))
+				s.publishDeveloperToolChange()
+			})
+			ui.Box().Style(style.NoShrink(true)).Label("差异位置").Tooltip(func() string {
+				return "差异位置：" + position() + "\n" + statistics()
+			}).Children(func() { ui.Text(position).Style(style.FontSize(11), style.TextColor(p.muted), style.NoWrap(true)) })
+			reactiveJSONEditorIconButton("diff-next-hunk", "下一处", "chevron-right", p, canNavigate, func() bool { return false }).
+				Style(style.Width(30), style.Height(30)).OnClick(func() {
+				state.moveDiffHunk(nil, 1, len(state.diffResult.Hunks))
+				s.publishDeveloperToolChange()
+			})
+		})
+		reactiveJSONEditorIconButton("diff-copy-differences", "复制差异", "copy", p, func() bool { return view.Get().hasData }, func() bool { return false }).
+			Style(style.Width(30), style.Height(30)).OnClick(func() {
+			s.copyTextToClipboard(c, state.diffResult.DifferencesText(), "")
+			s.publishDeveloperToolChange()
+		})
+		ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(5), style.Align(style.Center)).Children(func() {
+			ui.Show(func() bool { current := view.Get(); return current.err != "" || current.pending }, func() {
+				ui.Text(func() string { return firstNonEmpty(view.Get().err, "正在比较…") }).Style(
+					style.FontSize(11), style.MinWidth(0), style.SingleLine(true), style.TextColor(func() style.Color {
+						if view.Get().err != "" {
+							return p.amber
+						}
+						return p.muted
+					}),
+				).Tooltip(func() string { return view.Get().err })
+			}, func() {
+				ui.Show(func() bool { return view.Get().hasData && width.Get().Width >= 480 }, func() {
+					ui.Row().Style(style.NoShrink(true), style.Gap(7)).Label("差异统计").Tooltip(statistics).Children(func() {
+						ui.Text(func() string { return fmt.Sprintf("+%d", view.Get().added) }).Style(style.FontSize(11), style.TextColor(p.green), style.NoWrap(true))
+						ui.Text(func() string { return fmt.Sprintf("−%d", view.Get().removed) }).Style(style.FontSize(11), style.TextColor(p.danger), style.NoWrap(true))
+						ui.Text(func() string { return fmt.Sprintf("~%d", view.Get().changed) }).Style(style.FontSize(11), style.TextColor(p.blue), style.NoWrap(true))
+					})
+				})
+			})
+		})
+		ui.Show(func() bool { return width.Get().Width >= 760 }, func() {
+			reactiveToolToggle("diff-wrap", "自动换行", func() bool { return view.Get().wrap }, p).OnClick(toggleWrap)
+			reactiveToolToggle("diff-auto", "自动比较", func() bool { return view.Get().auto }, p).OnClick(toggleAuto)
+		})
+		ui.Show(func() bool { return width.Get().Width >= 1280 }, func() {
+			for _, rule := range diffCompareRules {
+				reactiveToolToggle("diff-"+rule.key, rule.text, func() bool { return rule.enabled(view.Get()) }, p).OnClick(func() {
+					s.toggleDiffCompareOption(state, rule.key)
+					s.publishDeveloperToolChange()
 				})
 			}
 		})
-		if inlineAutomatic {
-			if toolToggle(c, "diff-wrap", "自动换行", state.diffWrap, p) {
-				state.diffWrap = !state.diffWrap
-			}
-			if toolToggle(c, "diff-auto", "自动比较", state.diffAuto, p) {
-				state.diffAuto = !state.diffAuto
-				s.queueDiff()
-			}
-		}
-		if inlineRules {
-			for _, rule := range []struct {
-				key, text string
-				checked   bool
-			}{{"ignore-case", "忽略大小写", state.diffOptions.IgnoreCase}, {"ignore-whitespace", "忽略行首尾空白", state.diffOptions.IgnoreLineWhitespace}, {"ignore-empty", "忽略空行", state.diffOptions.IgnoreEmptyLines}, {"collapse-equal", "折叠相同行", state.diffCollapseEqual}} {
-				if toolToggle(c, "diff-"+rule.key, rule.text, rule.checked, p) {
-					s.toggleDiffCompareOption(state, rule.key)
+		optionsLabel := func() string {
+			var enabled []string
+			for _, rule := range diffCompareRules[:3] {
+				if rule.enabled(view.Get()) {
+					enabled = append(enabled, rule.text)
 				}
 			}
-		}
-		s.overflowMenu(c, p, "diff-options-more", optionsLabel, false, func(m *overflowMenuBuilder) {
-			if m.Item("swap", "交换左右").Icon("arrow").Chosen() {
-				state.diffLeft, state.diffRight = state.diffRight, state.diffLeft
-				s.queueDiff()
+			if len(enabled) == 0 {
+				return "比较选项"
 			}
-			if !inlineAutomatic {
-				if m.Item("wrap", "自动换行").Checked(state.diffWrap).Chosen() {
-					state.diffWrap = !state.diffWrap
-				}
-				if m.Item("automatic", "自动比较").Checked(state.diffAuto).Chosen() {
-					state.diffAuto = !state.diffAuto
+			return "比较选项 · 已启用：" + strings.Join(enabled, "、")
+		}
+		ui.DynamicOn(optionsLabel, func(title string) {
+			s.overflowMenu(p, "diff-options-more", title, false, func(m *overflowMenuBuilder) {
+				now, w := view.Peek(), width.Peek().Width
+				m.Item("swap", "交换左右").Icon("arrow").OnChoose(func() {
+					s.pullDiffInput(state, &state.diffLeft, &state.diffInputHistory[0])
+					s.pullDiffInput(state, &state.diffRight, &state.diffInputHistory[1])
+					state.diffLeft, state.diffRight = state.diffRight, state.diffLeft
 					s.queueDiff()
+					s.publishDeveloperToolChange()
+				})
+				if w < 760 {
+					m.Item("wrap", "自动换行").Checked(now.wrap).OnChoose(toggleWrap)
+					m.Item("automatic", "自动比较").Checked(now.auto).OnChoose(toggleAuto)
 				}
-			}
-			if !inlineRules {
-				m.Separator()
-				for _, rule := range []struct {
-					key, text string
-					checked   bool
-				}{{"ignore-case", "忽略大小写", state.diffOptions.IgnoreCase}, {"ignore-whitespace", "忽略行首尾空白", state.diffOptions.IgnoreLineWhitespace}, {"ignore-empty", "忽略空行", state.diffOptions.IgnoreEmptyLines}, {"collapse-equal", "折叠相同行", state.diffCollapseEqual}} {
-					if m.Item(rule.key, rule.text).Checked(rule.checked).Chosen() {
-						s.toggleDiffCompareOption(state, rule.key)
+				if w < 1280 {
+					m.Separator()
+					for _, rule := range diffCompareRules {
+						m.Item(rule.key, rule.text).Checked(rule.enabled(now)).OnChoose(func() {
+							s.toggleDiffCompareOption(state, rule.key)
+							s.publishDeveloperToolChange()
+						})
 					}
 				}
-			}
-			if state.diffHasData && !inlineStatistics {
-				m.Separator()
-				m.Item("statistics", statistics).Disabled(true)
-			}
+				if now.hasData && w < 480 {
+					m.Separator()
+					m.Item("statistics", now.statistics()).Disabled(true).OnChoose(nil)
+				}
+			})
 		})
 	})
 }
@@ -155,7 +236,11 @@ func (s *app) renderDiffToolToolbar(c *ui.Context, p palette, state *toolPageSta
 func (s *app) syncDiffEditableScroll(state *toolPageState) {
 	extent := max(state.diffInputHistory[0].view.HorizontalExtent(), state.diffInputHistory[1].view.HorizontalExtent())
 	for side := range state.diffInputHistory {
-		state.diffInputHistory[side].view.MinHorizontalExtent = extent
+		view := &state.diffInputHistory[side].view
+		if view.MinHorizontalExtent != extent {
+			view.MinHorizontalExtent = extent
+			view.Refresh()
+		}
 	}
 	positions := [2]editor.ScrollPosition{
 		state.diffInputHistory[0].view.ScrollPosition(),
@@ -234,83 +319,100 @@ func (state *toolPageState) moveDiffHunk(native *diffNativeViewState, step, coun
 	state.revealDiffEditableHunk(state.diffResult.Hunks[state.diffActiveHunk])
 }
 
-func (s *app) diffEditor(c *ui.Context, p palette, state *toolPageState, title, key string, value *string) {
+func (s *app) diffEditor(p palette, state *toolPageState, title, key string, value *string, jsonMode bool) {
+	c := ui.Current()
 	side := 0
 	if value == &state.diffRight {
 		side = 1
 	}
 	history := &state.diffInputHistory[side]
 	history.sync(*value)
-	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Background(p.surface).Border(1, p.line).Radius(10).Children(func() {
-		ui.Row(c).Height(32).Shrink(0).Padding(0, 8).Gap(4).AlignItems(ui.Center).Children(func() {
-			label(c, title, 11, p.muted).FontWeight(600).NoWrap()
-			s.renderDiffEditorControls(c, p, state, key, side, value, history)
+	history.view.Label = title + "输入"
+	history.view.LineNumbers = editor.LineNumbersOn
+	history.view.NoAutoClose, history.view.NoScrollPastEnd = true, true
+	history.view.OnLimitExceeded = func() {
+		s.rejectDiffToolInput(state)
+		s.publishDeveloperToolChange()
+	}
+	history.view.OnCompositionChanged = func(active bool) {
+		if !active {
+			c.Post(func() {
+				s.pullDiffInput(state, value, history)
+				s.publishDeveloperToolChange()
+			})
+		}
+	}
+	history.view.ClipboardWrite = func(text string) bool {
+		return s.copyTextToClipboard(c, text, "")
+	}
+	moveHistory := func(step int) {
+		s.moveDiffInputHistory(value, history, step)
+		s.publishDeveloperToolChange()
+	}
+	history.view.ContextMenu = func(menu *ui.Menu) {
+		menu.Separator()
+		menu.Item("撤销").Disabled(!history.canMove(-1)).OnClick(func() { moveHistory(-1) })
+		menu.Item("重做").Disabled(!history.canMove(1)).OnClick(func() { moveHistory(1) })
+	}
+	undoRedo := projectDeveloperTool(state, func() [2]bool { return [2]bool{history.canMove(-1), history.canMove(1)} })
+	searchOpen := ui.NewSignal(history.search.open)
+	var input ui.Element
+	toggleSearch := func() {
+		history.search.toggle()
+		searchOpen.Set(history.search.open)
+	}
+	ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(10)).Children(func() {
+		ui.Row().Style(style.Height(32), style.NoShrink(true), style.Padding(0, 8), style.Gap(4), style.Align(style.Center)).Children(func() {
+			label(title, 11, p.muted).Style(style.FontWeight(600), style.NoWrap(true))
+			if !jsonMode && side == 0 {
+				label("− 删除", 10, p.danger)
+			} else if !jsonMode {
+				label("+ 新增", 10, p.green)
+			}
+			ui.Spacer()
+			for i, command := range []struct {
+				id, text string
+				step     int
+			}{{"undo", "撤销", -1}, {"redo", "重做", 1}} {
+				enabled := func() bool { return undoRedo.Get()[i] }
+				if jsonMode {
+					reactiveJSONEditorIconButton(key+"-"+command.id, command.text, command.id, p, enabled, func() bool { return false }).
+						OnClick(func() { moveHistory(command.step) })
+				} else {
+					reactiveToolButton(key+"-"+command.id, command.text, p, false, enabled).OnClick(func() { moveHistory(command.step) })
+				}
+			}
+			if jsonMode {
+				reactiveJSONEditorIconButton(key+"-find", "查找", "search", p, func() bool { return true }, searchOpen.Get).OnClick(toggleSearch)
+			} else {
+				reactiveToolToggle(key+"-find", "查找", searchOpen.Get, p).OnClick(toggleSearch)
+			}
 		})
-		ui.Divider(c)
-		s.renderDiffInputSearch(c, p, history, *value, key)
-		if !state.diffJSONMode {
-			state.syncDiffEditableDecorations(p)
-		}
-		history.view.Label = title + "输入"
-		history.view.LineNumbers = editor.LineNumbersOn
-		history.view.NoAutoClose = true
-		history.view.NoFolding, history.view.NoScrollPastEnd = history.decorations == nil, true
-		history.view.SoftWrap = state.diffJSONMode || state.diffWrap
-		history.view.OnLimitExceeded = func() { s.rejectDiffToolInput(state) }
+		ui.Divider()
+		ui.Show(searchOpen, func() {
+			s.renderDiffInputSearch(p, state, history, value, key, func() ui.Element { return input }, toggleSearch)
+		})
 		theme := textEditorTheme(p)
-		clipboardServices := c.Services()
-		history.view.ClipboardWrite = func(text string) bool {
-			return s.copyTextToClipboard(clipboardServices, text, "")
-		}
 		markColor := p.danger
 		if side == 1 {
 			markColor = p.green
 		}
 		theme.Tokens[editor.TokenStrong] = editor.TokenStyle{Color: markColor, Bold: true}
-		history.view.ContextMenu = func(menu *ui.Menu) {
-			menu.Separator()
-			if menu.Item("撤销").Disabled(!history.canMove(-1)).Chosen() {
-				s.moveDiffInputHistory(value, history, -1)
+		input = TextEditor(p, &history.view, theme).Key(key).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
+		input.OnShortcut(ui.Cmd, ui.KeyF, toggleSearch)
+		ui.Watch(searchOpen.Get, func(open, wasOpen bool) {
+			if !open && wasOpen {
+				input.Focus()
+				history.search.returnFocus = false
 			}
-			if menu.Item("重做").Disabled(!history.canMove(1)).Chosen() {
-				s.moveDiffInputHistory(value, history, 1)
+		})
+		ui.Watch(history.view.Version, func(version, _ uint64) {
+			if history.version != version && !history.view.Composing() {
+				s.pullDiffInput(state, value, history)
+				s.publishDeveloperToolChange()
 			}
-		}
-		input := TextEditor(c.Key(key), p, &history.view, theme).Grow(1).FillWidth().MinHeight(0)
-		s.bindDiffInputHistory(state, value, history, input)
-		history.search.applySelection(input, &history.view, *value, state)
+		})
 	})
-}
-
-func (s *app) renderDiffEditorControls(c *ui.Context, p palette, state *toolPageState, key string, side int, value *string, history *diffInputHistory) {
-	if state.diffJSONMode {
-		ui.Spacer(c)
-		if jsonEditorIconButton(c, key+"-undo", "撤销", "undo", p, history.canMove(-1), false) {
-			s.moveDiffInputHistory(value, history, -1)
-		}
-		if jsonEditorIconButton(c, key+"-redo", "重做", "redo", p, history.canMove(1), false) {
-			s.moveDiffInputHistory(value, history, 1)
-		}
-		if jsonEditorIconButton(c, key+"-find", "查找", "search", p, true, history.search.open) {
-			history.search.toggle()
-		}
-		return
-	}
-	if side == 0 {
-		label(c, "− 删除", 10, p.danger)
-	} else {
-		label(c, "+ 新增", 10, p.green)
-	}
-	ui.Spacer(c)
-	if toolButtonWithEnabled(c, key+"-undo", "撤销", p, false, history.canMove(-1)) {
-		s.moveDiffInputHistory(value, history, -1)
-	}
-	if toolButtonWithEnabled(c, key+"-redo", "重做", p, false, history.canMove(1)) {
-		s.moveDiffInputHistory(value, history, 1)
-	}
-	if toolToggle(c, key+"-find", "查找", history.search.open, p) {
-		history.search.toggle()
-	}
 }
 
 func (s *app) dispatchDiff() {

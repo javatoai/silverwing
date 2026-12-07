@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -13,10 +14,10 @@ import (
 )
 
 func commentMarkdownTester(s *app) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill()
-		s.renderRequirementCommentComposer(c, p)
+	return ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
+		s.renderRequirementCommentComposer(p)
 	}, 960, 900)
 }
 
@@ -97,22 +98,22 @@ func TestCommentMarkdownImportInsertsAtCapturedCaretAndRetainsDeletedCache(t *te
 	d.Content, d.Revision = state.body, d.Revision+1
 	call.reply <- taskOpenToolsProbeReply{result: application.ActionResult{Data: d}}
 	nextTaskOpenToolsUpdate(t, updates)()
-	if !owner.live.Buffer().Undo() {
-		t.Fatal("inline image insertion was absent from undo history")
+	if err := tester.Click("评论 Markdown 正文"); err != nil {
+		t.Fatal(err)
 	}
-	tester.Frame()
+	tester.Key(ui.Cmd, ui.KeyZ)
 	if state.body != "前文 后文" || len(state.draft.Images) != 1 || owner.trustedImages[a.MarkdownRef] != path {
-		t.Fatal("deleting the inline image lost its undo cache")
+		t.Fatalf("Undo did not restore the source and retain its image cache: %q", state.body)
 	}
 	call = nextCommentComposerCall(t, backend)
 	d = state.draft
 	d.Content, d.Revision = state.body, d.Revision+1
 	call.reply <- taskOpenToolsProbeReply{result: application.ActionResult{Data: d}}
 	nextTaskOpenToolsUpdate(t, updates)()
-	if len(state.draft.ActiveImages()) != 0 || !owner.live.Buffer().Redo() {
-		t.Fatal("deleted image remained active or could not be restored")
+	if len(state.draft.ActiveImages()) != 0 {
+		t.Fatal("deleted image remained active")
 	}
-	tester.Frame()
+	tester.Key(ui.Cmd|ui.Shift, ui.KeyZ)
 	if !strings.Contains(state.body, a.MarkdownRef) {
 		t.Fatal("Redo did not restore its registered image reference")
 	}
@@ -280,14 +281,13 @@ func TestCommentLiveInlineImageUsesOriginalViewerAboveComposer(t *testing.T) {
 	state.body = "图片前 ![实时图片](" + ref + ") 图片后"
 	state.draft.Content = state.body
 	state.draft.Images = []domain.CommentDraftAsset{{ID: "live-image", Name: "inline.png", MarkdownRef: ref, LocalPath: path}}
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill()
-		s.renderRequirementCommentComposer(c, p)
-		s.renderCommentDraftBitmapViewer(c, p)
+	seedMarkdownReadyImages(t, s, s.ensureCommentMarkdownEditor(state), ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 48, 24))))
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
+		s.renderRequirementCommentComposer(p)
+		s.renderCommentDraftBitmapViewer(p)
 	}, 960, 900)
-	seedMarkdownReadyImages(t, s, state.markdown, ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 48, 24))))
-	tester.Frame()
 	if err := tester.Click("Markdown 图片：实时图片"); err != nil {
 		t.Fatal(err)
 	}
@@ -297,9 +297,11 @@ func TestCommentLiveInlineImageUsesOriginalViewerAboveComposer(t *testing.T) {
 	if _, ok := state.markdown.live.SelectedImage(); !ok {
 		t.Fatal("single click did not select live image")
 	}
-	if err := tester.Click("Markdown 图片：实时图片"); err != nil {
-		t.Fatal(err)
+	imageBounds, ok := tester.Find("Markdown 图片：实时图片")
+	if !ok {
+		t.Fatal("live image left the editor after selection")
 	}
+	tester.ClickCount(imageBounds.Center(), 2)
 	viewer := s.materialsUnit.state.markdownBitmapViewer
 	if viewer == nil {
 		t.Fatalf("live image did not open its viewer: source=%q comment=%v detached=%v current=%v calls=%d", state.markdown.doc.Source(), state.markdown.commentReading, state.markdown.detached, s.commentComposerCurrent(state), backend.count.Load())

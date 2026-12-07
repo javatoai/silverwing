@@ -1,10 +1,12 @@
 package desktop
 
 import (
-	"github.com/egoist/mygo/ui"
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestReadonlyReadingContextActionsPreserveSelection(t *testing.T) {
@@ -13,13 +15,11 @@ func TestReadonlyReadingContextActionsPreserveSelection(t *testing.T) {
 	s := &app{}
 	refreshes := 0
 	disabled := false
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill().Children(func() {
-			s.renderReadonlyMarkdownReaderWithMenu(c, p, state, func(m *overflowMenuBuilder) {
-				if m.Item("refresh", "刷新测试文档").Disabled(disabled).Chosen() {
-					refreshes++
-				}
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			s.renderReadonlyMarkdownReaderWithMenu(p, state, func(m *overflowMenuBuilder) {
+				m.Item("refresh", "刷新测试文档").Disabled(disabled).OnChoose(func() { refreshes++ })
 			})
 		})
 	}, 420, 500)
@@ -106,17 +106,15 @@ func TestRequirementReadingContextRoutesBodyAndComments(t *testing.T) {
 	defer closeMarkdownPreviewState(r.bodyMarkdown)
 	defer closeMarkdownPreviewState(r.commentsMarkdown)
 	calls := 0
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill().Children(func() {
-			s.renderRequirementReaderActions(c, p, r, func(m *overflowMenuBuilder) {
-				if m.Item("refresh", "刷新需求正文评论").Chosen() {
-					calls++
-				}
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			s.renderRequirementReaderActions(p, r, func(m *overflowMenuBuilder) {
+				m.Item("refresh", "刷新需求正文评论").OnChoose(func() { calls++ })
 			})
 			s.prepareRequirementMarkdownReader(r)
-			s.renderMarkdownPreview(c, p, r.bodyMarkdown)
-			s.renderMarkdownPreview(c, p, r.commentsMarkdown)
+			s.renderMarkdownPreview(p, r.bodyMarkdown)
+			s.renderMarkdownPreview(p, r.commentsMarkdown)
 		})
 	}, 480, 360)
 	for _, text := range []string{"需求正文", "评论内容"} {
@@ -140,7 +138,7 @@ func TestRequirementReadingContextRoutesBodyAndComments(t *testing.T) {
 	old := r.contextMenu
 	s.snapshot.Home = "other-account"
 	r.contextMenu = old
-	tester = ui.NewTester(func(c *ui.Context) { s.renderMarkdownPreview(c, setTheme(c, false), r.bodyMarkdown) }, 480, 360)
+	tester = ui.NewTester(func() { s.renderMarkdownPreview(setTheme(false), r.bodyMarkdown) }, 480, 360)
 	tester.RightClick("需求正文")
 	if slices.Contains(tester.Menu(), "刷新需求正文评论") {
 		t.Fatal("stale account actions survived")
@@ -151,22 +149,21 @@ func TestReadonlyReadingThemedMenuEscapeAndEdges(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		state := newReadonlyMarkdownState("edge-fixture", "右键边缘正文", nil)
 		s := &app{}
-		tester := ui.NewTester(func(c *ui.Context) {
-			p := setTheme(c, dark)
-			ui.MenuScope(c, "reader-edge")
-			ui.Column(c).Fill().Children(func() {
-				ui.Spacer(c)
-				s.renderReadonlyMarkdownReaderActions(c, p, state, nil)
-				s.renderMarkdownPreview(c, p, state)
+		tester := ui.NewTester(func() {
+			p := setTheme(dark)
+			ui.Current().SetMenuPresentation(ui.PopoverMenus)
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				ui.Spacer()
+				s.renderReadonlyMarkdownReaderActions(p, state, nil)
+				s.renderMarkdownPreview(p, state)
 			})
-			ui.ThemedMenus(c, "reader-edge")
 		}, 360, 360)
 		tester.Click("右键边缘正文")
 		tester.Command("selectAll")
 		tester.Command("copy")
 		before := tester.Clipboard()
 		r, _ := tester.Find("右键边缘正文")
-		tester.RightClickAt(r.X+10, r.Y+r.H/2)
+		tester.RightClickAt(ui.Point{X: r.X + 10, Y: r.Y + r.H/2})
 		tester.Frame()
 		menu, ok := tester.Find("查看 Markdown 源码")
 		if !ok {
@@ -192,7 +189,7 @@ func TestMaterialsReadingContextAndEmptyReader(t *testing.T) {
 	s.applyMaterialsActionResult(action, result)
 	s.readingSession = &desktopReadingSession{loaded: true, store: NewReadingStateStore(filepath.Join(t.TempDir(), "reading.json")), cache: EmptyReadingSnapshot(), scrollStates: map[string]readingScrollBinding{}}
 	t.Cleanup(func() { s.closeReadingSession() })
-	tt := ui.NewTester(func(c *ui.Context) { s.materials(c, setTheme(c, false)) }, 800, 500)
+	tt := ui.NewTester(func() { s.materials(setTheme(false)) }, 800, 500)
 	if err := tt.RightClick("资料 正文"); err != nil {
 		t.Fatal(err)
 	}
@@ -214,13 +211,14 @@ func TestMaterialsReadingContextAndEmptyReader(t *testing.T) {
 	}
 	// The source editor paints its text; its filename label also appears in
 	// the tree, so hide the tree before resolving the editor's public bounds.
-	s.materialsUnit.state.documentsCollapsed = true
-	tt.Frame()
+	if err := tt.Click("收起文档列表"); err != nil {
+		t.Fatal(err)
+	}
 	source, ok := tt.Find("fixture.md")
 	if !ok || source.W <= 0 || source.H <= 0 {
 		t.Fatal("materials source editor bounds missing")
 	}
-	tt.RightClickAt(source.X+source.W/2, source.Y+source.H/2)
+	tt.RightClickAt(ui.Point{X: source.X + source.W/2, Y: source.Y + source.H/2})
 	if !slices.Contains(tt.Menu(), "查看 Markdown 预览") {
 		t.Fatal("materials source menu missing")
 	}
@@ -233,8 +231,8 @@ func TestMaterialsReadingContextAndEmptyReader(t *testing.T) {
 	closeMarkdownPreviewState(s.materialsUnit.state.markdown)
 	empty := newReadonlyMarkdownState("empty", "", nil)
 	defer closeMarkdownPreviewState(empty)
-	tt = ui.NewTester(func(c *ui.Context) { s.renderReadonlyMarkdownReader(c, setTheme(c, false), empty) }, 420, 300)
-	tt.RightClickAt(200, 150)
+	tt = ui.NewTester(func() { s.renderReadonlyMarkdownReader(setTheme(false), empty) }, 420, 300)
+	tt.RightClickAt(ui.Point{X: 200, Y: 150})
 	if !slices.Contains(tt.Menu(), "查看 Markdown 源码") {
 		t.Fatalf("empty reader lost actions %q", tt.Menu())
 	}

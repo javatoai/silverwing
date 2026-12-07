@@ -51,13 +51,13 @@ func TestLiveCodeTailEOFLocationsTypeWhereTheNativeCaretIsShown(t *testing.T) {
 					view.Key(ui.Ctrl, ui.KeyEnd)
 				} else {
 					if route == "source-roundtrip" {
-						s.SourceMode = true
+						s.SetSourceMode(true)
 						view.Frame()
 					}
 					s.SetSelection(len(logical), len(logical))
 					view.Frame()
 					if route == "source-roundtrip" {
-						s.SourceMode = false
+						s.SetSourceMode(false)
 						view.Frame()
 					}
 				}

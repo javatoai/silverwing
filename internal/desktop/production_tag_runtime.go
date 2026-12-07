@@ -8,6 +8,8 @@ import (
 
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/production"
+
+	"github.com/egoist/mygo/ui"
 )
 
 type productionTagRuntime struct {
@@ -56,6 +58,32 @@ func (s *app) observeProductionTagRuntimeNavigation(state *productionUIState) {
 			state.clearProductionTagRuntime()
 		}
 	}
+}
+
+type productionTagRuntimeKey struct {
+	batchID, home, profile, scope string
+	target                        production.Target
+	history                       *productionHistoryDialog
+}
+
+func (s *app) watchProductionTagRuntime(state *productionUIState) {
+	changed := s.productionPresentationState().changed
+	ui.Watch(func() productionTagRuntimeKey {
+		changed.Get()
+		batch, history := s.visibleProductionTagBatch(state)
+		if batch == nil || len(batch.Tags) == 0 {
+			return productionTagRuntimeKey{}
+		}
+		return productionTagRuntimeKey{batch.ID, s.snapshot.Home, s.snapshot.ProfileID, state.configScope, batch.Target, history}
+	}, func(key, _ productionTagRuntimeKey) {
+		s.observeProductionTagRuntimeNavigation(state)
+		if key.batchID == "" {
+			return
+		}
+		if batch, _ := s.visibleProductionTagBatch(state); batch != nil {
+			s.productionTagRuntimeFor(*batch, false)
+		}
+	})
 }
 
 func (s *app) productionTagRuntimeFor(b production.Batch, refresh bool) *productionTagRuntime {

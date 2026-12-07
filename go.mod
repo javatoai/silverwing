@@ -4,12 +4,12 @@ go 1.27.3
 
 tool github.com/egoist/mygo/cmd/mygo
 
-// v0.10.0 with the native patches documented in third_party/MYGO-PATCHES.md.
+// v1.0.0-beta.2 with the native patches documented in third_party/MYGO-PATCHES.md.
 replace github.com/egoist/mygo => ./third_party/mygo
 
 require (
 	github.com/ebitengine/purego v0.11.1
-	github.com/egoist/mygo v0.10.0
+	github.com/egoist/mygo v1.0.0-beta.2
 	github.com/go-text/typesetting v0.3.5
 	github.com/makiuchi-d/gozxing v0.1.1
 	github.com/yuin/goldmark v1.8.6

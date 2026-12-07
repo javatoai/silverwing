@@ -34,7 +34,7 @@ type uatBatchReleaseDialog struct {
 	targets         []uatBatchTarget
 	rows            []uatBatchRowOutcome
 	failure         string
-	scroll          ui.ScrollState
+	scroll          *ui.ScrollState
 }
 
 func (s *app) tagBatchReleaseScope(groupID string) uatBatchScope {
@@ -121,7 +121,9 @@ func (s *app) openUATBatchDialog(d *uatBatchReleaseDialog) {
 	s.closeGenbuReadDialogs()
 	s.leaveLinkedTaskServices()
 	d.open = true
+	d.scroll = ui.NewScrollState()
 	s.taskServicesUnit.uatBatchDialog = d
+	s.refreshDesktop()
 }
 
 func (s *app) closeUATBatchDialog(d *uatBatchReleaseDialog) {
@@ -143,6 +145,7 @@ func (d *uatBatchReleaseDialog) action(phase string, items []application.UATBatc
 }
 
 func (s *app) previewUATBatchRelease(d *uatBatchReleaseDialog) {
+	defer s.refreshDesktop()
 	if !s.uatBatchDialogCurrent(d) || d.completed || s.busy || s.taskServicesUnit.uatWriteRunning() || d.previewRequest != nil {
 		return
 	}

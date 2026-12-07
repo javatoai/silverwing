@@ -10,6 +10,7 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
@@ -111,7 +112,13 @@ func TestRequirementBodyHTMLSearchRefreshAndResourceIdentity(t *testing.T) {
 	}
 	s.closeRequirementMarkdownFind(reader)
 	scroll := readonlyMarkdownReaderScroll(controller, false)
-	scroll.Y = 123
+	scrollView := ui.NewTester(func() {
+		ui.ScrollView().TrackScroll(scroll).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Box().Style(style.Width(style.Fill), style.Height(640))
+		})
+	}, 300, 220)
+	scroll.ScrollTo(0, 123)
+	scrollView.Frame()
 	controller.sourceMode = true
 	s.prepareRequirementMarkdownReader(reader)
 	if !state.sourceMode || state.doc.Source() != source {
@@ -120,13 +127,13 @@ func TestRequirementBodyHTMLSearchRefreshAndResourceIdentity(t *testing.T) {
 	controller.sourceMode = false
 	s.prepareRequirementMarkdownReader(reader)
 	s.updateRequirementReaderBody(reader, body)
-	if ensureFrameworkMarkdown(state) != native || state.doc != doc || readonlyMarkdownReaderScroll(controller, false) != scroll || scroll.Y != 123 {
+	if ensureFrameworkMarkdown(state) != native || state.doc != doc || readonlyMarkdownReaderScroll(controller, false) != scroll || scroll.Y() != 123 {
 		t.Fatal("unchanged refresh/source toggle replaced the projection, document, or reading position")
 	}
 	other := s.requirementReader("b", "https://project.feishu.cn/test/story/detail/456")
 	s.updateRequirementReaderBody(other, application.RequirementContent{Body: "另一个需求 <span>OTHER</span>"})
 	s.prepareRequirementMarkdownReader(other)
-	if other.bodyMarkdown == state || ensureFrameworkMarkdown(other.bodyMarkdown) == native || scroll.Y != 123 {
+	if other.bodyMarkdown == state || ensureFrameworkMarkdown(other.bodyMarkdown) == native || scroll.Y() != 123 {
 		t.Fatal("switching requirements shared body projection or reading state")
 	}
 	body.Body, body.Generation = strings.Replace(source, "needle一", "NEW", 1), "two"
@@ -157,10 +164,10 @@ func TestRequirementBodyHTMLNativeMarkdownRenderingAndCopy(t *testing.T) {
 				t.Cleanup(s.requirementUnit.closeRequirementReaders)
 				s.updateRequirementReaderBody(reader, application.RequirementContent{Body: source})
 				state := reader.bodyMarkdown
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Column(c).Fill().Padding(16).Children(func() { s.renderMarkdownPreview(c, p, state) })
-				}, width, 1100)
+				tester := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16)).Children(func() { s.renderMarkdownPreview(p, state) })
+				}, float32(width), 1100)
 				tester.SetLocale("zh-Hans")
 				for _, text := range []string{"需求正文", "订单号：ORDER-001", "1.", "列表中文", "CARD-002", "需求链接", "<span>代码标签</span>", "<span>代码原文</span>", "<span>保留标签</span>", "<spanish>原样</spanish>", `<span title="未闭合`} {
 					if !tester.HasText(text) {
@@ -178,7 +185,7 @@ func TestRequirementBodyHTMLNativeMarkdownRenderingAndCopy(t *testing.T) {
 				if !ok {
 					t.Fatal("body paragraph missing")
 				}
-				tester.ClickAt(paragraph.X+2, paragraph.Y+paragraph.H/2)
+				tester.ClickAt(ui.Point{X: paragraph.X + 2, Y: paragraph.Y + paragraph.H/2})
 				tester.Key(ui.Cmd|ui.Shift, ui.KeyC)
 				if tester.Clipboard() != source {
 					t.Fatal("copy Markdown source changed original HTML")
@@ -260,9 +267,9 @@ func TestRequirementBodyHTMLTableNativeRenderingAndCopy(t *testing.T) {
 		t.Fatal("source search lost the original table tags")
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill().Padding(16).Children(func() { s.renderMarkdownPreview(c, p, state) })
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16)).Children(func() { s.renderMarkdownPreview(p, state) })
 	}, 960, 850)
 	tester.SetLocale("zh-Hans")
 	for _, label := range []string{longCell, "处理步骤", codeSample} {
@@ -280,7 +287,7 @@ func TestRequirementBodyHTMLTableNativeRenderingAndCopy(t *testing.T) {
 	if !ok {
 		t.Fatal("heading above the table was lost")
 	}
-	tester.ClickAt(title.X+2, title.Y+title.H/2)
+	tester.ClickAt(ui.Point{X: title.X + 2, Y: title.Y + title.H/2})
 	tester.Key(ui.Cmd|ui.Shift, ui.KeyC)
 	if got := tester.Clipboard(); got != source {
 		t.Fatalf("copy Markdown source changed HTML table or line endings: %q", got)

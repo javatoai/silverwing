@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	md "github.com/egoist/mygo/ui/markdown"
 )
@@ -22,7 +23,7 @@ func TestReaderFindArrowClicksWrapBeforeSourceAndRenderedLookups(t *testing.T) {
 				defer state.Close()
 				state.SetMode(mode)
 				state.Find().Query, state.Find().Open = "needle", true
-				view := ui.NewTester(func(c *ui.Context) { MarkdownReader(c, state, ReaderOptions{}).Fill() }, 600, 320)
+				view := ui.NewTester(func() { MarkdownReader(state, ReaderOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 600, 320)
 				want := 0
 				for _, arrow := range []string{"上一个", "下一个", "下一个", "下一个", "下一个", "上一个"} {
 					if count > 0 {
@@ -48,6 +49,7 @@ func TestReaderFindArrowClicksWrapBeforeSourceAndRenderedLookups(t *testing.T) {
 				// Hosts can mutate Current directly between frames as well.
 				for _, current := range []int{-100, 100} {
 					state.Find().Current = current
+					state.Find().Refresh()
 					view.Frame()
 					if count == 0 && state.Find().Current != 0 || count > 0 && (state.Find().Current < 0 || state.Find().Current >= count) {
 						t.Fatalf("invalid direct current survived: %d", state.Find().Current)
@@ -68,10 +70,10 @@ func TestSharedReaderFindArrowRevealsDestinationViewport(t *testing.T) {
 			second.SetMode(mode)
 			find := &FindController{Query: "needle", Open: true}
 			var firstBounds, secondBounds ui.Rect
-			view := ui.NewTester(func(c *ui.Context) {
-				ui.Row(c).Fill().Children(func() {
-					MarkdownReader(c, first, ReaderOptions{Find: find}).Grow(1).Draw(func(_ *ui.Painter, r ui.Rect) { firstBounds = r })
-					MarkdownReader(c, second, ReaderOptions{Find: find}).Grow(1).Draw(func(_ *ui.Painter, r ui.Rect) { secondBounds = r })
+			view := ui.NewTester(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					MarkdownReader(first, ReaderOptions{Find: find}).Style(s.Grow(1)).Draw(func(_ *ui.Painter, r ui.Rect) { firstBounds = r })
+					MarkdownReader(second, ReaderOptions{Find: find}).Style(s.Grow(1)).Draw(func(_ *ui.Painter, r ui.Rect) { secondBounds = r })
 				})
 			}, 900, 360)
 			if err := view.Click("下一个"); err != nil {
@@ -84,7 +86,7 @@ func TestSharedReaderFindArrowRevealsDestinationViewport(t *testing.T) {
 				if second.sourceView.SelectedText() != "needle" || second.sourceView.ScrollY() <= 0 {
 					t.Fatalf("destination source did not reveal: selected=%q, scroll=%v", second.sourceView.SelectedText(), second.sourceView.ScrollY())
 				}
-			} else if second.scroll.Y <= 0 {
+			} else if second.scroll.Y() <= 0 {
 				t.Fatal("destination reader did not scroll to its shared match")
 			}
 			if find.reveal {
@@ -92,15 +94,15 @@ func TestSharedReaderFindArrowRevealsDestinationViewport(t *testing.T) {
 			}
 			// The second reader's Previous button targets a reader already built
 			// earlier in the frame. It must schedule that reader's reveal too.
-			first.scroll.Y = 0
+			first.scroll.ScrollTo(0, 0)
 			view.Frame()
 			previous, ok := view.Find("上一个")
 			if !ok {
 				t.Fatal("missing previous button")
 			}
-			view.ClickAt(previous.X-firstBounds.X+secondBounds.X+previous.W/2, previous.Y+previous.H/2)
-			if find.Current != 0 || first.scroll.Y <= 0 || find.reveal {
-				t.Fatalf("earlier destination was not revealed: current=%d scroll=%v pending=%t", find.Current, first.scroll.Y, find.reveal)
+			view.ClickAt(ui.Point{X: previous.X - firstBounds.X + secondBounds.X + previous.W/2, Y: previous.Y + previous.H/2})
+			if find.Current != 0 || first.scroll.Y() <= 0 || find.reveal {
+				t.Fatalf("earlier destination was not revealed: current=%d scroll=%v pending=%t", find.Current, first.scroll.Y(), find.reveal)
 			}
 		})
 	}
@@ -111,7 +113,7 @@ func TestReaderZoomResolvesDefaultAndPartialThemeWithoutMutatingHost(t *testing.
 		t.Run(kind, func(t *testing.T) {
 			state := NewReaderState(Document{ID: "zoom", Source: "zoomed body"})
 			defer state.Close()
-			partial := &md.Theme{Link: ui.Hex("#a12345"), Text: ui.Hex("#163452")}
+			partial := &md.Theme{Link: s.Hex("#a12345"), Text: s.Hex("#163452")}
 			options := ReaderOptions{}
 			baseSize := float32(20)
 			switch kind {
@@ -124,17 +126,18 @@ func TestReaderZoomResolvesDefaultAndPartialThemeWithoutMutatingHost(t *testing.
 				baseSize, options.Theme = 18, partial
 			}
 			original := *partial
-			view := ui.NewTester(func(c *ui.Context) {
+			view := ui.NewTester(func() {
+				c := ui.Current()
 				theme := *c.Theme()
 				theme.FontSize = 20
 				c.SetTheme(&theme)
-				MarkdownReader(c, state, options).Fill()
+				MarkdownReader(state, options).Style(s.Width(s.Fill), s.Height(s.Fill))
 			}, 600, 320)
 			before, ok := view.Find("zoomed body")
 			if !ok {
 				t.Fatal("missing zoom fixture")
 			}
-			view.ScrollWith(ui.Ctrl, 100, 100, 0, -20)
+			view.Wheel(ui.Point{X: 100, Y: 100}, 0, -20, false, ui.Ctrl)
 			after, _ := view.Find("zoomed body")
 			if state.zoom <= 1 || state.native.Theme == nil || math.Abs(float64(state.native.Theme.FontSize-baseSize*state.zoom)) > .01 || after.H <= before.H {
 				t.Fatalf("zoom did not scale resolved font: zoom=%v theme=%+v before=%+v after=%+v", state.zoom, state.native.Theme, before, after)
@@ -154,23 +157,24 @@ func TestReaderSourceZoomPrecedesNativeScrollAndPersistsIntoPreview(t *testing.T
 	state := NewReaderState(Document{ID: "source-zoom", Source: source})
 	defer state.Close()
 	state.SetMode(Source)
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
+		c := ui.Current()
 		theme := *c.Theme()
 		theme.FontSize = 20
 		c.SetTheme(&theme)
-		MarkdownReader(c, state, ReaderOptions{}).Fill()
+		MarkdownReader(state, ReaderOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 650, 350)
 	state.sourceView.SetScrollY(100)
 	view.Frame()
 	if state.sourceView.ScrollY() <= 0 {
 		t.Fatal("fixture did not reach a scrollable native source editor")
 	}
-	view.ScrollWith(ui.Ctrl, 100, 100, 0, 20)
+	view.Wheel(ui.Point{X: 100, Y: 100}, 0, 20, false, ui.Ctrl)
 	if math.Abs(float64(state.zoom-.9)) > .01 || math.Abs(float64(state.sourceView.Font.Size-14*.9)) > .01 {
 		t.Fatalf("native scrolling consumed Ctrl-wheel before zoom: zoom=%v font=%v", state.zoom, state.sourceView.Font.Size)
 	}
 	beforeScroll := state.sourceView.ScrollY()
-	view.ScrollWith(0, 100, 100, 0, 40)
+	view.Scroll(ui.Point{X: 100, Y: 100}, 0, 40)
 	if state.sourceView.ScrollY() <= beforeScroll || math.Abs(float64(state.zoom-.9)) > .01 {
 		t.Fatalf("ordinary source scrolling changed: before=%v after=%v zoom=%v", beforeScroll, state.sourceView.ScrollY(), state.zoom)
 	}
@@ -190,9 +194,9 @@ func TestReaderFillsRowCrossAxisOnlyForFullComponent(t *testing.T) {
 			state := NewReaderState(Document{ID: "row", Source: "short body"})
 			defer state.Close()
 			var bounds ui.Rect
-			view := ui.NewTester(func(c *ui.Context) {
-				ui.Row(c).Fill().Children(func() {
-					MarkdownReader(c, state, ReaderOptions{ContentOnly: contentOnly}).Grow(1).Draw(func(_ *ui.Painter, r ui.Rect) { bounds = r })
+			view := ui.NewTester(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					MarkdownReader(state, ReaderOptions{ContentOnly: contentOnly}).Style(s.Grow(1)).Draw(func(_ *ui.Painter, r ui.Rect) { bounds = r })
 				})
 			}, 600, 400)
 			if contentOnly {

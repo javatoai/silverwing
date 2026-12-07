@@ -86,6 +86,7 @@ func TestTaskDirectoryCollisionFeedbackAndCreatedWarning(t *testing.T) {
 		t.Run(map[bool]string{true: "dark", false: "light"}[dark], func(t *testing.T) {
 			s, tester := taskCreationCompactFixture(t, 960, dark, 1)
 			s.taskUnit.state.taskCreation.directoryCheck = taskCreationDirectoryState{signature: s.taskCreationDirectorySignature(), message: taskCreationDirectoryOccupied}
+			tester.Publish()
 			tester.Frame()
 			if !tester.HasText(taskCreationDirectoryOccupied) {
 				t.Fatal("collision warning missing")
@@ -100,9 +101,9 @@ func TestTaskDirectoryCollisionFeedbackAndCreatedWarning(t *testing.T) {
 			if s.dialogOpen || s.taskUnit.state.taskCreation != nil || s.lastError != "" || s.taskUnit.state.taskCreationWarning == "" {
 				t.Fatal("committed create left a retryable creation form")
 			}
-			ui.NewTester(func(c *ui.Context) {
-				s.renderOperationNotifications(c)
-				ui.ToastViewportBase(c, func(_ ui.Element, items []ui.Toast) { toasts = append([]ui.Toast(nil), items...) })
+			ui.NewTester(func() {
+				s.renderOperationNotifications()
+				ui.ToastViewportBase(func(ui.Element) {}, func(part ui.ToastParts) { toasts = append(toasts, part.Toast) })
 			}, 960, 800)
 			found := false
 			for _, toast := range toasts {

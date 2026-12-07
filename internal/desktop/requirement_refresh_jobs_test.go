@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -22,6 +23,7 @@ func (*refreshTestWindow) IsDestroyed() bool { return false }
 type refreshTestBackend struct {
 	calls                        chan application.Action
 	gate                         chan struct{}
+	metadataStatus               string
 	metadataError, commentsError bool
 }
 
@@ -37,7 +39,7 @@ func (b *refreshTestBackend) Dispatch(ctx context.Context, a application.Action)
 			return application.ActionResult{}, ctx.Err()
 		}
 	}
-	title, status := "updated B", "Done"
+	title, status := "updated B", firstNonEmpty(b.metadataStatus, "Done")
 	switch a.Kind {
 	case "requirements.metadata":
 		data := application.RequirementMetadata{ID: "102", ProjectKey: "project-a", Type: "userstory", Title: &title, Status: &status, FetchedAt: 200, WorkItem: &domain.ParticipatedWorkItem{Title: title, Status: &status, Developers: []domain.RequirementPerson{{Name: "new dev"}}, QCOwners: []domain.RequirementPerson{{Name: "new test"}}}, SprintEstimates: map[string]application.RequirementSprintEstimate{"project-a:900": {Days: refreshTestString("5"), FetchedAt: 200}}}
@@ -105,10 +107,10 @@ func TestRequirementRefreshContextMenuCoalescesAndSurvivesPageSwitch(t *testing.
 		r := s.requirementReader(taskID, s.requirementUnit.state.requirements[1].URL)
 		s.updateRequirementReaderBody(r, application.RequirementContent{Body: "old body", Generation: "old"})
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			for _, item := range s.requirementUnit.state.requirements {
-				s.requirementListItem(c, setTheme(c, false), item, false)
+				s.requirementListItem(setTheme(false), item, false)
 			}
 		})
 	}, 240, 260)

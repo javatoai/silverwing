@@ -8,6 +8,7 @@ import (
 
 	markdownui "silverwing-go/internal/ui/markdown"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	md "github.com/egoist/mygo/ui/markdown"
 )
@@ -132,7 +133,16 @@ func transientMarkdownTheme(p palette) *md.Theme {
 	return &md.Theme{Font: markdownSansFontFamily, FontSize: 15, LineHeight: 1.6,
 		Text: p.text, Muted: p.muted, Link: p.blue, Strong: p.text, Code: p.text, CodeFont: "monospace",
 		CodeBackground: p.soft, CodeBlockBackground: p.soft, CodeBlockBorder: p.line,
-		CodeColors: textEditorTheme(p), TableBorder: p.line, TableHeader: p.soft, QuoteBar: p.line, QuoteText: p.muted}
+		CodeColors: markdownCodeColors(p), TableBorder: p.line, TableHeader: p.soft, QuoteBar: p.line, QuoteText: p.muted}
+}
+
+func markdownCodeColors(p palette) *md.CodeColors {
+	editorTheme := textEditorTheme(p)
+	theme := &md.CodeColors{Text: editorTheme.Text}
+	for index, token := range editorTheme.Tokens {
+		theme.Tokens[index] = md.TokenStyle{Color: token.Color, Italic: token.Italic, Bold: token.Bold}
+	}
+	return theme
 }
 
 func (s *app) transientMarkdownReaderOptions(p palette, onError func(error)) markdownui.ReaderOptions {
@@ -145,18 +155,21 @@ func (s *app) transientMarkdownReaderOptions(p palette, onError func(error)) mar
 	}}
 }
 
-func (s *app) renderTransientMarkdown(c *ui.Context, p palette, draft *transientMarkdownDraft, current func() bool, save func(), labelText string, height float32) {
+func (s *app) renderTransientMarkdown(p palette, draft *transientMarkdownDraft, current func() bool, save func(), labelText string, height float32) {
 	if err := draft.syncExternal(); err != nil {
 		draft.error = err.Error()
 	}
-	ui.Column(c).FillWidth().MinWidth(0).Height(height).Padding(10).Gap(6).Background(p.surface).Border(1, p.line).Radius(8).Children(func() {
-		if draft.error != "" {
-			label(c, draft.error, 11, p.amber).FillWidth().Wrap()
-		}
-		markdownui.MarkdownEditor(c, draft.editor, markdownui.EditorOptions{
+	errorText := ui.NewSignal(draft.error)
+	publishError := func() { errorText.Set(draft.error) }
+	ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Height(height), style.Padding(10), style.Gap(6), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8)).Children(func() {
+		ui.Show(func() bool { return errorText.Get() != "" }, func() {
+			ui.Text(errorText).Style(style.FontSize(11), style.TextColor(p.amber), style.Width(style.Fill), style.Wrap(true))
+		})
+		markdownui.MarkdownEditor(draft.editor, markdownui.EditorOptions{
 			ReaderOptions: s.transientMarkdownReaderOptions(p, func(err error) {
 				if err != nil && current() {
 					draft.error = err.Error()
+					publishError()
 				}
 			}),
 			Label: labelText, ReadClipboard: s.markdownClipboardContent,
@@ -164,18 +177,24 @@ func (s *app) renderTransientMarkdown(c *ui.Context, p palette, draft *transient
 				if current() {
 					draft.error = ""
 					draft.commit(snapshot)
+					publishError()
 				}
 			},
 			OnSave: func(markdownui.Snapshot) {
-				if current() && draft.capture() == nil && save != nil {
+				if !current() {
+					return
+				}
+				err := draft.capture()
+				publishError()
+				if err == nil && save != nil {
 					save()
 				}
 			},
-		}).Grow(1).FillWidth().MinHeight(0)
+		}).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
 	})
 }
 
-func (s *app) renderActionFormMarkdown(c *ui.Context, p palette, field *formField) bool {
+func (s *app) renderActionFormMarkdown(p palette, field *formField) bool {
 	if field.format == formFieldPlain {
 		return false
 	}
@@ -205,7 +224,7 @@ func (s *app) renderActionFormMarkdown(c *ui.Context, p palette, field *formFiel
 	current := func() bool {
 		return s.dialogOpen && s.form.markdown == owner && owner.drafts[field.key] == draft && draft.active
 	}
-	s.renderTransientMarkdown(c, p, draft, current, s.submitForm, field.label+" Markdown 编辑区", 240)
+	s.renderTransientMarkdown(p, draft, current, s.submitForm, field.label+" Markdown 编辑区", 240)
 	return true
 }
 

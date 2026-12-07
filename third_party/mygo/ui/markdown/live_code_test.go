@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"github.com/egoist/mygo/style"
 	"strings"
 	"testing"
 
@@ -58,7 +59,7 @@ func TestLiveCodeCardPointerTypingHighlightAndExactUndo(t *testing.T) {
 	for _, run := range s.runs {
 		if strings.Contains(run.text, "SELECT") {
 			for _, span := range run.spans {
-				if strings.Contains(span.Text, "SELECT") && span.Color != s.view.th.CodeColors.Text {
+				if strings.Contains(span.Text, "SELECT") && style.Resolve(span.Style).TextColor() != s.view.th.CodeColors.Text {
 					highlighted = true
 				}
 			}
@@ -286,14 +287,14 @@ func TestLiveCodeReadOnlySourceModeAndCrossBlockSelection(t *testing.T) {
 		t.Fatal("read-only language mutation was accepted")
 	}
 	s, view = liveTester(source, strings.Index(normalizedText(source), "SELECT"), EditorOptions{InPlaceCode: true})
-	s.SourceMode = true
+	s.SetSourceMode(true)
 	view.Frame()
 	if !view.HasText("```sql") || view.HasText("代码语言") {
 		t.Fatal("source mode did not show the complete original source")
 	}
 	view.Key(0, ui.KeyEnd)
 	view.Type(" -- source")
-	s.SourceMode = false
+	s.SetSourceMode(false)
 	view.Frame()
 	assertLiveCodeCard(t, s, view, "SELECT 1; -- source")
 	view.Command("undo")
@@ -326,8 +327,8 @@ func TestLiveCodeCustomHooksLegacyDefaultAndChunkBoundaries(t *testing.T) {
 		t.Fatal("zero-value SDK options changed their legacy source activation")
 	}
 	wrapped := 0
-	options := &Options{CodeBlock: func(c *ui.Context, block *CodeBlockView) { wrapped++; DefaultCodeBlock(c, block) },
-		Code: map[string]func(*ui.Context, *CodeBlockView){"mermaid": func(c *ui.Context, _ *CodeBlockView) { ui.Text(c, "Custom diagram") }}}
+	options := &Options{CodeBlock: func(block *CodeBlockView) { wrapped++; DefaultCodeBlock(block) },
+		Code: map[string]func(*CodeBlockView){"mermaid": func(_ *CodeBlockView) { ui.Text("Custom diagram") }}}
 	s, view := liveTester(source+"\n\n```mermaid\ngraph LR\nA-->B\n```", 0, EditorOptions{InPlaceCode: true, Options: options})
 	assertLiveCodeCard(t, s, view, "SELECT 1;")
 	if wrapped == 0 || !view.HasText("Custom diagram") {

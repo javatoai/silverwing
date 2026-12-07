@@ -41,7 +41,7 @@ func tagBuildSelectionFixture(t *testing.T, width int, dark bool) (*app, *tagBui
 	if s.releaseUnit.state.tagBuild == nil {
 		t.Fatal("fixture did not open batch selection")
 	}
-	tester := ui.NewTester(func(c *ui.Context) { s.renderTagBuildDialog(c, setTheme(c, dark)) }, width, 760)
+	tester := ui.NewTester(func() { s.renderTagBuildDialog(setTheme(dark)) }, float32(width), 760)
 	return s, s.releaseUnit.state.tagBuild, tester
 }
 
@@ -56,7 +56,7 @@ func TestTagBuildWholeRowSelection(t *testing.T) {
 				}
 				pixel := func() color.RGBA { return tester.Image().RGBAAt(int(row.X+row.W-4), int(row.Y+row.H/2)) }
 				idle := pixel()
-				tester.Move(row.X+row.W-4, row.Y+row.H/2)
+				tester.MoveTo(ui.Point{X: row.X + row.W - 4, Y: row.Y + row.H/2})
 				if pixel() == idle {
 					t.Fatal("row padding lacks hover feedback")
 				}
@@ -71,12 +71,12 @@ func TestTagBuildWholeRowSelection(t *testing.T) {
 					t.Fatal("selected row lacks theme feedback")
 				}
 				// The empty right padding is part of the same native checkbox.
-				tester.ClickAt(row.X+row.W-4, row.Y+row.H/2)
+				tester.ClickAt(ui.Point{X: row.X + row.W - 4, Y: row.Y + row.H/2})
 				if len(state.Selected) != 0 {
 					t.Fatal("blank row area must cancel selection exactly once")
 				}
 				// Native checkbox box: 8 DIP padding, 16 DIP box.
-				tester.ClickAt(row.X+16, row.Y+row.H/2)
+				tester.ClickAt(ui.Point{X: row.X + 16, Y: row.Y + row.H/2})
 				if !state.Selected["service:api"] || len(state.Selected) != 1 {
 					t.Fatal("checkbox click double-toggled or selected another module")
 				}
@@ -88,6 +88,7 @@ func TestTagBuildWholeRowSelection(t *testing.T) {
 					t.Fatal("Space must cancel the focused row selection")
 				}
 				state.Workspaces[0], state.Workspaces[1] = state.Workspaces[1], state.Workspaces[0]
+				publishTagTestState(s)
 				tester.Frame()
 				if !tester.Focused("选择构建 api") {
 					t.Fatal("focus followed a list index instead of the stable module key")
@@ -97,6 +98,7 @@ func TestTagBuildWholeRowSelection(t *testing.T) {
 					t.Fatal("reordered row keyboard input selected the wrong module")
 				}
 				s.busy = true // An unrelated operation does not own Tag selection.
+				publishTagTestState(s)
 				tester.Frame()
 				if err := tester.Click("选择构建 job"); err != nil {
 					t.Fatal(err)
@@ -121,6 +123,7 @@ func TestTagBuildWholeRowSelection(t *testing.T) {
 				}
 				scope := s.tagJobScope()
 				s.tagJobView(scope).snapshot = application.TagJobSnapshot{Scope: scope, ID: "fixture-job", Busy: true, Items: []application.TagJobItem{{ServiceID: "service", ModuleID: "api", WorkspacePath: s.taskUnit.currentTask().workspaces[0].Path, Busy: true}}}
+				publishTagTestState(s)
 				tester.Frame()
 				if err := tester.Click("选择构建 api"); err != nil {
 					t.Fatal(err)

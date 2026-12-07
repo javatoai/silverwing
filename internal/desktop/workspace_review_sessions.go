@@ -26,7 +26,7 @@ type workspaceReviewReadingState struct {
 	ContextOnly         bool
 	FileView            string
 	ExpandedDirectories map[string]bool
-	FileScrolls         map[string]ui.ScrollState
+	FileScrolls         map[string]ui.Point
 }
 
 func workspaceReviewRepositoryKey(home, path string) string {
@@ -137,21 +137,26 @@ func cloneBoolMap(values map[string]bool) map[string]bool {
 	return cloned
 }
 
-func cloneFileScrollValueMap(values map[string]*ui.ScrollState) map[string]ui.ScrollState {
-	cloned := make(map[string]ui.ScrollState, len(values))
+func cloneFileScrollValueMap(values map[string]*ui.ScrollState) map[string]ui.Point {
+	cloned := make(map[string]ui.Point, len(values))
 	for key, value := range values {
 		if value != nil {
-			cloned[key] = *value
+			x, y, pending := value.PendingScroll()
+			if !pending {
+				x, y = value.X(), value.Y()
+			}
+			cloned[key] = ui.Point{X: x, Y: y}
 		}
 	}
 	return cloned
 }
 
-func cloneFileScrollMap(values map[string]ui.ScrollState) map[string]*ui.ScrollState {
+func cloneFileScrollMap(values map[string]ui.Point) map[string]*ui.ScrollState {
 	cloned := make(map[string]*ui.ScrollState, len(values))
 	for key, value := range values {
-		copy := value
-		cloned[key] = &copy
+		scroll := ui.NewScrollState()
+		scroll.ScrollTo(value.X, value.Y)
+		cloned[key] = scroll
 	}
 	return cloned
 }

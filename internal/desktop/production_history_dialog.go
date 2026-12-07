@@ -6,6 +6,7 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/production"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,7 +22,7 @@ type productionHistoryDialog struct {
 	SelectedBatchID            string
 	selectedTarget             production.Target
 	DetailError, DetailMessage string
-	ListScroll                 ui.ScrollState
+	ListScroll                 *ui.ScrollState
 	request                    *productionWorker
 	readOnly                   bool
 }
@@ -202,82 +203,118 @@ func (s *app) finishProductionHistoryRequest(d *productionHistoryDialog, action 
 	s.lastMessage = firstNonEmpty(result.Message, "本地批次记录已删除")
 }
 
-func (s *app) renderProductionHistoryDialog(c *ui.Context, p palette) {
-	state := s.releaseUnit.state.production
-	if state == nil || state.historyDialog == nil {
-		return
-	}
-	d := state.historyDialog
-	defer s.observeProductionTagRuntimeNavigation(state)
-	if !s.productionHistoryCurrent(d) {
-		s.closeProductionHistory(d)
-		return
-	}
-	batch := s.productionHistoryDetail(d)
-	blocked := d.View.Busy || s.confirmationDialog != nil
-	width, height := c.Size()
-	drawerWidth := min(float32(530), width*.68)
-	if width <= 700 {
-		drawerWidth = width
-	}
-	dialog := ui.DialogBase(c.Key("production-history-dialog"), &d.Open, func(backdrop, panel ui.Element) {
-		backdrop.Row().Justify(ui.End).AlignItems(ui.Stretch).Background(ui.RGBA(0, 0, 0, .16))
-		panel.Width(max(1, drawerWidth)).Height(max(1, height)).MinWidth(0).MinHeight(0).Shrink(0).
-			Padding(16).Gap(12).Background(p.surface).BorderWidth(0, 0, 0, 1).BorderColor(p.line).
-			Label("历史批次抽屉").Description(d.ServiceName)
-		panel.Children(func() {
-			ui.Row(c).FillWidth().MinWidth(0).Gap(8).Shrink(0).AlignItems(ui.Center).Children(func() {
-				if batch != nil && iconButtonDisabled(c, "production-history-back", "chevron-left", "返回历史批次", p, blocked).Clicked() {
-					d.SelectedBatchID = ""
-					batch = nil
-				}
-				ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-					title := "历史批次"
-					if batch != nil {
-						title = productionHistoryTitle(*batch)
-					}
-					label(c, title, 17, p.text).FontWeight(600).SingleLine().Tooltip(title)
-					label(c, d.ServiceName, 12, p.muted).SingleLine().Tooltip(d.ServiceName)
-				})
-				if iconButtonDisabled(c, "production-history-close", "close", "关闭", p, s.confirmationDialog != nil).AutoFocus().Clicked() {
-					d.Open = false
-				}
-			})
-			ui.Divider(c)
-			if batch == nil {
-				s.renderProductionHistoryList(c, p, d, blocked)
-			} else {
-				s.renderProductionHistoryDetail(c, p, d, *batch, blocked)
+func (s *app) renderProductionHistoryDialog(p palette) {
+	c := ui.Current()
+	state := s.ensureProduction()
+	changed := s.productionPresentationState().changed
+	ui.DynamicOn(func() *productionHistoryDialog {
+		changed.Get()
+		if d := state.historyDialog; s.productionHistoryCurrent(d) {
+			return d
+		}
+		return nil
+	}, func(d *productionHistoryDialog) {
+		if d == nil {
+			return
+		}
+		if d.ListScroll == nil {
+			d.ListScroll = ui.NewScrollState()
+		}
+		open := ui.NewSignal(true)
+		closeDialog := s.productionAction(func() { s.closeProductionHistory(d) })
+		ui.Watch(open.Get, func(open, wasOpen bool) {
+			if !open && wasOpen {
+				closeDialog()
 			}
 		})
+		drawerWidth := func() style.Length {
+			width := c.Size().Get().Width
+			if width <= 700 {
+				return style.Px(max(1, width))
+			}
+			return style.Px(max(1, min(float32(530), width*.68)))
+		}
+		ui.DialogBase(open, func(backdrop, panel ui.Element) {
+			backdrop.Style(style.Direction(style.Horizontal), style.Justify(style.End), style.Align(style.Stretch), style.Background(style.RGBA(0, 0, 0, .16)))
+			panel.Key("production-history-dialog").Style(style.Width(drawerWidth),
+				style.Height(func() style.Length { return style.Px(max(1, c.Size().Get().Height)) }),
+				style.MinWidth(0), style.MinHeight(0), style.NoShrink(true), style.Padding(16), style.Gap(12),
+				style.Background(p.surface), style.BorderWidth(0, 0, 0, 1), style.BorderColor(p.line)).
+				Label("历史批次抽屉").Description(d.ServiceName)
+			panel.Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+					ui.Show(func() bool {
+						changed.Get()
+						return s.productionHistoryDetail(d) != nil
+					}, func() {
+						iconButton("production-history-back", "chevron-left", "返回历史批次", p).Disabled(func() bool {
+							changed.Get()
+							return d.View.Busy || s.productionConfirmationVisible()
+						}).OnClick(s.productionAction(func() {
+							d.SelectedBatchID = ""
+						}))
+					})
+					ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+						title := func() string {
+							changed.Get()
+							if b := s.productionHistoryDetail(d); b != nil {
+								return productionHistoryTitle(*b)
+							}
+							return "历史批次"
+						}
+						ui.Text(title).Style(style.FontSize(17), style.TextColor(p.text), style.FontWeight(600), style.SingleLine(true)).Tooltip(title)
+						label(d.ServiceName, 12, p.muted).Style(style.SingleLine(true)).Tooltip(d.ServiceName)
+					})
+					iconButton("production-history-close", "close", "关闭", p).AutoFocus().Disabled(func() bool {
+						changed.Get()
+						return s.productionConfirmationVisible()
+					}).OnClick(closeDialog)
+				})
+				ui.Divider()
+				ui.DynamicOn(func() string {
+					changed.Get()
+					if b := s.productionHistoryDetail(d); b != nil {
+						return b.ID
+					}
+					return ""
+				}, func(id string) {
+					if id == "" {
+						s.renderProductionHistoryList(p, d)
+					} else {
+						s.renderProductionHistoryDetail(p, d, id)
+					}
+				})
+			})
+		})
 	})
-	if dialog.Dismissed() || !d.Open {
-		s.closeProductionHistory(d)
-	}
 }
 
-func (s *app) renderProductionHistoryList(c *ui.Context, p palette, d *productionHistoryDialog, blocked bool) {
-	records := s.productionHistoryRecords(d)
-	ui.Scroll(c.Key("production-history-list")).Grow(1).FillWidth().MinWidth(0).MinHeight(0).
-		TrackScroll(&d.ListScroll).Gap(2).Label("历史批次列表").Children(func() {
-		switch {
-		case d.Loading:
-			label(c, "正在读取历史批次…", 13, p.muted).Padding(12, 0)
-		case d.Error != "":
-			label(c, "历史批次读取失败："+d.Error, 12, p.danger).FillWidth().Wrap().Selectable()
-			if productionButton(c, "production-history-retry", "重试", p, false, blocked) {
-				s.readProductionHistory(d)
-			}
-		case len(records) == 0:
-			label(c, "暂无历史批次", 13, p.muted).Padding(12, 0)
-		default:
-			for index, b := range records {
-				if index > 0 {
-					ui.Divider(c)
+func (s *app) renderProductionHistoryList(p palette, d *productionHistoryDialog) {
+	ui.ScrollView().Key("production-history-list").Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Gap(2)).TrackScroll(d.ListScroll).Label("历史批次列表").Children(func() {
+		ui.Dynamic(func() {
+			s.productionPresentationState().changed.Get()
+			records := s.productionHistoryRecords(d)
+			blocked := d.View.Busy || s.productionConfirmationVisible()
+
+			switch {
+			case d.Loading:
+				label("正在读取历史批次…", 13, p.muted).Style(style.Padding(12, 0))
+			case d.Error != "":
+				label("历史批次读取失败："+d.Error, 12, p.danger).Style(style.Width(style.Fill), style.Wrap(true)).Selectable()
+				productionButton("production-history-retry", "重试", p, false, blocked).OnClick(s.productionAction(func() {
+					s.readProductionHistory(d)
+				}))
+			case len(records) == 0:
+				label("暂无历史批次", 13, p.muted).Style(style.Padding(12, 0))
+			default:
+				for index, b := range records {
+					if index > 0 {
+						ui.Divider()
+					}
+					s.renderProductionHistoryRow(p, d, b, blocked)
 				}
-				s.renderProductionHistoryRow(c, p, d, b, blocked)
 			}
-		}
+		})
 	})
 }
 
@@ -306,90 +343,98 @@ func productionHistoryBuild(b production.Batch) string {
 	return productionTagBuildLabel(b.Tags[len(b.Tags)-1].Status.Build)
 }
 
-func (s *app) renderProductionHistoryRow(c *ui.Context, p palette, d *productionHistoryDialog, b production.Batch, blocked bool) {
+func (s *app) renderProductionHistoryRow(p palette, d *productionHistoryDialog, b production.Batch, blocked bool) {
 	name, timestamp := productionHistoryTitle(b), productionHistoryCreated(b)
 	build, description := "", timestamp
 	if !d.readOnly {
 		build = productionHistoryBuild(b)
 		description += "，" + build
 	}
-	ui.Column(c.Key("production-history-row-" + b.ID)).FillWidth().MinWidth(0).Gap(4).Children(func() {
-		ui.Row(c).FillWidth().MinWidth(0).Gap(4).AlignItems(ui.Center).Children(func() {
-			row := ui.ButtonBase(c.Key("production-history-view-"+b.ID)).Row().Grow(1).MinWidth(0).MinHeight(60).
-				Padding(8, 10).Gap(8).Radius(8).AlignItems(ui.Center).FocusRing(true).Label(name).
+	ui.Column().Key("production-history-row-"+b.ID).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(4), style.Align(style.Center)).Children(func() {
+			row := ui.ButtonBase().Key("production-history-view-"+b.ID).Style(style.Direction(style.Horizontal), style.Grow(1), style.MinWidth(0), style.MinHeight(60), style.Padding(8, 10), style.Gap(8), style.Radius(8), style.Align(style.Center)).FocusRing(true).Label(name).
 				Description(description).Disabled(blocked)
-			if row.Hovered() {
-				row.Background(p.soft)
-			}
+			row.Style(style.Hover(style.Background(p.soft)))
 			row.Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-					label(c, name, 13, p.text).FontWeight(600).SingleLine().Tooltip(name)
-					label(c, timestamp, 11, p.muted).SingleLine().Tooltip("创建时间")
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+					label(name, 13, p.text).Style(style.FontWeight(600), style.SingleLine(true)).Tooltip(name)
+					label(timestamp, 11, p.muted).Style(style.SingleLine(true)).Tooltip("创建时间")
 				})
 				if build != "" {
-					compactState(c, build, p)
+					compactState(build, p)
 				}
 			})
-			if row.Clicked() {
+			row.OnClick(s.productionAction(func() {
 				s.viewProductionHistory(d, b)
-			}
+			}))
 			if !d.readOnly {
-				miniButton(c, p, "production-history-more-"+b.ID, "more", "更多批次操作 · "+name, false).Shrink(0).Disabled(blocked).Menu(func(menu *ui.Menu) {
+				miniButton(p, "production-history-more-"+b.ID, "more", "更多批次操作 · "+name, false).Style(style.NoShrink(true)).Disabled(blocked).Menu(func(menu *ui.Menu) {
 					deleteLabel := "删除"
 					if d.RowErrors[b.ID] != "" {
 						deleteLabel = "重试删除"
 					}
-					if menu.Item(deleteLabel).IconSVG(icons["delete"]).Danger().Disabled(blocked).Chosen() {
+					menu.Item(deleteLabel).Icon(menuIcon("delete")).Danger().Disabled(blocked).OnClick(s.productionAction(func() {
 						s.confirmProductionDeleteRecord(d.View, b, d)
-					}
+					}))
 				})
 			}
 		})
 		if message := d.RowErrors[b.ID]; message != "" {
-			label(c, "删除失败："+message, 12, p.danger).FillWidth().Wrap().Selectable()
+			label("删除失败："+message, 12, p.danger).Style(style.Width(style.Fill), style.Wrap(true)).Selectable()
 		}
 	})
 }
 
-func (s *app) renderProductionHistoryDetail(c *ui.Context, p palette, d *productionHistoryDialog, b production.Batch, blocked bool) {
-	ui.Scroll(c.Key("production-history-detail-" + b.ID)).Grow(1).FillWidth().MinWidth(0).MinHeight(0).
-		Gap(14).Label("历史批次详情").Children(func() {
-		summary := productionHistoryCreated(b)
-		if !productionReleaseCreatedTime(b).IsZero() {
-			summary = "创建于 " + summary
-		}
-		status := "已结束"
-		if !b.Ended {
-			status = productionPhase(b.Phase)
-		}
-		label(c, status+" · "+summary, 12, p.muted).Wrap()
-		if d.DetailError != "" {
-			label(c, d.DetailError, 12, p.danger).Wrap().Selectable()
-		} else if d.DetailMessage != "" {
-			label(c, d.DetailMessage, 12, p.muted).Wrap()
-		}
-		s.renderProductionPendingHistory(c, p, d, b, blocked)
-		productionCard(c, p, "production-ended-merges", "已合并分支", productionCardStatus{}, func() {
-			s.renderProductionMergedBranches(c, p, b)
-		}, nil)
-		productionCard(c, p, "production-ended-tags", "生产 Tag 记录", productionCardStatus{}, func() {
-			if len(b.Tags) == 0 {
-				label(c, "暂无生产 Tag", 12, p.muted)
+func (s *app) renderProductionHistoryDetail(p palette, d *productionHistoryDialog, id string) {
+	ui.ScrollView().Key("production-history-detail-"+id).TrackScroll(ui.NewScrollState()).Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Gap(14)).Label("历史批次详情").Children(func() {
+		ui.Dynamic(func() {
+			s.productionPresentationState().changed.Get()
+			current := s.productionHistoryDetail(d)
+			if current == nil {
 				return
 			}
-			s.renderProductionHistoryTagRecords(c, p, d, b)
-		}, func() {
-			if !d.readOnly && len(b.Tags) > 0 && productionButton(c, "production-ended-refresh-build", "刷新状态", p, false, blocked) {
-				s.requestProductionHistoryDetail(d, b, "production.refresh-build")
-				s.productionTagRuntimeFor(b, true)
+			b := *current
+			blocked := d.View.Busy || s.productionConfirmationVisible()
+
+			summary := productionHistoryCreated(b)
+			if !productionReleaseCreatedTime(b).IsZero() {
+				summary = "创建于 " + summary
+			}
+			status := "已结束"
+			if !b.Ended {
+				status = productionPhase(b.Phase)
+			}
+			label(status+" · "+summary, 12, p.muted).Style(style.Wrap(true))
+			if d.DetailError != "" {
+				label(d.DetailError, 12, p.danger).Style(style.Wrap(true)).Selectable()
+			} else if d.DetailMessage != "" {
+				label(d.DetailMessage, 12, p.muted).Style(style.Wrap(true))
+			}
+			s.renderProductionPendingHistory(p, d, b, blocked)
+			productionCard(p, "production-ended-merges", "已合并分支", productionCardStatus{}, func() {
+				s.renderProductionMergedBranches(p, b)
+			}, nil)
+			productionCard(p, "production-ended-tags", "生产 Tag 记录", productionCardStatus{}, func() {
+				if len(b.Tags) == 0 {
+					label("暂无生产 Tag", 12, p.muted)
+					return
+				}
+				s.renderProductionHistoryTagRecords(p, d, b)
+			}, func() {
+				if !d.readOnly && len(b.Tags) > 0 {
+					productionButton("production-ended-refresh-build", "刷新状态", p, false, blocked).OnClick(s.productionAction(func() {
+						s.requestProductionHistoryDetail(d, b, "production.refresh-build")
+						s.productionTagRuntimeFor(b, true)
+					}))
+				}
+			})
+			if len(b.RetainedWorktrees) > 0 {
+				productionCard(p, "production-ended-worktrees", "保留的工作区", productionCardStatus{}, func() {
+					for _, path := range b.RetainedWorktrees {
+						label(path, 12, p.text).Style(style.Wrap(true)).Selectable()
+					}
+				}, nil)
 			}
 		})
-		if len(b.RetainedWorktrees) > 0 {
-			productionCard(c, p, "production-ended-worktrees", "保留的工作区", productionCardStatus{}, func() {
-				for _, path := range b.RetainedWorktrees {
-					label(c, path, 12, p.text).Wrap().Selectable()
-				}
-			}, nil)
-		}
 	})
 }

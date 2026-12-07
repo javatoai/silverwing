@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -55,7 +56,7 @@ func TestStabilityEOFNewlineHasOneEmptyRow(t *testing.T) {
 		s, _ := liveTester(source, 0, EditorOptions{})
 		rows := 0
 		for _, r := range s.runs {
-			rows += len(r.layout.Lines())
+			rows += len(r.layout.native.Lines)
 		}
 		if want := strings.Count(source, "\n") + 1; rows != want {
 			t.Errorf("%q has %d visual rows, want %d", source, rows, want)
@@ -65,7 +66,7 @@ func TestStabilityEOFNewlineHasOneEmptyRow(t *testing.T) {
 
 func TestStabilityQuoteHeadingAndSourceHeadingStyle(t *testing.T) {
 	for _, prefix := range []string{"", "> "} {
-		color := ui.Hex("#ab2345")
+		color := style.Hex("#ab2345")
 		theme := &Theme{}
 		theme.Headings[0] = HeadingStyle{Size: 2, Weight: 700, Color: color, Rule: true}
 		source := prefix + "# Title\n\noutside"
@@ -83,7 +84,7 @@ func TestStabilityQuoteHeadingAndSourceHeadingStyle(t *testing.T) {
 				active = r
 			}
 		}
-		if active == nil || active.spans[0].Color != color || active.spans[0].Size != s.view.th.FontSize*2 {
+		if active == nil || style.Resolve(active.spans[0].Style).TextColor() != color || style.Resolve(active.spans[0].Style).FontSize() != s.view.th.FontSize*2 {
 			t.Fatalf("%q active heading lost font/color: %+v", prefix, active)
 		}
 		if math.Abs(float64(before.Y-active.rect.Y)) > .1 || math.Abs(float64(before.H-active.rect.H)) > .1 {
@@ -94,7 +95,7 @@ func TestStabilityQuoteHeadingAndSourceHeadingStyle(t *testing.T) {
 
 func TestStabilityMixedImagesMapTextAfterUnicodeAlt(t *testing.T) {
 	source := "# Active\n\nbefore ![甲😀](one) after ![乙😀](two) final"
-	opts := &Options{Image: func(c *ui.Context, _, _, _ int, _, _ string) { ui.Box(c).Size(30, 20) }}
+	opts := &Options{Image: func(_, _, _ int, _, _ string) { ui.Box().Style(style.Width(30), style.Height(20)) }}
 	s, tt := liveTester(source, 0, EditorOptions{Options: opts})
 	for _, text := range []string{" after ", " final"} {
 		r := stabilityRun(s, text)
@@ -117,8 +118,8 @@ func TestStabilityContainerPrefixPointerEditAndUndo(t *testing.T) {
 	}
 	caret := r.layout.CaretAt(ui.TextCaretPosition{Index: 1})
 	x, y := r.rect.X+caret.X, r.rect.Y+caret.Y+caret.H/2
-	tt.Press(x, y)
-	tt.Release(x, y)
+	tt.Press(ui.Point{X: x, Y: y}, 0)
+	tt.Release(ui.Point{X: x, Y: y})
 	wantAt := strings.Index(s.source, "4. ") + 1
 	if a, z := s.Selection(); a != wantAt || z != wantAt {
 		t.Fatalf("prefix pointer selected %d,%d want %d", a, z, wantAt)
@@ -184,17 +185,18 @@ func TestStabilityNestedContainersRetainStylesAndSource(t *testing.T) {
 			s := NewEditorState(editor.NewBufferPreservingLineEndings(source))
 			s.SetSelection(len(s.source), len(s.source))
 			s.Focus()
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
+				c := ui.Current()
 				if dark {
 					c.SetTheme(ui.DarkTheme())
 				} else {
 					c.SetTheme(ui.LightTheme())
 				}
-				Editor(c, s).Fill()
-			}, width, 600)
+				Editor(s).Style(style.Width(style.Fill), style.Height(style.Fill))
+			}, float32(width), 600)
 			buffer, version := s.Buffer(), s.Buffer().Version()
 			bold := stabilityRun(s, "bold")
-			if bold == nil || bold.spans[0].Weight == 0 || stabilityRun(s, ">   - [x] ") == nil {
+			if bold == nil || style.Resolve(bold.spans[0].Style).FontWeight() == 0 || stabilityRun(s, ">   - [x] ") == nil {
 				t.Fatalf("nested formatting/prefix lost: dark=%v width=%d texts=%q", dark, width, tt.Texts())
 			}
 			at := strings.Index(s.source, "continuation")
@@ -203,9 +205,9 @@ func TestStabilityNestedContainersRetainStylesAndSource(t *testing.T) {
 			if stabilityRun(s, "Title") == nil || stabilityRun(s, "task") == nil {
 				t.Fatal("activating nested paragraph expanded unrelated children")
 			}
-			s.SourceMode = true
+			s.SetSourceMode(true)
 			tt.Frame()
-			s.SourceMode = false
+			s.SetSourceMode(false)
 			tt.Frame()
 			if s.Buffer() != buffer || buffer.Version() != version || buffer.OriginalText() != source {
 				t.Fatal("mode round trip changed nested source")
@@ -215,16 +217,16 @@ func TestStabilityNestedContainersRetainStylesAndSource(t *testing.T) {
 }
 
 func TestStabilityResourceResizePreservesViewportAndUserScroll(t *testing.T) {
-	height := float32(40)
+	height := ui.NewSignal(float32(40))
 	source := "![image](asset)\n\n" + strings.Repeat("physical line\n", 60) + "\nlast"
 	s, tt := liveTester(source, strings.Index(source, "physical line")+20*len("physical line\n"), EditorOptions{Options: &Options{
-		Image: func(c *ui.Context, _, _, _ int, _, _ string) { ui.Box(c).Size(80, height) },
+		Image: func(_, _, _ int, _, _ string) { ui.Box().Style(style.Width(80), style.Height(height.Get)) },
 	}})
 	tt.Frame()
 	before, _ := tt.TextCaret()
 	version := s.Buffer().Version()
 	a, z := s.Selection()
-	height = 240
+	height.Set(240)
 	tt.Frame()
 	tt.Frame()
 	after, _ := tt.TextCaret()
@@ -237,36 +239,36 @@ func TestStabilityResourceResizePreservesViewportAndUserScroll(t *testing.T) {
 	if aa, zz := s.Selection(); aa != a || zz != z {
 		t.Fatal("resource resize changed selection")
 	}
-	height = 16
+	height.Set(16)
 	tt.Frame()
 	tt.Frame()
 	afterShrink, _ := tt.TextCaret()
 	if math.Abs(float64(afterShrink.Y-before.Y)) > .1 {
 		t.Fatalf("resource shrink moved editing viewport: %+v -> %+v", before, afterShrink)
 	}
-	beforeScroll := s.scroll.Y
-	s.scroll.Y += 40
+	beforeScroll := s.scroll.Y()
+	s.scroll.ScrollTo(s.scroll.X(), s.scroll.Y()+40)
 	tt.Frame()
 	tt.Frame()
-	if math.Abs(float64(s.scroll.Y-beforeScroll-40)) > .1 {
-		t.Fatalf("viewport anchoring undid explicit user scroll: %g -> %g", beforeScroll, s.scroll.Y)
+	if math.Abs(float64(s.scroll.Y()-beforeScroll-40)) > .1 {
+		t.Fatalf("viewport anchoring undid explicit user scroll: %g -> %g", beforeScroll, s.scroll.Y())
 	}
 }
 
 func TestStabilityResourceShrinkDistinguishesLayoutClampFromUserScroll(t *testing.T) {
-	height := float32(360)
+	height := ui.NewSignal(float32(360))
 	source := "![image](asset)\n\n" + strings.Repeat("line\n", 30)
 	s, tt := liveTester(source, len("![image](asset)\n\n")+20*len("line\n"), EditorOptions{Options: &Options{
-		Image: func(c *ui.Context, _, _, _ int, _, _ string) { ui.Box(c).Size(80, height) },
+		Image: func(_, _, _ int, _, _ string) { ui.Box().Style(style.Width(80), style.Height(height.Get)) },
 	}})
 	tt.Frame()
 	before, _ := tt.TextCaret()
-	oldScroll := s.scroll.Y
-	height = 48
+	oldScroll := s.scroll.Y()
+	height.Set(48)
 	tt.Frame()
 	tt.Frame()
 	after, _ := tt.TextCaret()
-	if oldScroll <= s.scroll.MaxY {
+	if oldScroll <= s.scroll.MaxY() {
 		t.Fatal("test must exercise a layout-induced clamp of old scroll Y")
 	}
 	if math.Abs(float64(after.Y-before.Y)) > .1 {
@@ -290,7 +292,7 @@ func TestStabilityVirtualEOFRowIsNotDuplicated(t *testing.T) {
 		tt.Compose(tc.preedit, editorUnits(tc.preedit))
 		rows, shown := 0, 0
 		for _, r := range s.runs {
-			rows += len(r.layout.Lines())
+			rows += len(r.layout.native.Lines)
 			shown += strings.Count(r.text, "候选")
 		}
 		if rows != tc.rows || shown != 1 {
@@ -304,12 +306,12 @@ func TestStabilityVirtualEOFRowIsNotDuplicated(t *testing.T) {
 
 func TestStabilityOrdinaryReadersKeepGeneratedListNumbers(t *testing.T) {
 	for _, stream := range []bool{false, true} {
-		tt := ui.NewTester(func(c *ui.Context) {
+		tt := ui.NewTester(func() {
 			opts := &Options{Reveal: &Reveal{Unit: AtOnce, Fade: -1}}
 			if stream {
-				Stream(c, "2. first\n9. second\n9. third", opts)
+				Stream("2. first\n9. second\n9. third", false, opts)
 			} else {
-				View(c, "2. first\n9. second\n9. third", opts)
+				View("2. first\n9. second\n9. third", opts)
 			}
 		}, 700, 500)
 		if !tt.HasText("2.") || !tt.HasText("3.") || !tt.HasText("4.") || tt.HasText("9.") {

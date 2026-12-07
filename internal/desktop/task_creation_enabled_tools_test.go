@@ -44,6 +44,7 @@ func TestTaskCreationUsesSavedToolDefaults(t *testing.T) {
 				}
 				t.Cleanup(s.requestTaskCreationDismiss)
 				form.draft.TaskName = "示例任务"
+				tester.Publish()
 				tester.Frame()
 				if tester.HasText("创建后打开工作区工具") || tester.HasText("Codex") || tester.HasText("Codex（不可用）") {
 					t.Fatalf("unexpected tool controls in creation form: %v", tester.Texts())

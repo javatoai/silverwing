@@ -2,8 +2,6 @@ package desktop
 
 import (
 	"silverwing-go/internal/tools"
-
-	"github.com/egoist/mygo/ui"
 )
 
 const developerToolInputSizeError = "单个文本输入不能超过 2 MiB"
@@ -15,16 +13,6 @@ func developerToolInputTooLarge(value string) bool {
 func jsonEditorCandidateSource(state *toolPageState, view string) string {
 	start, end, inserted, _, _, _ := projectionEdit(state.jsonEditor.projection, view)
 	return replaceRuneRange(state.jsonSource, start, end, inserted)
-}
-
-// Check the expanded source before the shared editor changes its document,
-// folds, or undo history. A folded view alone can be smaller than the source.
-func (s *app) applyJSONToolEditorChange(state *toolPageState, editor ui.Element) {
-	if developerToolInputTooLarge(jsonEditorCandidateSource(state, state.jsonEditor.viewSource)) {
-		s.rejectJSONToolInput(state)
-		return
-	}
-	s.applyJSONEditorChange(state, editor)
 }
 
 // OnPaste can run between builds, when no Element is valid. The native editor

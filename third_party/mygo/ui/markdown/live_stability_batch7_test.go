@@ -2,6 +2,7 @@ package markdown
 
 import (
 	"fmt"
+	"github.com/egoist/mygo/style"
 	"math"
 	"strings"
 	"testing"
@@ -59,8 +60,8 @@ func TestStabilityComplexChildrenKeepEditableLiteralPrefixes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := &Options{
-				Image: func(c *ui.Context, _, _, _ int, _, _ string) { ui.Text(c, "native image") },
-				Code:  map[string]func(*ui.Context, *CodeBlockView){"go": func(c *ui.Context, _ *CodeBlockView) { ui.Text(c, "native code") }},
+				Image: func(_, _, _ int, _, _ string) { ui.Text("native image") },
+				Code:  map[string]func(*CodeBlockView){"go": func(_ *CodeBlockView) { ui.Text("native code") }},
 			}
 			s, tt := liveTester(tc.source, len(tc.source), EditorOptions{Options: opts})
 			r := stabilityRun(s, tc.prefix)
@@ -73,8 +74,8 @@ func TestStabilityComplexChildrenKeepEditableLiteralPrefixes(t *testing.T) {
 			at := strings.Index(tc.prefix, "2") + 1
 			caret := r.layout.CaretAt(ui.TextCaretPosition{Index: at})
 			x, y := r.rect.X+caret.X, r.rect.Y+caret.Y+caret.H/2
-			tt.Press(x, y)
-			tt.Release(x, y)
+			tt.Press(ui.Point{X: x, Y: y}, 0)
+			tt.Release(ui.Point{X: x, Y: y})
 			wantAt := strings.Index(tc.source, tc.prefix) + at
 			if a, z := s.Selection(); a != wantAt || z != wantAt {
 				t.Fatalf("complex prefix click=%d,%d want=%d", a, z, wantAt)
@@ -154,17 +155,17 @@ func BenchmarkStabilityCompositionRows(b *testing.B) {
 }
 
 func TestStabilityStableCompositionResourceResize(t *testing.T) {
-	height := float32(72)
+	height := ui.NewSignal(float32(72))
 	source := "![image](asset)\n\n" + strings.Repeat("physical line\n", 45)
 	s, tt := liveTester(source, len("![image](asset)\n\n")+20*len("physical line\n"), EditorOptions{Options: &Options{
-		Image: func(c *ui.Context, _, _, _ int, _, _ string) { ui.Box(c).Size(80, height) },
+		Image: func(_, _, _ int, _, _ string) { ui.Box().Style(style.Width(80), style.Height(height.Get)) },
 	}})
 	tt.Compose("候选", 2)
 	tt.Frame()
 	before, _ := tt.TextCaret()
 	version := s.Buffer().Version()
 	for _, size := range []float32{360, 48} {
-		height = size
+		height.Set(size)
 		tt.Frame()
 		tt.Frame()
 		after, active := tt.TextCaret()
@@ -175,11 +176,11 @@ func TestStabilityStableCompositionResourceResize(t *testing.T) {
 			t.Fatal("resize committed or changed preedit/source")
 		}
 	}
-	oldScroll := s.scroll.Y
-	s.scroll.Y += 20
+	oldScroll := s.scroll.Y()
+	s.scroll.ScrollTo(s.scroll.X(), s.scroll.Y()+20)
 	tt.Frame()
 	tt.Frame()
-	if math.Abs(float64(s.scroll.Y-oldScroll-20)) > .1 {
+	if math.Abs(float64(s.scroll.Y()-oldScroll-20)) > .1 {
 		t.Fatal("composition anchor undid explicit scrolling")
 	}
 	tt.Compose("新候选\n第二行", 7)
@@ -204,7 +205,7 @@ func TestStabilityEmptyDocumentCompositionVisibleAndUndoable(t *testing.T) {
 				shown, rows := 0, 0
 				for _, r := range s.runs {
 					shown += strings.Count(r.text, "候选😀")
-					rows += len(r.layout.Lines())
+					rows += len(r.layout.native.Lines)
 				}
 				if shown != 1 || rows != strings.Count(preedit, "\n")+1 || stabilityRun(s, preedit) == nil {
 					t.Fatalf("empty-document preedit hidden/duplicated: shown=%d rows=%d texts=%q", shown, rows, tt.Texts())

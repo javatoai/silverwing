@@ -119,6 +119,7 @@ func codexAITab(tab string) string {
 }
 
 func (s *app) openCodexAI(taskPath, tab string) {
+	defer s.refreshDesktop()
 	current := s.taskUnit.currentTask()
 	if current.id == "" || strings.TrimSpace(current.path) == "" {
 		s.lastError = "请先选择一个有任务目录的任务。"
@@ -206,6 +207,7 @@ func (s *app) closeCodexAI() {
 	state.newSessionError = ""
 	state.newSessionMessage = ""
 	s.invalidateCodexAIRequests(state)
+	s.refreshDesktop()
 }
 
 func (s *app) codexAIIdentityCurrent(state *codexAIState) bool {

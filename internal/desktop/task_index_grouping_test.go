@@ -52,7 +52,7 @@ func TestTaskIndexGroupsSortAllRequirementStatuses(t *testing.T) {
 		{"需求提出", "产品设计中", "待评审", "待技术调研", "技术设计中", "设计中", "待技术评审", "待测试用例评审"},
 		{"待排期", "待开发", "待办", "TO DO", "开发中", "进行中", "IN PROGRESS"},
 		{"待提测", "待测试", "测试中", "TESTING", "待验收"},
-		{"已验收", "DONE", "CLOSED", "已终止"},
+		{"已验收", "DONE", "CLOSED", "已终止", "已完成"},
 	}
 	var rows []taskIndexGroupFixtureRow
 	var want []int
@@ -181,13 +181,13 @@ func TestTaskIndexCompleteGroupAlignsToBottom(t *testing.T) {
 	navigationClick(t, view, "搜索任务")
 	view.Type("任务")
 	assertAtBottom("完结任务乙")
-	view.SetSize(280, 236)
+	view.Resize(280, 236)
 	view.Frame()
 	viewport, _ = view.Find("任务列表")
 	if complete, found := view.Find("完结任务甲"); found && complete.Y < viewport.Y+viewport.H {
 		t.Fatalf("complete tasks should be below the initial view when it overflows: viewport=%+v row=%+v", viewport, complete)
 	}
-	view.Scroll(viewport.X+viewport.W/2, viewport.Y+viewport.H/2, 0, 10000)
+	view.Scroll(viewport.Center(), 0, 10000)
 	assertAtBottom("完结任务乙")
 	navigationClick(t, view, "完结任务甲")
 	if s.taskUnit.state.selected != 3 {
@@ -222,7 +222,7 @@ func TestTaskIndexGroupDividersAndTaskNameHover(t *testing.T) {
 					before := taskIndexTextCount(view, title)
 					x, y := int(row.X+row.W-4), int(row.Y+row.H-8)
 					idlePixel := view.Image().RGBAAt(x, y)
-					view.Move(row.X+24, row.Y+row.H/2)
+					view.MoveTo(ui.Point{X: row.X + 24, Y: row.Center().Y})
 					view.Advance(750 * time.Millisecond)
 					if after := taskIndexTextCount(view, title); after != before {
 						t.Fatalf("hover added a duplicate task name %q: count %d -> %d", title, before, after)
@@ -236,7 +236,7 @@ func TestTaskIndexGroupDividersAndTaskNameHover(t *testing.T) {
 					t.Fatal("status label or dot is missing")
 				}
 				before := taskIndexTextCount(view, "开发中")
-				view.Move(status.X+status.W/2, status.Y+status.H/2)
+				view.MoveTo(status.Center())
 				view.Advance(750 * time.Millisecond)
 				if taskIndexTextCount(view, "开发中") <= before {
 					t.Fatal("hovering the status no longer shows its tooltip")

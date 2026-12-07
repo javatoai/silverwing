@@ -2,10 +2,13 @@ package desktop
 
 import (
 	"encoding/json"
-	"github.com/egoist/mygo/ui"
-	markdownui "silverwing-go/internal/ui/markdown"
 	"strings"
 	"testing"
+
+	markdownui "silverwing-go/internal/ui/markdown"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestMarkdownViewMemorySamplesSelectionAndUsesCapturedTaskOnClose(t *testing.T) {
@@ -81,8 +84,8 @@ func TestMarkdownLateViewCacheDoesNotOverridePublicShortcutIntent(t *testing.T) 
 			position.Editor = &view
 			save(position)
 			s.readingSession.loaded = false
-			v := ui.NewTester(func(c *ui.Context) {
-				markdownui.MarkdownEditor(c, state.componentEditor, markdownui.EditorOptions{}).Fill()
+			v := ui.NewTester(func() {
+				markdownui.MarkdownEditor(state.componentEditor, markdownui.EditorOptions{}).Style(style.Width(style.Fill), style.Height(style.Fill))
 			}, 800, 500)
 			state.componentEditor.NativeState().Focus()
 			v.Frame()
@@ -121,19 +124,19 @@ func TestMarkdownLateViewCacheDoesNotOverrideWheelOrScrollbar(t *testing.T) {
 			position.Editor = &view
 			save(position)
 			s.readingSession.loaded = false
-			v := ui.NewTester(func(c *ui.Context) {
-				markdownui.MarkdownEditor(c, state.componentEditor, markdownui.EditorOptions{}).Fill()
+			v := ui.NewTester(func() {
+				markdownui.MarkdownEditor(state.componentEditor, markdownui.EditorOptions{}).Style(style.Width(style.Fill), style.Height(style.Fill))
 			}, 800, 500)
 			switch kind {
 			case "wheel":
-				v.Scroll(100, 180, 0, 260)
+				v.Scroll(ui.Point{X: 100, Y: 180}, 0, 260)
 			case "track":
-				v.Move(797, 170)
-				v.Press(797, 170)
-				v.Release(797, 170)
+				v.MoveTo(ui.Point{X: 797, Y: 170})
+				v.Press(ui.Point{X: 797, Y: 170}, 0)
+				v.Release(ui.Point{X: 797, Y: 170})
 			case "thumb":
-				v.Move(797, 12)
-				v.Press(797, 12)
+				v.MoveTo(ui.Point{X: 797, Y: 12})
+				v.Press(ui.Point{X: 797, Y: 12}, 0)
 			}
 			before := state.componentEditor.GetViewState()
 			if kind != "thumb" && before.ScrollY == 0 {
@@ -147,8 +150,8 @@ func TestMarkdownLateViewCacheDoesNotOverrideWheelOrScrollbar(t *testing.T) {
 				t.Fatalf("late cache overrode %s: %v => %v", kind, before.ScrollY, after.ScrollY)
 			}
 			if kind == "thumb" {
-				v.Move(797, 140)
-				v.Release(797, 140)
+				v.MoveTo(ui.Point{X: 797, Y: 140})
+				v.Release(ui.Point{X: 797, Y: 140})
 				if state.componentEditor.GetViewState().ScrollY == 0 {
 					t.Fatal("fixture did not drag thumb")
 				}
@@ -169,11 +172,11 @@ func TestMarkdownLateViewCacheDoesNotOverrideNestedTableScrollbar(t *testing.T) 
 	position.Editor = &view
 	save(position)
 	s.readingSession.loaded = false
-	v := ui.NewTester(func(c *ui.Context) {
-		markdownui.MarkdownEditor(c, state.componentEditor, markdownui.EditorOptions{}).Fill()
+	v := ui.NewTester(func() {
+		markdownui.MarkdownEditor(state.componentEditor, markdownui.EditorOptions{}).Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 800, 500)
-	v.Move(30, 72)
-	v.Press(30, 72)
+	v.MoveTo(ui.Point{X: 30, Y: 72})
+	v.Press(ui.Point{X: 30, Y: 72}, 0)
 	if state.componentEditor.NativeState().InteractionVersion() == 0 {
 		t.Fatal("nested table thumb did not record intent")
 	}
@@ -183,6 +186,6 @@ func TestMarkdownLateViewCacheDoesNotOverrideNestedTableScrollbar(t *testing.T) 
 	if state.componentEditor.GetViewState().ScrollY != 0 {
 		t.Fatal("late root cache overrode nested table interaction")
 	}
-	v.Move(130, 72)
-	v.Release(130, 72)
+	v.MoveTo(ui.Point{X: 130, Y: 72})
+	v.Release(ui.Point{X: 130, Y: 72})
 }

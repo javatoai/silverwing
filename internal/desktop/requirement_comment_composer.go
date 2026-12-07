@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 	markdownui "silverwing-go/internal/ui/markdown"
@@ -32,6 +33,7 @@ type requirementCommentComposer struct {
 	pendingImport                                 *commentMarkdownImport
 	publishAfterSave                              *commentComposerPublishIntent
 	jobSerial                                     uint64
+	presentation                                  *ui.Signal[commentComposerPresentation]
 }
 
 type commentComposerPublishIntent struct{ draftID, body string }
@@ -74,11 +76,14 @@ func (s *app) commentComposerCurrent(state *requirementCommentComposer) bool {
 
 func (s *app) commentComposerUpdate(fn func()) {
 	if s.requirementUnit.state.commentComposers != nil && s.requirementUnit.state.commentComposers.update != nil {
-		s.requirementUnit.state.commentComposers.update(fn)
+		s.requirementUnit.state.commentComposers.update(func() {
+			fn()
+			s.refreshRequirementDesktop()
+		})
 		return
 	}
 	if s.win != nil && !s.win.IsDestroyed() {
-		s.win.Update(fn)
+		s.postDesktop(s.win, fn)
 	}
 }
 
@@ -500,6 +505,7 @@ func (s *app) confirmCommentDraftChange(state *requirementCommentComposer, retry
 	}
 	draftID, revision := state.draft.ID, state.draft.Revision
 	if s.showConfirmationDialog(title, message, state.draft.Item.Title, []confirmationDialogButton{{label: button, primary: true}, {label: "取消"}}, 1, 1, func(index int) {
+		defer s.refreshRequirementDesktop()
 		if index == 0 && !state.running && s.commentComposerCurrent(state) && state.draft.ID == draftID && state.draft.Revision == revision {
 			s.startCommentComposerJob(state, op, map[string]any{"confirmed": true, "attemptID": attemptID})
 		}
@@ -546,6 +552,7 @@ func (s *app) confirmReloadCommentEdit(state *requirementCommentComposer) {
 	}
 	draftID, revision := state.draft.ID, state.draft.Revision
 	if s.showConfirmationDialog("重新载入原评论", "将放弃这条评论的本地修改，读取远端最新内容。", state.draft.Item.Title, []confirmationDialogButton{{label: "重新载入", primary: true}, {label: "取消"}}, 1, 1, func(index int) {
+		defer s.refreshRequirementDesktop()
 		if index == 0 && !state.running && !state.dirty && s.commentComposerCurrent(state) && state.draft.ID == draftID && state.draft.Revision == revision {
 			s.startCommentComposerJob(state, "reload", map[string]any{"confirmed": true})
 		}

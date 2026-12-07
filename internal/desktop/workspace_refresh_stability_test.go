@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -24,14 +25,15 @@ func TestWorkspaceRefreshRetainsStatusControlsWhileLoading(t *testing.T) {
 			State: domain.WorkspaceGitReady, ActualBranch: &branch, DirtyFileCount: 3, PushState: domain.LocalPushPushed,
 		}}}}},
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.workspaceCard(c, setTheme(c, false), task{}, item, 0) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.workspaceCard(setTheme(false), task{}, item, 0) })
 	}, 1100, 400)
 	before, ok := tester.Find("本地未提交 3")
 	if !ok {
 		t.Fatal("missing initial status")
 	}
 	s.workspaceUnit.state.workspaceGit.loading = true
+	s.refreshDesktop()
 	tester.Frame()
 	after, ok := tester.Find("本地未提交 3")
 	if !ok || before != after || tester.HasText("检查中") {
@@ -57,20 +59,26 @@ func workspaceRefreshFixture() (*app, map[string]domain.WorkspaceGitHealth) {
 }
 
 func workspaceRefreshTester(s *app, width int, dark bool) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, dark)
-		ui.Column(c).Fill().Background(p.bg).Gap(10).Children(func() {
-			ui.Row(c).FillWidth().Height(34).Children(func() { workspaceGitRefreshButton(c, p, s.workspaceGitStatusBusy()) })
-			ui.Scroll(c.Key("refresh-cards")).Grow(1).MinHeight(0).TrackScroll(s.taskWorkspaceDetailScroll(s.taskUnit.currentTask())).Children(func() {
-				ui.Column(c).FillWidth().Gap(14).Children(func() {
+	return ui.NewTester(func() {
+		p := setTheme(dark)
+		changed := s.desktopState().changes
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.bg), style.Gap(10)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Height(34)).Children(func() {
+				workspaceGitRefreshControl(p, func() bool {
+					changed.Get()
+					return s.workspaceGitStatusBusy()
+				})
+			})
+			ui.ScrollView().Key("refresh-cards").Style(style.Grow(1), style.MinHeight(0)).TrackScroll(s.taskWorkspaceDetailScroll(s.taskUnit.currentTask())).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(14)).Children(func() {
 					t := s.taskUnit.currentTask()
 					for i, w := range t.workspaces {
-						ui.Column(c).FillWidth().Label("卡片 " + w.ID).Children(func() { s.workspaceCard(c, p, t, w, i) })
+						ui.Column().Style(style.Width(style.Fill)).Label("卡片 " + w.ID).Children(func() { s.workspaceCard(p, t, w, i) })
 					}
 				})
 			})
 		})
-	}, width, 500)
+	}, float32(width), 500)
 }
 
 func captureWorkspaceRefresh(t *testing.T, tester *ui.Tester, name string) {
@@ -110,6 +118,7 @@ func TestWorkspaceRefreshLayoutAndPixelsStayStable(t *testing.T) {
 				prefix := fmt.Sprintf("refresh-%d-dark-%t", width, dark)
 				captureWorkspaceRefresh(t, tester, prefix+"-before")
 				s.workspaceUnit.state.workspaceGit.loading = true
+				s.refreshDesktop()
 				tester.Frame()
 				for text, rect := range rects {
 					if got, ok := tester.Find(text); !ok || got != rect {
@@ -130,6 +139,7 @@ func TestWorkspaceRefreshLayoutAndPixelsStayStable(t *testing.T) {
 				captureWorkspaceRefresh(t, tester, prefix+"-loading")
 				s.commitWorkspaceGitStatuses(s.taskUnit.currentTask(), statuses)
 				s.workspaceUnit.state.workspaceGit.loading = false
+				s.refreshDesktop()
 				tester.Frame()
 				for text, rect := range rects {
 					if got, ok := tester.Find(text); !ok || got != rect {
@@ -154,6 +164,7 @@ func TestWorkspaceRefreshFailurePreservesDisplayButUpdatesRawHealth(t *testing.T
 	if !ok || shown.DirtyFileCount != 3 || !rawOK || raw.State != domain.WorkspaceGitFailed || !strings.Contains(s.workspaceUnit.state.workspaceGit.failure, "当前显示上次结果") {
 		t.Fatalf("failed read corrupted display or hid operational failure: shown=%+v raw=%+v", shown, raw)
 	}
+	s.refreshDesktop()
 	before.Frame()
 	captureWorkspaceRefresh(t, before, "refresh-960-dark-false-warm-failure")
 	if got, ok := before.Find("本地未提交 3"); !ok || got != rect {
@@ -185,6 +196,7 @@ func TestWorkspaceRefreshColdReadAndFailureKeepUnknownSlots(t *testing.T) {
 	rect, _ := tester.Find("本地未提交")
 	s.failWorkspaceGitStatus(s.taskUnit.currentTask(), errors.New("cold failure"))
 	s.workspaceUnit.state.workspaceGit.loading = false
+	s.refreshDesktop()
 	tester.Frame()
 	if got, ok := tester.Find("本地未提交"); !ok || got != rect {
 		t.Fatal("cold failure replaced placeholder layout")
@@ -257,12 +269,16 @@ func TestWorkspaceRefreshRetainsFocusScrollAndDraftOnResultChange(t *testing.T) 
 		t.Fatal("could not focus stable count control")
 	}
 	scroll := s.taskWorkspaceDetailScroll(s.taskUnit.currentTask())
-	scroll.Y = 30
+	scroll.ScrollTo(scroll.X(), 30)
 	tester.Frame()
-	oldY := scroll.Y
+	oldY := scroll.Y()
+	if oldY != 30 {
+		t.Fatalf("fixture did not scroll to a reading position: got %v", oldY)
+	}
 	s.workspaceUnit.state.workspaceGit.loading = true
+	s.refreshDesktop()
 	tester.Frame()
-	if !tester.Focused("本地未提交 3") || scroll.Y != oldY {
+	if !tester.Focused("本地未提交 3") || scroll.Y() != oldY {
 		t.Fatal("loading lost focus or reading position")
 	}
 	w := s.taskUnit.currentTask().workspaces[0]
@@ -272,8 +288,9 @@ func TestWorkspaceRefreshRetainsFocusScrollAndDraftOnResultChange(t *testing.T) 
 	statuses[w.Path] = health
 	s.commitWorkspaceGitStatuses(s.taskUnit.currentTask(), statuses)
 	s.workspaceUnit.state.workspaceGit.loading = false
+	s.refreshDesktop()
 	tester.Frame()
-	if !tester.Focused("本地未提交 18") || scroll.Y != oldY || s.taskUnit.state.notes[0] != "unsaved note" || s.materialsUnit.state.documentContent != "unsaved document" || !s.materialsUnit.state.documentDirty {
+	if !tester.Focused("本地未提交 18") || scroll.Y() != oldY || s.taskUnit.state.notes[0] != "unsaved note" || s.materialsUnit.state.documentContent != "unsaved document" || !s.materialsUnit.state.documentDirty {
 		t.Fatal("result update lost focus, scroll or draft")
 	}
 	if !tester.HasText(branch) {
@@ -305,18 +322,24 @@ func TestWorkspaceRefreshFailureNotificationIsScopedAndClears(t *testing.T) {
 	s, statuses := workspaceRefreshFixture()
 	s.commitWorkspaceGitStatuses(s.taskUnit.currentTask(), statuses)
 	s.failWorkspaceGitStatus(s.taskUnit.currentTask(), errors.New("synthetic toast failure"))
-	tester := ui.NewTester(func(c *ui.Context) { setTheme(c, false); s.renderOperationNotifications(c) }, 640, 400)
+	tester := ui.NewTester(func() {
+		setTheme(false)
+		ui.Watch(s.desktopState().changes.Get, func(_, _ uint64) { s.renderOperationNotifications() })
+	}, 640, 400)
 	if !strings.Contains(s.operationNotifications.shown["workspace-git-refresh"], "当前显示上次结果") {
 		t.Fatal("refresh failure did not use existing notification channel")
 	}
 	s.commitWorkspaceGitStatuses(s.taskUnit.currentTask(), statuses)
+	s.refreshDesktop()
 	tester.Frame()
 	if s.operationNotifications.shown["workspace-git-refresh"] != "" {
 		t.Fatal("successful refresh retained failure notification")
 	}
 	s.failWorkspaceGitStatus(s.taskUnit.currentTask(), errors.New("another failure"))
+	s.refreshDesktop()
 	tester.Frame()
 	s.settingsUnit.state.settingsCLIStatus = map[string]map[string]any{"meegle": {"accountId": "different"}}
+	s.refreshDesktop()
 	tester.Frame()
 	if s.operationNotifications.shown["workspace-git-refresh"] != "" {
 		t.Fatal("previous account's failure leaked into new account")

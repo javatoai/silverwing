@@ -396,7 +396,7 @@ func (s *EditorState) inlineRemoval(index, a, z int) (editor.Edit, int, int, err
 	from, to := commandOffset(a, remove)-left, commandOffset(z, remove)-left
 	planner := func(text string) *EditorState {
 		snapshot := editor.NewBufferPreservingLineEndings(text).Snapshot()
-		p := &EditorState{source: snapshot.String(), snapshot: snapshot, view: newState(), opts: s.opts}
+		p := &EditorState{source: snapshot.String(), snapshot: snapshot, view: &viewState{}, opts: s.opts}
 		p.view.ext = s.view.ext
 		return p
 	}

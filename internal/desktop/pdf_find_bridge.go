@@ -28,6 +28,7 @@ func (s *app) changePDFDocumentFindQuery(m *nativeMediaState, query string) {
 	if s.currentPDFDocumentFind() != m || m == nil {
 		return
 	}
+	defer m.publish()
 	s.materialsUnit.state.documentSearch = query
 	if m.materialsHit != nil && m.materialsHit.Query != query {
 		m.materialsHit = nil

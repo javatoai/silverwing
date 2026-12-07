@@ -125,7 +125,7 @@ func (s *app) startTaskCreationDirectoryCheck(resume bool) bool {
 			cancel()
 			return
 		}
-		win.Update(func() { s.finishTaskCreationDirectoryCheck(request, message) })
+		s.postDesktop(win, func() { s.finishTaskCreationDirectoryCheck(request, message) })
 	}()
 	return resume
 }

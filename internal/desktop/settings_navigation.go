@@ -3,10 +3,12 @@ package desktop
 import (
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 type settingsSection struct {
+	key   string
 	name  string
 	group int
 	pages []settingsPage
@@ -14,14 +16,32 @@ type settingsSection struct {
 
 type settingsPage struct{ key, label string }
 
+const (
+	appearanceSettingsSection  = "外观与导航"
+	skillSettingsSection       = "Skill 管理"
+	ideSettingsSection         = "编辑器与 IDE"
+	cliSettingsSection         = "命令行与账号"
+	platformSettingsSection    = "平台连接"
+	proxySettingsSection       = "网络代理"
+	diagnosticsSettingsSection = "日志与诊断"
+	aboutSettingsSection       = "关于"
+)
+
 var settingsSections = []settingsSection{
-	{"外观与交互", 0, []settingsPage{{"basic", "外观"}, {"tool-visibility", "导航与快捷工具"}, {"task-area", "任务工具栏"}, {"task-tabs", "任务页签"}}},
-	{"任务与工作区", 0, []settingsPage{{"task-paths", "任务目录"}, {"task-creation", "创建与命名"}}},
-	{"资料与说明", 0, []settingsPage{{"paths", "任务资料"}, {"project-instructions", "项目资料"}, {"agents", "全局说明"}}},
-	{"Git 与发布", 1, []settingsPage{{"git", "Git 环境与写保护"}, {"tag", "Tag 与构建"}}},
-	{"AI 与扩展", 1, []settingsPage{{"skill-local", "本机 Skill"}, {"skill-sources", "Skill 来源与安装"}}},
-	{"工具与连接", 1, []settingsPage{{"dev-tools", "编辑器与 IDE"}, {"cli-tools", "命令行与账号"}, {platformConnectionsPage, "平台连接"}, {"sw-install", "Silverwing CLI"}, {"proxy", "网络代理"}}},
-	{"数据与维护", 2, []settingsPage{{"config-backup", "配置与备份"}, {"app-data", "数据目录"}, {"logs", "日志与诊断"}, {"about", "关于"}}},
+	{"basic", appearanceSettingsSection, 0, []settingsPage{{"basic", "外观"}, {"tool-visibility", "导航与快捷工具"}}},
+	{"tasks", "任务与工作区", 0, []settingsPage{{"task-paths", "任务目录"}, {"task-creation", "创建与命名"}}},
+	{"task-interface", "任务界面", 0, []settingsPage{{"task-area", "任务工具栏"}, {"task-tabs", "任务页签"}}},
+	{"storage", "资料与说明", 0, []settingsPage{{"paths", "任务资料"}, {"project-instructions", "项目资料"}, {"agents", "全局说明"}}},
+	{"git", "Git 与发布", 1, []settingsPage{{"git", "Git 环境与写保护"}, {"tag", "Tag 与构建"}}},
+	{"codex", skillSettingsSection, 1, []settingsPage{{"skill-local", "本机 Skill"}, {"skill-sources", "Skill 来源与安装"}}},
+	{"commands", ideSettingsSection, 1, []settingsPage{{"dev-tools", ideSettingsSection}}},
+	{"cli-tools", cliSettingsSection, 1, []settingsPage{{"cli-tools", cliSettingsSection}}},
+	{"sw-install", "Silverwing CLI", 1, []settingsPage{{"sw-install", "Silverwing CLI"}}},
+	{"connections", platformSettingsSection, 1, []settingsPage{{platformConnectionsPage, platformSettingsSection}}},
+	{"proxy", proxySettingsSection, 1, []settingsPage{{"proxy", proxySettingsSection}}},
+	{"system", "数据与备份", 2, []settingsPage{{"config-backup", "配置与备份"}, {"app-data", "数据目录"}}},
+	{"diagnostics", diagnosticsSettingsSection, 2, []settingsPage{{"logs", diagnosticsSettingsSection}}},
+	{"about", aboutSettingsSection, 2, []settingsPage{{"about", aboutSettingsSection}}},
 }
 
 func settingsCanonicalPage(key string) string {
@@ -36,6 +56,8 @@ func settingsCanonicalPage(key string) string {
 		return "task-creation"
 	case "materials-sync":
 		return "paths"
+	case "diagnostics":
+		return "logs"
 	case "updates":
 		return "about"
 	}
@@ -81,6 +103,13 @@ func (s *app) currentSettingsSection() settingsSection {
 }
 
 func (s *app) navigateSettingsPage(key, target string) bool {
+	defer func() {
+		if s.shell == nil {
+			s.publishSettingsView()
+		} else {
+			s.refreshDesktop()
+		}
+	}()
 	cliTool := settingsCLIToolFromPage(key)
 	if platformTarget := legacyPlatformSettingsTarget(key); platformTarget != "" {
 		target = platformTarget
@@ -106,7 +135,7 @@ func (s *app) navigateSettingsPage(key, target string) bool {
 		state.settingsLastPages = make(map[string]string)
 	}
 	if previous, valid := settingsSectionForPage(state.settingsPage); valid {
-		state.settingsLastPages[previous.name] = settingsCanonicalPage(state.settingsPage)
+		state.settingsLastPages[previous.key] = settingsCanonicalPage(state.settingsPage)
 	}
 	if key != state.settingsPage || cliTool != "" && cliTool != s.currentSettingsCLITool() {
 		state.settingsLoaded, state.settingsOutput = "", ""
@@ -115,194 +144,207 @@ func (s *app) navigateSettingsPage(key, target string) bool {
 		state.settingsCLITool = cliTool
 	}
 	state.settingsTab, state.settingsPage = section.name, key
-	state.settingsLastPages[section.name] = key
+	state.settingsLastPages[section.key] = key
 	state.settingsSearchTarget, state.settingsSearchPending = target, target != ""
 	state.settingsSearchEpoch++
 	s.observeMeegleProjectPicker()
 	return true
 }
 
-func (s *app) settingsScreen(c *ui.Context, p palette) {
-	if s.loading {
-		ui.Column(c).Grow(1).Padding(24, 28).Children(func() { label(c, "正在读取配置…", 13, p.muted) })
-		return
-	}
-	s.currentSettingsSection()
-	reveal := ui.Local(c.Root(), settingsRevealKey{}, func() settingsRevealState { return settingsRevealState{} })
-	reveal.active, reveal.target, reveal.pending = true, s.settingsUnit.state.settingsSearchTarget, s.settingsUnit.state.settingsSearchPending
-	epoch := s.settingsUnit.state.settingsSearchEpoch
-	if reveal.epoch != epoch {
-		reveal.epoch = epoch
-		reveal.last = ui.Rect{}
-		reveal.stable = false
-		reveal.scroll = nil
-	}
-	defer func() {
-		if epoch == s.settingsUnit.state.settingsSearchEpoch {
-			s.settingsUnit.state.settingsSearchPending = reveal.pending
-		}
-		reveal.active = false
-	}()
-	ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Padding(16, 24, 24, 8).Gap(16).Children(func() {
-		s.renderSettingsSidebar(c, p)
-		ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Gap(12).Children(func() {
-			section := s.currentSettingsSection()
-			ui.Row(c).FillWidth().MinHeight(36).Wrap().Gap(12).AlignItems(ui.Center).Children(func() {
-				if section.name == "资料与说明" {
-					s.settingsDocumentsTabs(c, p, section.pages)
-				} else {
-					ui.Row(c).Grow(1).MinWidth(0).Wrap().Gap(4).Children(func() {
-						for _, page := range section.pages {
-							s.settingsTabButton(c, p, page.key, page.label)
-						}
-					})
-				}
-				if s.settingsUnit.state.settingsPage != platformConnectionsPage {
-					s.renderSettingsSaveStatus(c, p)
-				}
+func (s *app) settingsScreen(p palette) {
+	view := s.mountSettingsView()
+	ui.Show(view.loading, func() {
+		ui.Column().Style(style.Grow(1), style.Padding(24, 28)).Children(func() { label("正在读取配置…", 13, p.muted) })
+	}, func() {
+		ui.Row().Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch), style.Padding(16, 24, 24, 8), style.Gap(16)).Children(func() {
+			s.renderSettingsSidebar(p)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Gap(12)).Children(func() {
+				ui.DynamicOn(view.section.Get, func(_ string) { s.renderSettingsHeader(p, s.currentSettingsSection()) })
+				ui.DynamicOn(view.content.Get, func(key string) {
+					switch key {
+					case "skill-local":
+						ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0)).Children(func() { s.renderSkillsBrowser(p) })
+					case "agents":
+						ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0)).Children(func() { s.settingsAgents(p) })
+					default:
+						s.renderSettingsContent(p, view)
+					}
+				})
 			})
-			if s.settingsUnit.state.settingsPage == "cli-tools" {
-				s.renderSettingsCLITabs(c, p)
-			}
-			s.observePageLocalRead()
-			s.ensureSettingsPageData()
-			if !s.localSkillsViewActive() || s.pageLocalReadReady() {
-				s.observeSkillsBrowserNavigation()
-			}
-			if s.localSkillsViewActive() {
-				reveal.pending = false
-				ui.Box(c).Grow(1).FillWidth().MinWidth(0).MinHeight(0).Children(func() { s.renderSkillsBrowser(c, p) })
-			} else if s.settingsUnit.state.settingsPage == "agents" {
-				reveal.pending = false
-				ui.Box(c).Grow(1).FillWidth().MinWidth(0).MinHeight(0).Children(func() { s.settingsAgents(c, p) })
-			} else {
-				s.renderSettingsContent(c, p, reveal)
-			}
 		})
+		s.renderSettingsDialogs(p, view)
 	})
-	s.settingsImportDialog(c, p)
-	s.settingsSkillPreviewDialog(c, p)
 }
 
-func (s *app) renderSettingsSidebar(c *ui.Context, p palette) {
-	ui.Scroll(c).Width(164).Shrink(0).Padding(8).Gap(4).Background(p.soft).Border(1, p.line).Radius(12).Children(func() {
-		for _, section := range settingsSections {
-			item := section
-			button := ui.ButtonBase(c.Key("settings-section-"+item.name)).Row().Height(42).FillWidth().Padding(0, 12).Gap(6).AlignItems(ui.Center).Justify(ui.Start).Radius(8).Label(item.name)
-			fg, weight := p.text, 400
-			if s.settingsUnit.state.settingsTab == item.name {
-				button.Background(p.selected)
-				weight = 600
+func (s *app) renderSettingsHeader(p palette, section settingsSection) {
+	page := s.settingsUnit.state.settingsPage
+	if len(section.pages) < 2 && page != "cli-tools" {
+		return
+	}
+	ui.Row().Style(style.Width(style.Fill), style.MinHeight(36), style.Wrap(true), style.Gap(4), style.Align(style.Center)).Children(func() {
+		switch {
+		case page == "cli-tools":
+			s.renderSettingsCLITabs(p)
+		case section.key == "storage":
+			s.settingsDocumentsTabs(p, section.pages)
+		default:
+			for _, tab := range section.pages {
+				s.settingsTabButton(p, tab.key, tab.label)
 			}
-			button.Children(func() {
-				label(c, item.name, 14, fg).FontWeight(weight).NoWrap()
-			})
-			if button.Clicked() && s.settingsUnit.state.settingsTab != item.name {
-				key := s.settingsUnit.state.settingsLastPages[item.name]
+		}
+	})
+}
+
+func (s *app) renderSettingsSidebar(p palette) {
+	ui.ScrollView().Style(style.Width(164), style.NoShrink(true), style.Padding(8), style.Gap(4), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(12)).Children(func() {
+		for index, item := range settingsSections {
+			if index > 0 && item.group != settingsSections[index-1].group {
+				ui.Box().Key("settings-divider-"+item.key).Style(style.Width(style.Fill), style.NoShrink(true), style.Padding(5, 10)).Children(func() {
+					ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.line))
+				})
+			}
+			selected := func() bool {
+				s.observeSettingsView()
+				return s.settingsUnit.state.settingsTab == item.name
+			}
+			ui.ButtonBase().Key("settings-section-"+item.key).
+				Style(style.Direction(style.Horizontal), style.Height(42), style.Width(style.Fill), style.Padding(0, 12), style.Gap(6), style.Align(style.Center), style.Justify(style.Start), style.Radius(8),
+					style.When(selected, style.Background(p.selected))).
+				Label(item.name).FocusRing(true).OnClick(func() {
+				if s.settingsUnit.state.settingsTab == item.name {
+					return
+				}
+				key := s.settingsUnit.state.settingsLastPages[item.key]
 				if section, ok := settingsSectionForPage(key); !ok || section.name != item.name {
 					key = item.pages[0].key
 				}
 				if s.navigateSettingsPage(key, "") {
 					s.settingsUnit.state.settingsSearchQuery = ""
 				}
+			}).Children(func() {
+				label(item.name, 14, p.text).Style(style.NoWrap(true), style.FontWeight(400), style.When(selected, style.FontWeight(600)))
+			})
+		}
+	})
+}
+
+func (s *app) settingsTabButton(p palette, key, name string) {
+	context := ui.Current()
+	selected := func() bool {
+		s.observeSettingsView()
+		return s.settingsUnit.state.settingsPage == key
+	}
+	ui.ButtonBase().Key("settings-page-"+key).Style(style.Direction(style.Horizontal), style.Height(34), style.Padding(0, 12), style.Gap(6), style.Align(style.Center), style.Radius(8),
+		style.When(selected, style.Background(p.selected))).
+		Label(name).OnClick(func() {
+		if !selected() {
+			s.navigateSettingsPage(key, "")
+		}
+	}).Children(func() {
+		ui.Text(name).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(func() style.Color {
+			if selected() {
+				return settingsSelectedTextColor(p, context.Theme().Dark)
+			}
+			return p.muted
+		}))
+	})
+}
+
+func settingsSelectedTextColor(p palette, dark bool) style.Color {
+	if dark {
+		return p.text
+	}
+	return p.blue
+}
+
+func (s *app) settingsDocumentsTabs(p palette, pages []settingsPage) {
+	active := func() int {
+		for i, page := range pages {
+			if page.key == s.settingsUnit.state.settingsPage {
+				return i
 			}
 		}
+		return 0
+	}
+	selected := ui.NewSignal(active())
+	if s.settingsUnit.state.view != nil {
+		ui.Watch(func() int {
+			s.observeSettingsView()
+			return active()
+		}, func(i, _ int) { selected.Set(i) })
+	}
+	tabs := ui.TabsBase(selected)
+	tabs.List.Key("settings-documents-tabs").Style(style.Grow(1), style.MinWidth(0), style.Wrap(true), style.Gap(4)).
+		Label("资料与说明").OnChange(func() {
+		if index := selected.Peek(); index >= 0 && index < len(pages) && !s.navigateSettingsPage(pages[index].key, "") {
+			selected.Set(active())
+		}
+	}).Children(func() {
+		for i, page := range pages {
+			s.renderSettingsNativeTab(p, tabs.Tab(), i, page.label, selected)
+		}
 	})
 }
 
-func (s *app) settingsTabButton(c *ui.Context, p palette, key, name string) {
-	b := ui.ButtonBase(c.Key("settings-page-"+key)).Row().Height(34).Padding(0, 12).Gap(6).AlignItems(ui.Center).Radius(8).Label(name)
-	fg := p.muted
-	if s.settingsUnit.state.settingsPage == key {
-		b.Background(p.selected)
-		fg = p.blue
-		if s.dark {
-			fg = p.text
-		}
-	}
-	b.Children(func() {
-		label(c, name, 12, fg).FontWeight(500)
-	})
-	if b.Clicked() && s.settingsUnit.state.settingsPage != key {
-		s.navigateSettingsPage(key, "")
-	}
-}
-
-func (s *app) settingsDocumentsTabs(c *ui.Context, p palette, pages []settingsPage) {
-	previous := s.settingsUnit.state.settingsPage
-	selected := 0
-	for index, page := range pages {
-		if page.key == previous {
-			selected = index
-		}
-	}
-	tabs := ui.TabsBase(c.Key("settings-documents-tabs"), &selected, len(pages))
-	tabs.List.Grow(1).MinWidth(0).Wrap().Gap(4).Label("资料与说明").Children(func() {
-		for index, page := range pages {
-			tab := tabs.Tab(index).Height(34).Padding(0, 12).Radius(8).Label(page.label).FocusRing(true)
-			fg := p.muted
-			if index == selected {
-				tab.Background(p.selected)
-				fg = p.blue
-				if s.dark {
-					fg = p.text
-				}
-			} else if tab.Hovered() {
-				tab.Background(p.soft)
+func (s *app) renderSettingsNativeTab(p palette, tab ui.Element, index int, text string, selected *ui.Signal[int]) {
+	context := ui.Current()
+	active := func() bool { return selected.Get() == index }
+	tab.Style(style.Height(34), style.Padding(0, 12), style.Radius(8), style.Hover(style.Background(p.soft)), style.When(active, style.Background(p.selected))).
+		Label(text).FocusRing(true).Children(func() {
+		ui.Text(text).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(func() style.Color {
+			if active() {
+				return settingsSelectedTextColor(p, context.Theme().Dark)
 			}
-			tab.Children(func() { label(c, page.label, 12, fg).FontWeight(500) })
-		}
+			return p.muted
+		}))
 	})
-	if next := pages[selected].key; next != previous {
-		s.navigateSettingsPage(next, "")
-	}
 }
 
-func (s *app) settingsPageContent(c *ui.Context, p palette) {
+func (s *app) settingsPageContent(p palette) {
 	switch s.settingsUnit.state.settingsPage {
 	case "basic":
-		s.settingsBasic(c, p)
+		s.settingsBasic(p)
 	case "tool-visibility":
-		s.settingsNavigation(c, p)
-		s.settingsToolVisibility(c, p)
+		s.settingsNavigation(p)
+		s.settingsToolVisibility(p)
 	case "task-paths":
-		s.settingsTaskPaths(c, p)
+		s.settingsTaskPaths(p)
 	case "paths":
-		s.settingsPaths(c, p)
+		s.settingsPaths(p)
 	case "project-instructions":
-		s.settingsProjectInstructions(c, p)
+		s.settingsProjectInstructions(p)
 	case "config-backup":
-		s.settingsConfigBackup(c, p)
+		s.settingsConfigBackup(p)
 	case "dev-tools":
-		s.settingsDevelopmentTools(c, p)
+		s.settingsDevelopmentTools(p)
 	case "task-creation":
-		s.settingsTaskCreation(c, p)
+		s.settingsTaskCreation(p)
 	case "task-area":
-		s.settingsTaskArea(c, p)
+		s.settingsTaskArea(p)
 	case "task-tabs":
-		s.settingsTaskTabs(c, p)
+		s.settingsTaskTabs(p)
 	case "agents":
-		s.settingsAgents(c, p)
+		s.settingsAgents(p)
 	case "cli-tools":
-		s.settingsCommandTools(c, p)
+		s.settingsCommandTools(p)
 	case platformConnectionsPage:
-		s.settingsPlatformConnections(c, p)
+		s.settingsPlatformConnections(p)
 	case "sw-install":
-		s.settingsCLIBundle(c, p)
+		s.settingsCLIBundle(p)
 	case "skill-sources":
-		s.settingsSkills(c, p)
+		s.settingsSkills(p)
 	case "proxy":
-		s.settingsProxy(c, p)
+		s.settingsProxy(p)
 	case "git":
-		s.settingsGit(c, p)
+		s.settingsGit(p)
 	case "tag":
-		s.settingsTag(c, p)
+		s.settingsTag(p)
 	case "logs":
-		s.settingsLogs(c, p)
+		s.settingsLogs(p)
 	case "about":
-		s.settingsAbout(c, p)
+		s.settingsAbout(p)
 	case "app-data":
-		s.settingsAppData(c, p)
+		s.settingsAppData(p)
 	}
 }
 
@@ -310,53 +352,33 @@ func settingsCLITitle(tool string) string {
 	return map[string]string{"git": "Git", "codex": "Codex CLI", "meegle": "Meegle CLI", "lark": "Lark CLI"}[tool]
 }
 
-func (s *app) settingsCommandTools(c *ui.Context, p palette) {
+func (s *app) settingsCommandTools(p palette) {
 	tool := s.currentSettingsCLITool()
-	s.renderSettingsCLI(c, p, tool, settingsCLITitle(tool), tool+"ExecutablePath")
+	s.renderSettingsCLI(p, tool, settingsCLITitle(tool), tool+"ExecutablePath")
 }
 
 func (s *app) settingsCLIPageActive(tool string) bool {
 	return s.settingsUnit.state.settingsPage == "cli-tools" && s.currentSettingsCLITool() == tool || s.settingsUnit.state.settingsPage == "cli-"+tool
 }
 
-func (s *app) settingsCLIDependency(c *ui.Context, p palette, tool, title string) {
-	settingsHelpCardWithActions(c, p, title, "命令路径在“工具与连接”中统一管理。", func() {
-		s.settingsConfigureCLIAction(c, p, tool)
+func (s *app) settingsCLIDependency(p palette, tool, title string) {
+	settingsHelpCardWithActions(p, title, "命令路径可在「设置 → 命令行与账号」中配置。", func() {
+		s.settingsConfigureCLIAction(p, tool)
 	}, func() {
-		s.settingsCLIDependencyStatus(c, p, tool)
+		s.settingsCLIDependencyStatus(p, tool)
 	})
 }
 
-func (s *app) settingsConfigureCLIAction(c *ui.Context, p palette, tool string) {
+func (s *app) settingsConfigureCLIAction(p palette, tool string) {
 	title := settingsCLITitle(tool)
-	if settingsCardAction(c, p, "settings-configure-"+tool, "", "配置 "+title) {
+	settingsCardAction(p, "settings-configure-"+tool, "", "配置 "+title).OnClick(func() {
 		s.navigateSettingsPage("cli-"+tool, title+" 状态")
-	}
+	})
 }
 
-func (s *app) settingsCLIDependencyStatus(c *ui.Context, p palette, tool string) {
-	state, color := settingsToolAvailability(s.settingsUnit.state.settingsCLIStatus[tool], p)
-	settingsToolStatusRow(c, p, settingsCLITitle(tool), state, color)
-}
-
-func (s *app) renderSettingsSaveStatus(c *ui.Context, p palette) {
-	text, color := "更改后自动保存", p.muted
-	if state := s.settingsUnit.state.settingsAutosave; state != nil && state.home == s.snapshot.Home {
-		if state.failure != "" {
-			text, color = "保存失败，输入已保留", p.danger
-		} else if state.active != nil {
-			text = "正在保存…"
-		} else {
-			if state.saved {
-				text = "已保存"
-			}
-			for _, entry := range state.entries {
-				if entry.pending {
-					text = "等待保存…"
-					break
-				}
-			}
-		}
-	}
-	label(c, text, 11, color).Wrap()
+func (s *app) settingsCLIDependencyStatus(p palette, tool string) {
+	ui.DynamicOn(func() settingsCLIStatusViewKey { return s.settingsCLIStatusViewKey(tool) }, func(settingsCLIStatusViewKey) {
+		state, color := settingsToolAvailability(s.settingsUnit.state.settingsCLIStatus[tool], p)
+		settingsToolStatusRow(p, settingsCLITitle(tool), state, color)
+	})
 }

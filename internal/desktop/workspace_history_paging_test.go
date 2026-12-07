@@ -9,6 +9,7 @@ import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -77,8 +78,8 @@ func TestWorkspaceHistoryBuildsOnlyVisibleRowsAndShowsMoreState(t *testing.T) {
 		state.Commits = append(state.Commits, domain.WorkspaceGitCommit{FullHash: fmt.Sprintf("%040x", index+1), Message: fmt.Sprintf("visible-history-row-%05d", index)})
 	}
 	s := &app{}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.renderWorkspaceCommitHistory(c, setTheme(c, false), state) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderWorkspaceCommitHistory(setTheme(false), state) })
 	}, 700, 400)
 	rows := 0
 	for _, text := range tester.Texts() {
@@ -90,8 +91,8 @@ func TestWorkspaceHistoryBuildsOnlyVisibleRowsAndShowsMoreState(t *testing.T) {
 		t.Fatalf("built %d rows for a 400px viewport over 10000 commits", rows)
 	}
 	state.HistorySummaries, state.HistoryHasMore = true, true
-	footer := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.renderWorkspaceHistoryMore(c, setTheme(c, false), state, "fixture") })
+	footer := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderWorkspaceHistoryMore(setTheme(false), state, "fixture") })
 	}, 700, 80)
 	if !footer.HasText("还有更多提交") || !footer.HasText("加载更多") {
 		t.Fatal("partial history appeared complete to the user")

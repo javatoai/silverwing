@@ -11,6 +11,7 @@ import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/production"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -74,18 +75,21 @@ func newProductionBuildNavigationHarness(t *testing.T) *productionBuildNavigatio
 	h := &productionBuildNavigationHarness{s: s, v: v, other: other, batch: b, otherBatch: otherBatch, preview: *v.Preview, backend: backend, entry: entry, window: window}
 	// Both navigation controls and the build button are the real production
 	// renderers. Only the unrelated task page body is omitted from this harness.
-	h.tester = ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-			s.sidebar(c, p, true)
-			if s.page == "production" {
-				s.renderProductionPage(c, p)
-			} else {
-				ui.Box(c).Grow(1)
-			}
+	h.tester = ui.NewTesterWith(func() {
+		p := setTheme(false)
+		shell := s.desktopState()
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
+			s.sidebar(p, true)
+			ui.DynamicOn(shell.page.Get, func(page desktopPageKey) {
+				if page.page == "production" {
+					s.renderProductionPage(p)
+				} else {
+					ui.Box().Style(style.Grow(1))
+				}
+			})
 		})
-		s.renderOperationNotifications(c)
-	}, 1440, 900)
+		ui.Watch(shell.changes.Get, func(_, _ uint64) { s.renderOperationNotifications() })
+	}, float32(1440), float32(900), ui.TesterOptions{Now: time.Now()})
 	h.tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
 	return h
 }

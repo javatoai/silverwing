@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -90,30 +91,44 @@ func (s *app) beginTaskAppendRemoteCheck(state *taskAppendUIState) {
 			default:
 				check.checks = checks
 			}
-			if window != nil {
-				window.Invalidate()
-			}
+			s.refreshDesktop()
 		})
 	}()
 }
 
-func (s *app) renderTaskAppendRemoteCheckButton(c *ui.Context, p palette, state *taskAppendUIState) {
-	if _, ok := s.backend.(application.TaskAppendRemoteCheckBackend); !ok || !state.hasWorktreeSelection() {
+func (s *app) renderTaskAppendRemoteCheckButton(p palette, state *taskAppendUIState) {
+	if _, ok := s.backend.(application.TaskAppendRemoteCheckBackend); !ok {
 		return
 	}
-	if check := state.remoteCheck; check != nil && check.running {
-		if taskAppendButton(c, "task-append-cancel-remote", "取消检查", p, false, check.cancelRequested) {
-			check.cancelRequested = true
-			check.cancel()
-		}
-		return
-	}
-	if taskAppendButton(c, "task-append-check-remote", "检查远端连接", p, false, s.busy || state.pending) {
-		s.beginTaskAppendRemoteCheck(state)
-	}
+	changed := s.desktopState().changes
+	ui.Show(func() bool { changed.Get(); return state.hasWorktreeSelection() }, func() {
+		ui.Show(func() bool {
+			changed.Get()
+			return state.remoteCheck != nil && state.remoteCheck.running
+		}, func() {
+			taskAppendButton("task-append-cancel-remote", "取消检查", p, false, func() bool {
+				changed.Get()
+				return state.remoteCheck == nil || state.remoteCheck.cancelRequested
+			}).OnClick(func() {
+				if check := state.remoteCheck; check != nil && check.running && !check.cancelRequested {
+					check.cancelRequested = true
+					check.cancel()
+					s.refreshDesktop()
+				}
+			})
+		}, func() {
+			taskAppendButton("task-append-check-remote", "检查远端连接", p, false, func() bool {
+				changed.Get()
+				return s.busy || state.pending
+			}).OnClick(func() {
+				s.beginTaskAppendRemoteCheck(state)
+				s.refreshDesktop()
+			})
+		})
+	})
 }
 
-func renderTaskAppendRemoteCheck(c *ui.Context, p palette, check *taskAppendRemoteCheckState) {
+func renderTaskAppendRemoteCheck(p palette, check *taskAppendRemoteCheckState) {
 	if check == nil {
 		return
 	}
@@ -122,18 +137,18 @@ func renderTaskAppendRemoteCheck(c *ui.Context, p palette, check *taskAppendRemo
 		if check.cancelRequested {
 			text = "正在取消检查…"
 		}
-		label(c, text, 11, p.muted).Wrap()
+		label(text, 11, p.muted).Style(style.Wrap(true))
 		return
 	}
 	if check.message != "" {
-		label(c, check.message, 11, p.muted).Wrap().Selectable()
+		label(check.message, 11, p.muted).Style(style.Wrap(true)).Selectable()
 	}
 	for _, result := range check.checks {
 		text, color := "连接正常，基础分支存在。", p.muted
 		if result.Failure != nil {
 			text, color = result.Failure.Error(), p.amber
 		}
-		label(c, result.Repository+" · "+result.BaseRef+" · "+text, 11, color).Wrap().Selectable()
+		label(result.Repository+" · "+result.BaseRef+" · "+text, 11, color).Style(style.Wrap(true)).Selectable()
 	}
 }
 

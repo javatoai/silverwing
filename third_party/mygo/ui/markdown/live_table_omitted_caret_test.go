@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -14,11 +15,12 @@ func TestLiveOmittedCellPaintsOnlyTheIntendedCaret(t *testing.T) {
 	s := NewEditorState(editor.NewBufferPreservingLineEndings(source))
 	s.SetSelection(strings.Index(source, "C"), strings.Index(source, "C"))
 	s.Focus()
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
+		c := ui.Current()
 		theme := ui.LightTheme()
-		theme.Accent = ui.Hex("#ff00ff")
+		theme.Accent = style.Hex("#ff00ff")
 		c.SetTheme(theme)
-		Editor(c, s, EditorOptions{InPlaceTables: true}).Fill()
+		Editor(s, EditorOptions{InPlaceTables: true}).Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 700, 420)
 	view.Frame()
 	view.Key(0, ui.KeyDown)

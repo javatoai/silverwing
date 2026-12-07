@@ -249,7 +249,6 @@ func (s *app) dispatchIndependentMaterialsFileAction(action application.Action) 
 		read.cancel()
 		s.restoreMaterialsFileReadRequest(read.action, false)
 	}
-	s.win.Invalidate()
 	go s.runMaterialsFileJob(state, request)
 	return true
 }
@@ -272,7 +271,7 @@ func (s *app) runMaterialsFileJob(state *materialsFileJobState, request *materia
 			request.abandonRenameLease()
 		}
 		if !request.window.IsDestroyed() {
-			request.window.Update(func() { s.finishMaterialsFileJob(state, request, result, resultErr) })
+			s.postDesktop(request.window, func() { s.finishMaterialsFileJob(state, request, result, resultErr) })
 		}
 		// A path barrier joins the backend before its UI callback settles the
 		// retained result. Shutdown may still abandon without touching UI state.

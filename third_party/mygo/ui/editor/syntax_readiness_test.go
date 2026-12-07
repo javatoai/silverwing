@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -18,8 +19,9 @@ func TestSyntaxReadyWaitsForFinalTokensToBePainted(t *testing.T) {
 		once.Do(func() { close(started); <-release })
 		return append(dst, Token{End: len(line), Kind: TokenKeyword}), 0
 	})}
-	language.Highlighter = func(snapshot Snapshot, invalidate func()) Highlighter {
-		background = NewBackgroundTokenHighlighter(language.Tokenizer, snapshot, func() {
+	tokenizer := language.Tokenizer
+	language.Tokenizer = HighlighterFunc(func(snapshot Snapshot, invalidate func()) Highlighter {
+		background = NewBackgroundTokenHighlighter(tokenizer, snapshot, func() {
 			invalidate()
 			select {
 			case wake <- struct{}{}:
@@ -27,13 +29,13 @@ func TestSyntaxReadyWaitsForFinalTokensToBePainted(t *testing.T) {
 			}
 		}).(*backgroundTokenHighlighter)
 		return background
-	}
+	})
 	state := &State{Buffer: NewBuffer("SELECT 42;")}
 	state.Buffer.SetLanguage(language)
 	if state.SyntaxReady() || state.SyntaxVisible() || background != nil {
 		t.Fatal("an unpainted query started syntax or reported ready")
 	}
-	tester := ui.NewTester(func(c *ui.Context) { View(c, state).Fill() }, 500, 200)
+	tester := ui.NewTester(func() { View(state).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 500, 200)
 	select {
 	case <-started:
 	case <-time.After(time.Second):
@@ -88,17 +90,17 @@ func TestSyntaxVisibleDoesNotWaitForOffscreenOrHiddenFields(t *testing.T) {
 	visible := &State{Buffer: NewBuffer("plain visible")}
 	offscreen := &State{Buffer: NewBuffer("unseen keyword")}
 	var hiddenJobs atomic.Int32
-	offscreen.Buffer.SetLanguage(&Language{Name: "never painted", Highlighter: func(snapshot Snapshot, invalidate func()) Highlighter {
+	offscreen.Buffer.SetLanguage(&Language{Name: "never painted", Tokenizer: HighlighterFunc(func(snapshot Snapshot, invalidate func()) Highlighter {
 		hiddenJobs.Add(1)
 		return NewBackgroundTokenHighlighter(LanguageNamed("sql").Tokenizer, snapshot, invalidate)
-	}})
-	outer := &ui.ScrollState{}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Scroll(c).Fill().TrackScroll(outer).Children(func() {
-			ui.Column(c).FillWidth().Shrink(0).Children(func() {
-				View(c, visible).FillWidth().Height(80).Shrink(0)
-				ui.Box(c).Height(500).Shrink(0)
-				View(c, offscreen).FillWidth().Height(80).Shrink(0)
+	})})
+	outer := ui.NewScrollState()
+	tester := ui.NewTester(func() {
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(outer).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
+				View(visible).Style(style.Width(style.Fill), style.Height(80), style.NoShrink(true))
+				ui.Box().Style(style.Height(500), style.NoShrink(true))
+				View(offscreen).Style(style.Width(style.Fill), style.Height(80), style.NoShrink(true))
 			})
 		})
 	}, 500, 200)
@@ -106,9 +108,9 @@ func TestSyntaxVisibleDoesNotWaitForOffscreenOrHiddenFields(t *testing.T) {
 		t.Fatal("visible plain field did not become ready")
 	}
 	if offscreen.SyntaxVisible() || offscreen.SyntaxReady() || hiddenJobs.Load() != 0 {
-		t.Fatal("offscreen field participated in syntax readiness")
+		t.Fatalf("offscreen field participated in syntax readiness: shown=%+v bounds=%+v visible=%v ready=%v jobs=%d", offscreen.ed.root.Shown(), offscreen.ed.root.Bounds(), offscreen.SyntaxVisible(), offscreen.SyntaxReady(), hiddenJobs.Load())
 	}
-	outer.Y = 200
+	outer.ScrollTo(0, 200)
 	tester.Frame()
 	if visible.SyntaxVisible() {
 		t.Fatal("a newly clipped field kept its previous-frame visibility")

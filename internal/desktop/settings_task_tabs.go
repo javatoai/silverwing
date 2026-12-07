@@ -1,26 +1,44 @@
 package desktop
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
-func (s *app) settingsTaskTabs(c *ui.Context, p palette) {
-	settingsCard(c, p, "", "", func() {
+func (s *app) settingsTaskTabs(p palette) {
+	settingsCard(p, "", "", func() {
 		for _, index := range taskContentTabOrder {
-			if !s.taskContentTabAvailable(index) {
-				continue
-			}
-			name := tabs[index]
-			if index > 0 {
-				ui.Divider(c)
-			}
-			enabled := s.taskContentTabEnabled(index)
-			lastEnabled := enabled && s.enabledTaskContentTabCount() == 1
-			ui.Row(c.Key("task-tab-visibility-" + readingViewForTab(index))).FillWidth().MinWidth(0).MinHeight(38).Gap(16).AlignItems(ui.Center).Children(func() {
-				label(c, name, 13, p.text).Grow(1).MinWidth(0).Wrap()
-				control := ui.Switch(c.Key("task-tab-toggle"), &enabled).Label("显示" + name + "页签").Disabled(lastEnabled)
-				if lastEnabled {
-					control.Tooltip("至少保留一个任务页签")
+			ui.Show(func() bool {
+				s.observeSettingsView()
+				return s.taskContentTabAvailable(index)
+			}, func() {
+				name := tabs[index]
+				if index > 0 {
+					ui.Divider()
 				}
-				control.OnChange(func() { s.setTaskContentTabEnabled(index, enabled) })
+				enabled := s.taskContentTabEnabled(index)
+				lastEnabled := func() bool {
+					s.observeSettingsView()
+					return s.taskContentTabEnabled(index) && s.enabledTaskContentTabCount() == 1
+				}
+				ui.Row().Key("task-tab-visibility-"+readingViewForTab(index)).Style(style.Width(style.Fill), style.MinWidth(0), style.MinHeight(38), style.Gap(16), style.Align(style.Center)).Children(func() {
+					label(name, 13, p.text).Style(style.Grow(1), style.MinWidth(0), style.Wrap(true))
+					value := ui.NewSignal(enabled)
+					control := ui.Switch(value, "").Key("task-tab-toggle").Label("显示" + name + "页签").Disabled(lastEnabled)
+					control.Tooltip(func() string {
+						if lastEnabled() {
+							return "至少保留一个任务页签"
+						}
+						return ""
+					})
+					if view := s.settingsUnit.state.view; view != nil {
+						ui.Watch(view.published.Get, func(_, _ uint64) { value.Set(s.taskContentTabEnabled(index)) })
+					}
+					control.OnChange(func() {
+						s.setTaskContentTabEnabled(index, value.Peek())
+						s.refreshDesktop()
+					})
+				})
 			})
 		}
 	})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -11,6 +12,7 @@ func (s *app) openNativeImageViewer(m *nativeMediaState) {
 	if m == nil || m.kind != "image" {
 		return
 	}
+	defer m.publish()
 	m.imageExpanded = true
 	m.imageZoom = 1
 	m.imageOffsetX, m.imageOffsetY = 0, 0
@@ -29,6 +31,7 @@ func (s *app) requestNativeImageViewerBitmap(m *nativeMediaState) {
 	if m == nil || m.kind != "image" {
 		return
 	}
+	defer m.publish()
 	m.mu.Lock()
 	if m.closed || m.image == nil || m.imageExpandedLoading {
 		m.mu.Unlock()
@@ -74,6 +77,7 @@ func (s *app) closeNativeImageViewer(m *nativeMediaState) {
 	if m == nil {
 		return
 	}
+	defer m.publish()
 	m.imageExpandedGeneration++
 	if m.imageExpandedCancel != nil {
 		m.imageExpandedCancel()
@@ -87,106 +91,127 @@ func (s *app) closeNativeImageViewer(m *nativeMediaState) {
 	m.imageOffsetX, m.imageOffsetY = 0, 0
 }
 
-func (s *app) renderNativeImageViewer(c *ui.Context, p palette, m *nativeMediaState) {
+func (s *app) renderNativeImageViewer(p palette, m *nativeMediaState) {
 	if m == nil || m.kind != "image" {
 		return
 	}
-	dialog := ui.DialogBase(c.Key("native-image-viewer"), &m.imageExpanded, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .72))
-		windowWidth, windowHeight := c.Size()
-		panel.Width(maxFloat32(1, windowWidth)).Height(maxFloat32(1, windowHeight)).Padding(16).Clip().Label("图片查看器")
-		// The panel's padding is still backdrop space. Keep the same drag
-		// threshold there while leaving canvas and close-button input alone.
-		panel.HandleInput(func(event ui.InputEvent) bool {
-			if event.Kind == ui.InputPointerDown && event.X >= 16 && event.Y >= 16 && event.X < windowWidth-16 && event.Y < windowHeight-16 {
-				return false
-			}
-			if event.Kind != ui.InputPointerDown && !m.imageDragging {
-				return false
-			}
+	if m.imageDialog == nil {
+		m.imageDialog = ui.NewSignal(m.imageExpanded)
+	}
+	changes := m.changes()
+	window := ui.Current().Size()
+	ui.DialogBase(m.imageDialog, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, .72)))
+		panel.Key("native-image-viewer").Label("图片查看器").Style(
+			style.Width(func() style.Length { return style.Px(maxFloat32(1, window.Get().Width)) }),
+			style.Height(func() style.Length { return style.Px(maxFloat32(1, window.Get().Height)) }),
+			style.Padding(16), style.Overflow(style.Clip),
+		)
+		// This handler only receives pointer events that reach the backdrop
+		// padding, while the canvas and retry/close controls own their input.
+		panel.OnPointer(func(event ui.PointerEvent) {
 			event.X, event.Y = event.X-16, event.Y-16
-			return s.handleNativeImageViewerInput(m, event)
+			s.handleNativeImageViewerPointer(m, event)
 		})
-		panel.OnShortcut(0, ui.KeyEscape, func() { m.imageExpanded = false })
+		panel.OnShortcut(0, ui.KeyEscape, func() { s.dismissNativeImageViewer(m) })
 		panel.OnShortcut(0, ui.KeyEqual, func() { s.scaleNativeImageViewer(m, 1.25) })
 		panel.OnShortcut(0, ui.KeyMinus, func() { s.scaleNativeImageViewer(m, 1/1.25) })
 		panel.OnShortcut(0, ui.Key0, func() { s.fitNativeImageViewer(m) })
 		panel.OnShortcut(0, ui.Key1, func() { s.originalNativeImageViewer(m) })
-		panel.Children(func() {
-			canvas := ui.Box(c.Key("native-image-canvas")).Fill().MinHeight(0).Clip().Focusable().Label("图片画布")
-			canvas.HandleInput(func(event ui.InputEvent) bool {
-				return s.handleNativeImageViewerInput(m, event)
-			})
-			canvas.Draw(func(painter *ui.Painter, viewport ui.Rect) {
-				changed := m.imageViewportWidth != viewport.W || m.imageViewportHeight != viewport.H
-				previousWidth, previousHeight := m.imageViewportWidth, m.imageViewportHeight
-				m.imageViewportWidth, m.imageViewportHeight = viewport.W, viewport.H
-				if changed {
-					c.Invalidate()
-				}
-				bitmap := m.imageExpandedBitmap
-				if bitmap == nil || m.imageExpandedLoading || m.imageExpandedError != "" {
-					return
-				}
-				imageWidth, imageHeight := bitmap.Size()
-				fit := nativeImageFitScale(float32(imageWidth), float32(imageHeight), viewport.W, viewport.H)
-				if changed && previousWidth > 0 && previousHeight > 0 && m.imageZoom != 1 {
-					previousFit := nativeImageFitScale(float32(imageWidth), float32(imageHeight), previousWidth, previousHeight)
-					m.imageZoom *= previousFit / fit
-				}
-				m.imageZoom = boundNativeImageZoom(m.imageZoom, fit)
-				m.imageOffsetX, m.imageOffsetY = boundNativeImageOffset(m.imageOffsetX, m.imageOffsetY,
-					float32(imageWidth), float32(imageHeight), fit, m.imageZoom, viewport.W, viewport.H)
-				displayWidth := float32(imageWidth) * fit * m.imageZoom
-				displayHeight := float32(imageHeight) * fit * m.imageZoom
-				bounds := ui.Rect{
-					X: viewport.X + (viewport.W-displayWidth)/2 + m.imageOffsetX,
-					Y: viewport.Y + (viewport.H-displayHeight)/2 + m.imageOffsetY,
-					W: displayWidth, H: displayHeight,
-				}
-				// Element.Clip clips children, not its own Draw callback.
-				painter.Clip(viewport, 0, func() { painter.Image(bitmap, bounds, ui.Contain) })
-			})
-			canvas.Children(func() {
-				if m.imageExpandedLoading {
-					ui.Column(c).FillWidth().Center().Children(func() {
-						label(c, "正在读取图片…", 12, ui.Hex("#FFFFFF"))
-					})
-					return
-				}
-				if m.imageExpandedError != "" {
-					ui.Column(c).FillWidth().Padding(16).Center().Gap(8).Children(func() {
-						label(c, m.imageExpandedError, 12, ui.Hex("#FFFFFF")).Wrap()
-						if ui.Button(c.Key("image-viewer-retry"), "重试读取").HandleInput(func(ui.InputEvent) bool { return false }).Clicked() {
-							s.requestNativeImageViewerBitmap(m)
-						}
-					})
-					return
-				}
-				bitmap := m.imageExpandedBitmap
-				if bitmap == nil {
-					label(c, "图片尚未准备完成。", 12, ui.Hex("#FFFFFF"))
-					return
-				}
-			})
-			close := ui.ButtonBase(c.Key("image-viewer-close")).Absolute().Right(12).Top(12).Size(34, 34).Center().Radius(17).
-				Background(ui.RGBA(0, 0, 0, .28)).Label("关闭图片").Tooltip("关闭图片 · Esc")
-			close.Children(func() { icon(c, "close", 17, ui.Hex("#FFFFFF")) })
-			if close.Clicked() {
-				m.imageExpanded = false
+		canvas := ui.Box().Key("native-image-canvas").Label("图片画布").Focusable().Style(
+			style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Overflow(style.Clip),
+		)
+		canvas.OnPointer(func(event ui.PointerEvent) { s.handleNativeImageViewerPointer(m, event) })
+		canvas.OnScroll(func(event ui.ScrollEvent) bool { return s.handleNativeImageViewerWheel(m, event) })
+		canvas.OnPinch(func(event ui.Pinch) { s.zoomNativeImageViewerAt(m, event.Scale, event.X, event.Y) })
+		canvas.Draw(func(painter *ui.Painter, viewport ui.Rect) { drawNativeImageViewer(painter, viewport, m) })
+		ui.Watch(canvas.Size().Get, func(size, _ ui.Size) { resizeNativeImageViewer(m, size) })
+		ui.Watch(changes.Get, func(_, _ uint64) { canvas.Repaint() })
+		canvas.Children(func() {
+			type imageStatus struct {
+				loading, hasBitmap bool
+				failure            string
 			}
+			ui.DynamicOn(func() imageStatus {
+				_ = changes.Get()
+				return imageStatus{m.imageExpandedLoading, m.imageExpandedBitmap != nil, m.imageExpandedError}
+			}, func(status imageStatus) {
+				if status.loading {
+					ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						label("正在读取图片…", 12, style.Hex("#FFFFFF"))
+					})
+				} else if status.failure != "" {
+					ui.Column().Style(style.Width(style.Fill), style.Padding(16), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+						label(status.failure, 12, style.Hex("#FFFFFF")).Style(style.Wrap(true))
+						ui.Button("重试读取").Key("image-viewer-retry").OnClick(func() { s.requestNativeImageViewerBitmap(m) })
+					})
+				} else if !status.hasBitmap {
+					label("图片尚未准备完成。", 12, style.Hex("#FFFFFF"))
+				}
+			})
 		})
+		close := ui.ButtonBase().Key("image-viewer-close").Label("关闭图片").Tooltip("关闭图片 · Esc").Style(
+			style.Position(style.Absolute), style.Right(12), style.Top(12), style.Width(34), style.Height(34),
+			style.Align(style.Center), style.Justify(style.Center), style.Radius(17), style.Background(style.RGBA(0, 0, 0, .28)),
+		).OnClick(func() { s.dismissNativeImageViewer(m) })
+		close.Children(func() { icon("close", 17, style.Hex("#FFFFFF")) })
 	})
-	if dialog.Dismissed() || !m.imageExpanded {
-		if m.imageExpandedBitmap != nil || m.imageExpandedLoading || m.imageExpandedError != "" {
-			s.closeNativeImageViewer(m)
+	ui.Watch(m.imageDialog.Get, func(open, _ bool) {
+		if !open && m.imageExpanded {
+			s.dismissNativeImageViewer(m)
 		}
-	}
+	})
 }
 
-func (s *app) handleNativeImageViewerInput(m *nativeMediaState, event ui.InputEvent) bool {
+func (s *app) dismissNativeImageViewer(m *nativeMediaState) {
+	s.closeNativeImageViewer(m)
+	if viewer := s.materialsUnit.state.markdownBitmapViewer; viewer != nil && viewer.media == m {
+		s.dismissMarkdownBitmapViewer()
+	}
+	s.refreshDesktop()
+}
+
+func resizeNativeImageViewer(m *nativeMediaState, size ui.Size) {
+	if size.Width <= 0 || size.Height <= 0 || m.imageViewportWidth == size.Width && m.imageViewportHeight == size.Height {
+		return
+	}
+	previousWidth, previousHeight := m.imageViewportWidth, m.imageViewportHeight
+	m.imageViewportWidth, m.imageViewportHeight = size.Width, size.Height
+	if m.imageExpandedBitmap == nil {
+		return
+	}
+	imageWidth, imageHeight := m.imageExpandedBitmap.Size()
+	width, height := float32(imageWidth), float32(imageHeight)
+	fit := nativeImageFitScale(width, height, size.Width, size.Height)
+	if previousWidth > 0 && previousHeight > 0 && m.imageZoom != 1 {
+		m.imageZoom *= nativeImageFitScale(width, height, previousWidth, previousHeight) / fit
+	}
+	m.imageZoom = boundNativeImageZoom(m.imageZoom, fit)
+	m.imageOffsetX, m.imageOffsetY = boundNativeImageOffset(m.imageOffsetX, m.imageOffsetY,
+		width, height, fit, m.imageZoom, size.Width, size.Height)
+	m.publish()
+}
+
+func drawNativeImageViewer(painter *ui.Painter, viewport ui.Rect, m *nativeMediaState) {
+	bitmap := m.imageExpandedBitmap
+	if bitmap == nil || m.imageExpandedLoading || m.imageExpandedError != "" {
+		return
+	}
+	imageWidth, imageHeight := bitmap.Size()
+	fit := nativeImageFitScale(float32(imageWidth), float32(imageHeight), viewport.W, viewport.H)
+	zoom := boundNativeImageZoom(m.imageZoom, fit)
+	width, height := float32(imageWidth)*fit*zoom, float32(imageHeight)*fit*zoom
+	bounds := ui.Rect{
+		X: viewport.X + (viewport.W-width)/2 + m.imageOffsetX,
+		Y: viewport.Y + (viewport.H-height)/2 + m.imageOffsetY,
+		W: width, H: height,
+	}
+	painter.Clip(viewport, 0, func() { painter.Image(bitmap, bounds, ui.Contain) })
+}
+
+func (s *app) handleNativeImageViewerPointer(m *nativeMediaState, event ui.PointerEvent) {
 	if m == nil || !m.imageExpanded {
-		return false
+		return
 	}
 	fit := nativeImageFitScale(float32(m.imageInfo.Width), float32(m.imageInfo.Height), m.imageViewportWidth, m.imageViewportHeight)
 	zoom := boundNativeImageZoom(m.imageZoom, fit)
@@ -200,68 +225,83 @@ func (s *app) handleNativeImageViewerInput(m *nativeMediaState, event ui.InputEv
 			x >= left && y >= top && x < left+width && y < top+height
 	}
 	switch event.Kind {
-	case ui.InputPointerDown:
+	case ui.PointerPress:
 		if event.Button != 0 {
-			return false
+			return
 		}
 		m.imageDragging = true
 		m.imageDragX, m.imageDragY = event.X, event.Y
 		m.imagePressX, m.imagePressY = event.X, event.Y
 		m.imagePressOutside, m.imageMoved = !imageContains(event.X, event.Y), false
-		return true
-	case ui.InputPointerMove:
+		return
+	case ui.PointerMove:
 		if !m.imageDragging {
-			return false
+			return
 		}
 		m.imageMoved = m.imageMoved || math.Hypot(float64(event.X-m.imagePressX), float64(event.Y-m.imagePressY)) >= 4
 		if m.imagePressOutside {
-			return true
+			return
 		}
 		m.imageOffsetX += event.X - m.imageDragX
 		m.imageOffsetY += event.Y - m.imageDragY
 		m.imageDragX, m.imageDragY = event.X, event.Y
 		m.imageOffsetX, m.imageOffsetY = boundNativeImageOffset(m.imageOffsetX, m.imageOffsetY,
 			float32(m.imageInfo.Width), float32(m.imageInfo.Height), fit, zoom, m.imageViewportWidth, m.imageViewportHeight)
-		return true
-	case ui.InputPointerUp:
+		m.publish()
+	case ui.PointerRelease:
 		if !m.imageDragging {
-			return false
+			return
 		}
 		m.imageDragging = false
 		if m.imagePressOutside && !m.imageMoved && !imageContains(event.X, event.Y) {
-			m.imageExpanded = false
+			s.dismissNativeImageViewer(m)
 		}
-		return true
-	case ui.InputScroll:
-		if m.imageExpandedBitmap == nil {
-			return true
-		}
-		if event.DY == 0 {
-			return false
-		}
-		factor := float32(1.15)
-		if event.DY > 0 {
-			factor = 1 / factor
-		}
-		next := boundNativeImageZoom(zoom*factor, fit)
-		if zoom > 0 {
-			pointX, pointY := event.X-m.imageViewportWidth/2, event.Y-m.imageViewportHeight/2
-			m.imageOffsetX = pointX + (m.imageOffsetX-pointX)*(next/zoom)
-			m.imageOffsetY = pointY + (m.imageOffsetY-pointY)*(next/zoom)
-		}
-		m.imageZoom = next
-		m.imageOffsetX, m.imageOffsetY = boundNativeImageOffset(m.imageOffsetX, m.imageOffsetY,
-			float32(m.imageInfo.Width), float32(m.imageInfo.Height), fit, next, m.imageViewportWidth, m.imageViewportHeight)
-		return true
-	default:
+		return
+	case ui.PointerCancel:
+		m.imageDragging = false
+	}
+}
+
+func (s *app) handleNativeImageViewerWheel(m *nativeMediaState, event ui.ScrollEvent) bool {
+	if m == nil || !m.imageExpanded {
 		return false
 	}
+	if m.imageExpandedBitmap == nil {
+		return true
+	}
+	if event.DY == 0 {
+		return false
+	}
+	factor := float32(1.15)
+	if event.DY > 0 {
+		factor = 1 / factor
+	}
+	s.zoomNativeImageViewerAt(m, factor, event.X, event.Y)
+	return true
+}
+
+func (s *app) zoomNativeImageViewerAt(m *nativeMediaState, factor, x, y float32) {
+	if m == nil || !m.imageExpanded || m.imageExpandedBitmap == nil {
+		return
+	}
+	width, height := float32(m.imageInfo.Width), float32(m.imageInfo.Height)
+	fit := nativeImageFitScale(width, height, m.imageViewportWidth, m.imageViewportHeight)
+	zoom := boundNativeImageZoom(m.imageZoom, fit)
+	next := boundNativeImageZoom(zoom*factor, fit)
+	pointX, pointY := x-m.imageViewportWidth/2, y-m.imageViewportHeight/2
+	m.imageOffsetX = pointX + (m.imageOffsetX-pointX)*(next/zoom)
+	m.imageOffsetY = pointY + (m.imageOffsetY-pointY)*(next/zoom)
+	m.imageZoom = next
+	m.imageOffsetX, m.imageOffsetY = boundNativeImageOffset(m.imageOffsetX, m.imageOffsetY,
+		width, height, fit, next, m.imageViewportWidth, m.imageViewportHeight)
+	m.publish()
 }
 
 func (s *app) scaleNativeImageViewer(m *nativeMediaState, factor float32) {
 	if m == nil {
 		return
 	}
+	defer m.publish()
 	fit := nativeImageFitScale(float32(m.imageInfo.Width), float32(m.imageInfo.Height), m.imageViewportWidth, m.imageViewportHeight)
 	m.imageZoom = boundNativeImageZoom(m.imageZoom*factor, fit)
 	m.imageOffsetX, m.imageOffsetY = boundNativeImageOffset(m.imageOffsetX, m.imageOffsetY,
@@ -272,6 +312,7 @@ func (s *app) fitNativeImageViewer(m *nativeMediaState) {
 	if m == nil {
 		return
 	}
+	defer m.publish()
 	m.imageZoom = 1
 	m.imageOffsetX, m.imageOffsetY = 0, 0
 }
@@ -280,6 +321,7 @@ func (s *app) originalNativeImageViewer(m *nativeMediaState) {
 	if m == nil {
 		return
 	}
+	defer m.publish()
 	fit := nativeImageFitScale(float32(m.imageInfo.Width), float32(m.imageInfo.Height), m.imageViewportWidth, m.imageViewportHeight)
 	if fit > 0 {
 		m.imageZoom = boundNativeImageZoom(1/fit, fit)

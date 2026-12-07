@@ -325,8 +325,8 @@ func TestRequirementSprintCatalogEmptySelectionCanManuallyRetryWithoutProgressDi
 	s.page = "requirements"
 	sprintCatalogApplyList(t, s, "", sprintCatalogListResult("", false, 100, nil))
 	holdRequirementProgressIdentityProbe(t, s)
-	tester := ui.NewTester(func(c *ui.Context) {
-		s.requirementList(c, setTheme(c, false), true)
+	tester := ui.NewTester(func() {
+		s.requirementList(setTheme(false), true)
 	}, 360, 480)
 	if err := tester.Click("刷新 Sprint 列表"); err != nil {
 		t.Fatal(err)
@@ -343,8 +343,8 @@ func TestRequirementSprintCatalogMenuUsesCanonicalChoices(t *testing.T) {
 	sprintCatalogApplyList(t, s, "", sprintCatalogListResult("p:1", false, 200, []requirementSprint{current}, "shown"))
 	// An older rendering snapshot must not supply the option menu.
 	s.requirementUnit.state.requirementsSprints = []requirementSprint{current, sprintCatalogOption("p", "expired", "未开始")}
-	tester := ui.NewTester(func(c *ui.Context) {
-		s.requirementList(c, setTheme(c, false), true)
+	tester := ui.NewTester(func() {
+		s.requirementList(setTheme(false), true)
 	}, 360, 480)
 	if err := tester.Click("选择 Sprint"); err != nil {
 		t.Fatal(err)

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -21,11 +22,11 @@ func TestLiveEditorPointerCustomFenceRevealsSource(t *testing.T) {
 		for _, target := range []string{"Native fence header", "Native fence node"} {
 			t.Run(ending.name+"/"+target, func(t *testing.T) {
 				source := "# Title\n\n" + fence + ending.text
-				options := &Options{Code: map[string]func(*ui.Context, *CodeBlockView){
-					"mermaid": func(c *ui.Context, _ *CodeBlockView) {
-						ui.Column(c).FillWidth().Height(100).Children(func() {
-							ui.Text(c, "Native fence header")
-							ui.Column(c).FillWidth().Height(64).Label("Native fence node")
+				options := &Options{Code: map[string]func(*CodeBlockView){
+					"mermaid": func(_ *CodeBlockView) {
+						ui.Column().Style(style.Width(style.Fill), style.Height(100)).Children(func() {
+							ui.Text("Native fence header")
+							ui.Column().Style(style.Width(style.Fill), style.Height(64)).Label("Native fence node")
 						})
 					},
 				}}
@@ -43,8 +44,8 @@ func TestLiveEditorPointerCustomFenceRevealsSource(t *testing.T) {
 					}
 				}
 				x, y := bounds.X+bounds.W/2, bounds.Y+bounds.H/2
-				tester.Press(x, y)
-				tester.Release(x, y)
+				tester.Press(ui.Point{X: x, Y: y}, 0)
+				tester.Release(ui.Point{X: x, Y: y})
 				a, z := s.Selection()
 				t.Logf("pointer target=%q position=(%.1f,%.1f) selection=[%d,%d] fence=[%d,%d)", target, x, y, a, z, start, end)
 				if a != z || a < start || a >= end {
@@ -68,8 +69,8 @@ func TestLiveEditorPointerEmptyDocumentKeepsInputPosition(t *testing.T) {
 		t.Fatal("empty native editor missing")
 	}
 	x, y := bounds.X+16, bounds.Y+16
-	tester.Press(x, y)
-	tester.Release(x, y)
+	tester.Press(ui.Point{X: x, Y: y}, 0)
+	tester.Release(ui.Point{X: x, Y: y})
 	a, z := s.Selection()
 	if a != 0 || z != 0 {
 		t.Fatalf("empty document pointer selected [%d,%d]", a, z)
@@ -91,19 +92,19 @@ func TestLiveEditorPointerLongSQLKeepsViewport(t *testing.T) {
 	s := NewEditorState(editor.NewBufferPreservingLineEndings(source))
 	var paintedRows []ui.Rect
 	observe := false
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).DrawOver(func(_ *ui.Painter, _ ui.Rect) {
 			if observe {
 				row, _ := s.ownedCaretBounds(target)
 				paintedRows = append(paintedRows, row)
 			}
 		}).Children(func() {
-			Editor(c, s, EditorOptions{InPlaceCode: true}).Fill()
+			Editor(s, EditorOptions{InPlaceCode: true}).Style(style.Width(style.Fill), style.Height(style.Fill))
 		})
 	}, 600, 300)
-	tester.Scroll(300, 150, 0, 80)
+	tester.Scroll(ui.Point{X: 300, Y: 150}, 0, 80)
 	row, ok := s.ownedCaretBounds(target)
-	before := s.scroll.Y
+	before := s.scroll.Y()
 	if !ok || before == 0 || row.Y < 16 || row.Y+row.H > s.rect.H-16 {
 		t.Fatalf("SQL fixture needs a visible interior line after scrolling: row=%+v scroll=%g viewport=%+v", row, before, s.rect)
 	}
@@ -111,8 +112,8 @@ func TestLiveEditorPointerLongSQLKeepsViewport(t *testing.T) {
 	observe = true
 	checkViewport := func(phase string) {
 		t.Helper()
-		if s.scroll.Y != before {
-			t.Errorf("%s shifted document scroll from %g to %g", phase, before, s.scroll.Y)
+		if s.scroll.Y() != before {
+			t.Errorf("%s shifted document scroll from %g to %g", phase, before, s.scroll.Y())
 		}
 		for _, painted := range paintedRows {
 			if delta := painted.Y - row.Y; painted.H == 0 || delta < -0.5 || delta > 0.5 {
@@ -122,9 +123,9 @@ func TestLiveEditorPointerLongSQLKeepsViewport(t *testing.T) {
 		}
 		paintedRows = paintedRows[:0]
 	}
-	tester.Press(x, y)
+	tester.Press(ui.Point{X: x, Y: y}, 0)
 	checkViewport("pointer down")
-	tester.Release(x, y)
+	tester.Release(ui.Point{X: x, Y: y})
 	checkViewport("pointer up")
 	tester.Frame()
 	checkViewport("settled frame")
@@ -136,7 +137,7 @@ func TestLiveEditorPointerLongSQLKeepsViewport(t *testing.T) {
 	offscreen := strings.Index(source, offscreenLine) + len("SELECT ")
 	s.SetSelection(offscreen, offscreen)
 	tester.Frame()
-	if caret, active := tester.TextCaret(); !active || caret.H <= 0 || caret.Y < 0 || caret.Y+caret.H > s.rect.H || s.scroll.Y <= before {
-		t.Fatalf("explicit selection did not reveal the offscreen SQL caret: caret=%+v active=%v scroll=%g", caret, active, s.scroll.Y)
+	if caret, active := tester.TextCaret(); !active || caret.H <= 0 || caret.Y < 0 || caret.Y+caret.H > s.rect.H || s.scroll.Y() <= before {
+		t.Fatalf("explicit selection did not reveal the offscreen SQL caret: caret=%+v active=%v scroll=%g", caret, active, s.scroll.Y())
 	}
 }

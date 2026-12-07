@@ -30,14 +30,14 @@ type ImportedResource struct {
 }
 type ImportResult struct{ Resources []ImportedResource }
 
-func (s *EditorState) pasteContent(services ui.Services, plain bool) bool {
+func (s *EditorState) pasteContent(context *ui.Context, plain bool) bool {
 	if plain || s.closed || s.options.ReadOnly || s.Mode() != Live {
 		return false
 	}
 	if s.native.SelectionContext() != md.ContextProse {
 		return false
 	}
-	content := ClipboardContent{Text: services.ReadClipboard()}
+	content := ClipboardContent{Text: context.Clipboard().Text()}
 	if s.options.ReadClipboard != nil {
 		incoming, err := s.options.ReadClipboard(s.reader.Context())
 		if err != nil {
@@ -46,7 +46,7 @@ func (s *EditorState) pasteContent(services ui.Services, plain bool) bool {
 		}
 		content = incoming
 		if content.Text == "" {
-			content.Text = services.ReadClipboard()
+			content.Text = context.Clipboard().Text()
 		}
 	}
 	if len(content.Files) > 0 || len(content.ImagePNG) > 0 {

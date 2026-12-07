@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"fmt"
-	"github.com/egoist/mygo/ui/markdown/parser"
 	"image"
 	"image/png"
 	"math"
@@ -16,7 +15,9 @@ import (
 	"silverwing-go/internal/editor"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 func saveFrameworkReadingFixture(t *testing.T, tester *ui.Tester, name string) {
@@ -35,7 +36,7 @@ func saveFrameworkReadingFixture(t *testing.T, tester *ui.Tester, name string) {
 }
 
 func TestMyGOReadingLayoutCopyAndProjection(t *testing.T) {
-	if mygo.Version != "0.10.0" {
+	if mygo.Version != "1.0.0-beta.2" {
 		t.Fatalf("runtime version %s", mygo.Version)
 	}
 	const code = "fmt.Println(\"原始代码\")  \r\nnext()\r\n"
@@ -47,10 +48,10 @@ func TestMyGOReadingLayoutCopyAndProjection(t *testing.T) {
 				state := newReadonlyMarkdownState("framework-fixture", source, nil)
 				t.Cleanup(func() { closeMarkdownPreviewState(state) })
 				s := &app{dark: dark, page: "tasks"}
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Column(c).Fill().Padding(16).Children(func() { s.renderMarkdownPreview(c, p, state) })
-				}, width, 900)
+				tester := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16)).Children(func() { s.renderMarkdownPreview(p, state) })
+				}, float32(width), 900)
 				tester.SetLocale("zh-Hans")
 				for _, text := range []string{"中文阅读", "7.", "8.", "第二项", "嵌套项目", "表格", "needle", "原始代码", "打开文档：需求文档", "<!-- unknown -->"} {
 					if !tester.HasText(text) {
@@ -71,7 +72,7 @@ func TestMyGOReadingLayoutCopyAndProjection(t *testing.T) {
 				if math.Abs(float64(marker.Y-paragraph.Y)) > .5 || paragraph.X <= marker.X {
 					t.Fatalf("list first-line geometry: marker=%+v text=%+v", marker, paragraph)
 				}
-				tester.ClickAt(paragraph.X+2, paragraph.Y+paragraph.H/2)
+				tester.ClickAt(ui.Point{X: paragraph.X + 2, Y: paragraph.Y + paragraph.H/2})
 				tester.Command("selectAll")
 				tester.Command("copy")
 				if copied := tester.Clipboard(); !strings.Contains(copied, "中文阅读") || !strings.Contains(copied, `fmt.Println("原始代码")`) {
@@ -104,10 +105,10 @@ func TestMyGOReadingImageTrustAndLightbox(t *testing.T) {
 		closeMarkdownPreviewState(state)
 		drainMarkdownPreviewTestJobs(t, s)
 	})
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.renderMarkdownPreview(c, p, state)
-		s.renderMarkdownBitmapViewer(c, p)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		s.renderMarkdownPreview(p, state)
+		s.renderMarkdownBitmapViewer(p)
 	}, 420, 600)
 	if !tester.HasText("没有可信的本地图片映射") {
 		t.Fatal("unmapped authenticated image was allowed")
@@ -129,6 +130,7 @@ func TestMyGOReadingImageTrustAndLightbox(t *testing.T) {
 				t.Fatal(err)
 			}
 			resource.bitmap, resource.error, resource.loading = bitmap, "", false
+			resource.refresh()
 		}
 	}
 	tester.Frame()
@@ -226,12 +228,12 @@ func TestMyGOReadingSourceAndTableCopy(t *testing.T) {
 	state := newReadonlyMarkdownState("copy", source, nil)
 	t.Cleanup(func() { closeMarkdownPreviewState(state) })
 	s := &app{}
-	tester := ui.NewTester(func(c *ui.Context) { p := setTheme(c, false); s.renderMarkdownPreview(c, p, state) }, 500, 500)
+	tester := ui.NewTester(func() { p := setTheme(false); s.renderMarkdownPreview(p, state) }, 500, 500)
 	paragraph, ok := tester.Find("@张三")
 	if !ok {
 		t.Fatal("mention label missing")
 	}
-	tester.ClickAt(paragraph.X+2, paragraph.Y+paragraph.H/2)
+	tester.ClickAt(ui.Point{X: paragraph.X + 2, Y: paragraph.Y + paragraph.H/2})
 	tester.Key(ui.Cmd|ui.Shift, ui.KeyC)
 	if tester.Clipboard() != source {
 		t.Fatalf("whole source copy changed bytes: %q", tester.Clipboard())
@@ -260,7 +262,7 @@ func TestMyGOReadingCommentsBoundaryAndLongDocument(t *testing.T) {
 					{ID: parent, AuthorName: "张三", CreatedAt: "2026-10-15 14:20", Content: "第一条 needle"},
 					{ID: "reply", AuthorName: "李四", CreatedAt: "2026-10-15 14:21", ParentID: &parent, Content: "- 回复第一项\n- 回复第二项"},
 				}})
-				tester := ui.NewTester(func(c *ui.Context) { p := setTheme(c, dark); s.renderRequirementReadonlyMarkdownReader(c, p, reader) }, width, 800)
+				tester := ui.NewTester(func() { p := setTheme(dark); s.renderRequirementReadonlyMarkdownReader(p, reader) }, float32(width), 800)
 				body, ok := tester.Find("正文末尾 needle")
 				if !ok {
 					t.Fatal("body missing")
@@ -281,17 +283,22 @@ func TestMyGOReadingCommentsBoundaryAndLongDocument(t *testing.T) {
 				}
 				saveFrameworkReadingFixture(t, tester, fmt.Sprintf("mygo-comments-%d-dark-%v", width, dark))
 				s.updateRequirementReaderBody(reader, application.RequirementContent{Body: strings.Repeat("段落包含中文、列表相关说明与 needle 查找。\n\n", 100) + "正文末尾 needle"})
-				controller := s.prepareRequirementMarkdownReader(reader)
-				controller.findOpen = true
-				controller.find.set(requirementReaderFindIdentity(reader, false), "needle", requirementFindBlocksForReader(reader, false))
+				s.openRequirementMarkdownFind(reader)
+				tester.Frame()
+				tester.Type("needle")
+				controller := ensureRequirementReaderController(reader)
 				if len(controller.find.hits) != 102 {
 					t.Fatalf("long body + comments find = %d", len(controller.find.hits))
 				}
-				controller.find.active = len(controller.find.hits) - 1
-				controller.find.navigation++
+				s.moveRequirementMarkdownFind(reader, -1)
 				tester.Frame()
-				if readonlyMarkdownReaderScroll(controller, false).Y <= 0 {
-					t.Fatal("find did not reveal comment after long body")
+				if scroll := readonlyMarkdownReaderScroll(controller, false); scroll.Y() <= 0 {
+					active, _ := controller.find.current()
+					local := &reader.commentMarkdown["id:first"].readonlyReader.find
+					localHit, _ := local.current()
+					visible, found := tester.Find("第一条 needle")
+					t.Fatalf("find did not reveal comment after long body: active=%+v local=%+v at=%d/%d scrollMax=%v viewport=%+v comment=%+v/%t",
+						active, localHit, local.lastReveal, local.navigation, scroll.MaxY(), local.viewport, visible, found)
 				}
 				comment, ok := tester.Find("第一条 needle")
 				if !ok || comment.Y < 0 || comment.Y+comment.H > 800 {
@@ -301,6 +308,7 @@ func TestMyGOReadingCommentsBoundaryAndLongDocument(t *testing.T) {
 					t.Fatal("body/comments did not share framework entry")
 				}
 				s.updateRequirementReaderComments(reader, application.RequirementComments{})
+				s.publishRequirementReader(reader)
 				tester.Frame()
 				if !tester.HasText("暂无评论。") {
 					t.Fatal("empty comments state missing")
@@ -320,7 +328,7 @@ func TestMyGOReadingFindUsesRenderedText(t *testing.T) {
 		t.Fatalf("visible find hits=%d", len(find.hits))
 	}
 	s := &app{}
-	tester := ui.NewTester(func(c *ui.Context) { p := setTheme(c, false); s.renderMarkdownPreview(c, p, state) }, 500, 800)
+	tester := ui.NewTester(func() { p := setTheme(false); s.renderMarkdownPreview(p, state) }, 500, 800)
 	if !tester.HasText("粗体 后续 needle") {
 		t.Fatal("native formatting missing")
 	}
@@ -331,5 +339,26 @@ func TestMyGOReadingFindUsesRenderedText(t *testing.T) {
 	}
 	if state.doc.Snapshot().Version != 0 || state.doc.Source() == "" {
 		t.Fatal("reader edited source")
+	}
+}
+
+func TestMyGOReadingFindRevealsWrappedMatchInLongParagraph(t *testing.T) {
+	source := strings.Repeat("前文段落。\n\n", 20) +
+		strings.Repeat("很长的同一个段落包含许多连续文字，", 180) + " needle"
+	state := newReadonlyMarkdownState("long-wrapped-find", source, nil)
+	t.Cleanup(func() { closeMarkdownPreviewState(state) })
+	s := &app{}
+	view := ui.NewTester(func() { s.renderReadonlyMarkdownReader(setTheme(false), state) }, 400, 400)
+	if !openReadonlyMarkdownFind(state) {
+		t.Fatal("find did not open")
+	}
+	view.Frame()
+	view.Type("needle")
+	for range 5 {
+		view.Frame()
+	}
+	scroll := readonlyMarkdownReaderScroll(state.readonlyReader, false)
+	if scroll.MaxY() < 1000 || scroll.Y() < scroll.MaxY()-80 {
+		t.Fatalf("wrapped match stayed outside the viewport: scroll offset %.1f of %.1f", scroll.Y(), scroll.MaxY())
 	}
 }

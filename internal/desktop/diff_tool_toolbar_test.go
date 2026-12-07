@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/tools"
@@ -29,10 +30,10 @@ func diffToolbarFixture(t *testing.T, width int, dark bool) (*app, *toolPageStat
 		toolsUnit: toolsController{state: toolsState{tools: state}},
 		page:      "tools",
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, dark)
-		ui.Column(c).Fill().Padding(12).Background(p.bg).Children(func() { s.renderDiffTool(c, p, state) })
-	}, width, 700)
+	tester := ui.NewTester(func() {
+		p := setTheme(dark)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12), style.Background(p.bg)).Children(func() { s.renderDiffTool(p, state) })
+	}, float32(width), 700)
 	return s, state, tester
 }
 
@@ -40,12 +41,13 @@ func TestDiffToolbarOneRowAcrossWidthsAndThemes(t *testing.T) {
 	for _, width := range []int{360, 640, 960, 1440} {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d-dark-%t", width, dark), func(t *testing.T) {
-				_, state, tester := diffToolbarFixture(t, width, dark)
+				s, state, tester := diffToolbarFixture(t, width, dark)
 				for _, status := range []string{"result", "pending", "error"} {
 					state.diffPending = status == "pending"
 					if status == "error" {
 						state.diffError = strings.Repeat("这是一条很长的比较错误说明", 20)
 					}
+					s.publishDeveloperToolChange()
 					tester.Frame()
 					toolbar, found := tester.Find("文本对比操作栏")
 					if !found || toolbar.H != 34 {

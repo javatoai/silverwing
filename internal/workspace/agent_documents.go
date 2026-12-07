@@ -386,7 +386,11 @@ func renderWorktreeScope(manifest domain.TaskManifest, allRepositories []domain.
 	}
 	b.WriteString("\n## Agent 使用提示\n\n")
 	b.WriteString("- 必须使用用户提供的 Worktree，切换或重命名其分支以及新建 Worktree 前，均须先询问用户并获得明确许可。\n")
-	b.WriteString("- 需要增加或移除服务时，请先让用户在 Silverwing 的当前任务中添加或删除对应的 Worktree。\n")
+	b.WriteString("- **先核对 Worktree 是否齐全。** 如果本轮需要修改代码，而当前任务没有可用的 Worktree，或已有 Worktree 缺少所需代码，请结合需求、项目资料和调用链，评估缺少哪些项目、服务或模块。向用户逐项说明需要添加什么、为什么需要，以及哪些改动因此受阻，并请用户在 Silverwing 的当前任务中添加对应 Worktree。等所需 Worktree 就绪后，再开展依赖它们的代码修改。\n")
+	b.WriteString("- 仅需分析或整理资料时，按现有资料继续。已关联的工作区目录不可用时，请指出具体模块，并提示用户通过 Silverwing 修复工作区。\n")
+	b.WriteString("- 需要移除服务时，请先让用户在 Silverwing 的当前任务中删除对应的 Worktree。\n")
+	b.WriteString("- **按本轮范围推进。** 以用户最新确认的要求为准，完成最小且可独立验收的改动。优先复用现有实现，保留工作区已有的未提交改动。确需扩大本轮范围时，先说明影响并与用户确认。\n")
+	b.WriteString("- **先对齐口径，再开发。** 本轮需求的业务规则、改动范围或验收标准存在冲突、不一致或尚未明确时，须主动向用户说明分歧、影响和待确认事项，等用户确认后再开始本轮开发。等待确认期间可以阅读资料、核对现状和整理方案。\n")
 	if len(workspaces) == 0 {
 		b.WriteString("- 本任务未关联服务，可在任务目录中的分析和文档中开展工作；不要修改任务清单、生成的 Agent 说明或其他系统管理文件。\n- 不要修改主 checkout 或其他本地服务。\n\n")
 	} else {

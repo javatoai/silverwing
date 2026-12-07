@@ -43,7 +43,7 @@ func TestMarkdownKeyboardViewportMaterialsSpaceDoesNotPage(t *testing.T) {
 						if !active || before.H <= 0 {
 							t.Fatal("fixture has no real native input caret")
 						}
-						view.KeyDown(ui.KeySpace)
+						view.KeyPress(0, ui.KeySpace)
 						keydown, active := view.TextCaret()
 						if !active || math.Abs(float64(keydown.Y-before.Y)) > .5 {
 							t.Fatalf("Space KeyDown paged materials before any text: caret=%+v -> %+v", before, keydown)
@@ -52,7 +52,7 @@ func TestMarkdownKeyboardViewportMaterialsSpaceDoesNotPage(t *testing.T) {
 							t.Fatal("Space KeyDown changed the source before text input")
 						}
 						view.Type(" ")
-						view.KeyUp(ui.KeySpace)
+						view.KeyRelease(0, ui.KeySpace)
 						want := strings.ReplaceAll(logical[:at]+" "+logical[at:], "\n", newline)
 						assertMarkdownAcceptanceSource(t, s, state, want)
 						if a, z := state.live.Selection(); a != at+1 || z != at+1 || state.live.Buffer() != buffer {
@@ -118,10 +118,16 @@ func TestMarkdownKeyboardViewportDocumentZoomKeepsActualTargetVisible(t *testing
 		t.Fatalf("zoom control must start with the actual target visible: %+v %+v", before, bounds)
 	}
 	buffer, version := state.live.Buffer(), state.live.Buffer().Version()
-	// The materials page derives state.zoom from its reading session each
-	// frame. Drive that production owner rather than a field it overwrites.
-	s.setReadingMarkdownZoom(1.5)
-	view.Frame()
+	// Deliver the real document gesture so the retained surface and the
+	// reading position see the same zoom.
+	view.HoldModifiers(ui.Ctrl)
+	for range 5 {
+		view.Scroll(before.Center(), 0, -40)
+	}
+	view.HoldModifiers(0)
+	if zoom := s.readingMarkdownZoom(); math.Abs(zoom-1.5) > .001 {
+		t.Fatalf("document zoom saved %.2f, want 1.50", zoom)
+	}
 	after, exists := view.Find(targetText)
 	bounds, _ = view.Find("Markdown 编辑区")
 	if !exists || after.Y < bounds.Y || after.Y+after.H > bounds.Y+bounds.H {

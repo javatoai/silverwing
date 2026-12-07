@@ -3,7 +3,9 @@ package desktop
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
@@ -41,8 +43,8 @@ func taskCreationProgressFixture(t *testing.T, preflight bool) (*app, *taskCreat
 		t.Cleanup(func() { s.completeTaskCreationPreflight(preflightRequest) })
 		request.kind, request.ctx, request.preflight = action.Kind, preflightRequest.ctx, preflightRequest
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		s.renderTaskCreationProgress(c, setTheme(c, false), progress)
+	tester := ui.NewTester(func() {
+		s.renderTaskCreationProgress(setTheme(false), progress)
 	}, 408, 840)
 	return s, request, tester
 }
@@ -62,6 +64,44 @@ func assertTaskCreationProgressText(t *testing.T, tester *ui.Tester, texts ...st
 		if !tester.HasText(text) {
 			t.Errorf("progress is missing %q", text)
 		}
+	}
+}
+
+func TestTaskCreationProgressFitsContentAndScrollsOverflow(t *testing.T) {
+	_, request, tester := taskCreationProgressFixture(t, false)
+	progress := request.progress
+	progress.services = progress.services[:1]
+	progress.revision.Update(func(value uint64) uint64 { return value + 1 })
+	service := progress.services[0]
+	tester.Frame()
+	smallPanel, panelFound := tester.Find("任务创建进度")
+	serviceBox, serviceFound := tester.Find("服务进度：Alpha")
+	if !panelFound || !serviceFound {
+		t.Fatalf("missing progress panel or service: panel=%+v service=%+v", smallPanel, serviceBox)
+	}
+	bottomPadding := smallPanel.Y + smallPanel.H - serviceBox.Y - serviceBox.H
+	if bottomPadding < 0 || bottomPadding > 12 {
+		t.Errorf("single service should leave only card padding below it: got %.1f DIP", bottomPadding)
+	}
+
+	for i := 1; i <= 20; i++ {
+		id := fmt.Sprintf("module-%02d", i)
+		service.modules = append(service.modules, &taskCreationProgressModule{id: id, name: id})
+	}
+	progress.revision.Update(func(value uint64) uint64 { return value + 1 })
+	tester.Frame()
+	panel, panelFound := tester.Find("任务创建进度")
+	list, listFound := tester.Find("创建服务工作区进度")
+	last, lastFound := tester.Find("模块进度：alpha/module-20")
+	if !panelFound || !listFound || !lastFound || panel.H > 280 || list.H <= 0 || last.Y < list.Y+list.H {
+		t.Fatalf("long list should overflow a bounded progress panel: panel=%+v list=%+v last=%+v", panel, list, last)
+	}
+	tester.Scroll(ui.Point{X: list.X + list.W/2, Y: list.Y + list.H/2}, 0, 10000)
+	tester.Advance(time.Second)
+	last, lastFound = tester.Find("模块进度：alpha/module-20")
+	scrolledPanel, _ := tester.Find("任务创建进度")
+	if progress.scroll.Y() <= 0 || scrolledPanel != panel || !lastFound || last.Y < list.Y || last.Y+last.H > list.Y+list.H+1 {
+		t.Fatalf("scroll should show the last module without moving the panel: offset=%v panel=%+v last=%+v", progress.scroll.Y(), scrolledPanel, last)
 	}
 }
 
@@ -135,8 +175,12 @@ func TestTaskCreationProgressShowsCancellationWhileCommandsExit(t *testing.T) {
 	applyTestTaskCreationProgress(s, request, "", workspace.TaskCreationPhaseProvisioningWorkspaces, workspace.TaskCreationProgressStarted, "")
 	applyTestTaskCreationProgress(s, request, "alpha", workspace.TaskCreationPhaseInitializingWorkspace, workspace.TaskCreationProgressCompleted, "")
 	applyTestTaskCreationProgress(s, request, "beta", workspace.TaskCreationPhaseCloningRepository, workspace.TaskCreationProgressStarted, "")
-	s.operationCancelling = true
-	cancel()
+	s.cancelOperation = cancel
+	s.cancelAction()
+	s.taskCreationViewChanged()
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("interrupt did not cancel the workflow")
+	}
 	assertTaskCreationProgressText(t, tester, "正在中断", "等待开始")
 	applyTestTaskCreationProgress(s, request, "beta", workspace.TaskCreationPhaseCloningRepository, workspace.TaskCreationProgressCancelled, "")
 	applyTestTaskCreationProgress(s, request, "alpha", workspace.TaskCreationPhaseRollback, workspace.TaskCreationProgressCompleted, "")

@@ -35,19 +35,27 @@ func projectMaterialsBrowserFixture(t *testing.T) (*app, *projectInstructionsVie
 
 func TestProjectInstructionsBrowserUsesMaterialsToolbarAndPreviewWithoutTask(t *testing.T) {
 	s, view := projectMaterialsBrowserFixture(t)
+	root := view.browser.taskUnit.currentTask().materialsPath
+	view.browser.materialsUnit.replaceDocuments([]application.Document{
+		{Name: "global", Path: filepath.Join(root, "global"), Kind: "directory"},
+		{Name: "AGENTS.md", Path: filepath.Join(root, "AGENTS.md"), Kind: "file"},
+	})
 	if !s.selectTaskContentTab(taskProjectInstructionsTab) {
 		t.Fatal("could not enter project instructions without a task")
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
 		s.observeProjectMaterials()
-		s.taskWorkspaceDetail(c, p)
-		s.renderProjectMaterialsLayers(c, p)
+		s.taskWorkspaceDetail(p)
+		s.renderProjectMaterialsLayers(p)
 	}, 920, 530)
-	root, rootVisible := tester.Find(domain.ProjectInstructionsDirectory)
+	if _, rootVisible := tester.Find(domain.ProjectInstructionsDirectory); rootVisible {
+		t.Fatal("project materials displayed the root directory row")
+	}
+	folder, folderVisible := tester.Find("global")
 	preview, previewVisible := tester.Find("文档预览")
-	if !rootVisible || !previewVisible || root.X+root.W > preview.X || preview.H < 250 {
-		t.Fatalf("expected directory tree and preview: root=%+v preview=%+v", root, preview)
+	if !folderVisible || !tester.HasText("AGENTS.md") || !previewVisible || folder.X+folder.W > preview.X || preview.H < 250 {
+		t.Fatalf("expected top-level entries and preview: folder=%+v preview=%+v", folder, preview)
 	}
 	for _, action := range []string{"新建文档", "新建文件夹", "刷新资料", "收起全部文件夹", "更多资料操作"} {
 		if _, ok := tester.Find(action); !ok {
@@ -58,8 +66,8 @@ func TestProjectInstructionsBrowserUsesMaterialsToolbarAndPreviewWithoutTask(t *
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if !view.browser.dialogOpen || view.browser.form.kind != "document.create" || s.dialogOpen {
-		t.Fatal("the project toolbar did not open the shared project-owned creation form")
+	if !view.browser.dialogOpen || view.browser.form.kind != "document.create" || view.browser.form.path != root || s.dialogOpen {
+		t.Fatal("the project toolbar did not open the creation form in the project materials root")
 	}
 }
 
@@ -77,9 +85,9 @@ func TestProjectInstructionsBrowserSelectionIsIndependentOfTaskMaterials(t *test
 	if !s.selectTaskContentTab(taskProjectInstructionsTab) {
 		t.Fatal("could not enter project instructions")
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
 		s.observeProjectMaterials()
-		s.taskWorkspaceDetail(c, setTheme(c, false))
+		s.taskWorkspaceDetail(setTheme(false))
 	}, 920, 530)
 	if err := tester.Click("收起全部文件夹"); err != nil {
 		t.Fatal(err)

@@ -60,7 +60,7 @@ func TestDragonQATaskBranchToolbar(t *testing.T) {
 		ServiceID: "svc", ModuleID: "module", Name: "Service", State: "READY",
 		Record: domain.ServiceWorkspace{TagEnabled: true},
 	}}
-	tester := ui.NewTester(func(c *ui.Context) { s.taskWorkspaceDetail(c, setTheme(c, false)) }, 800, 560)
+	tester := ui.NewTester(func() { s.taskWorkspaceDetail(setTheme(false)) }, 800, 560)
 	entry, entryFound := tester.Find("青龙提测")
 	batch, batchFound := tester.Find("批量构建 Tag")
 	if !entryFound || !batchFound || entry.W != batch.W || entry.H != batch.H || entry.X < batch.X+batch.W || entry.X-batch.X-batch.W > 10 {
@@ -76,12 +76,14 @@ func TestDragonQATaskBranchToolbar(t *testing.T) {
 		t.Fatal("clicking the Dragon icon did not open the QA dialog")
 	}
 	s.tab = taskTagTab
+	publishTagTestState(s)
 	tester.Frame()
 	if tester.HasText("青龙提测") {
 		t.Fatal("Tag tab exposed the Dragon QA action")
 	}
 	s.tab, s.page = 0, "archive"
 	s.taskUnit.state.tasks[0].archived = true
+	publishTagTestState(s)
 	tester.Frame()
 	if tester.HasText("青龙提测") {
 		t.Fatal("archived task exposed the Dragon QA action")
@@ -97,7 +99,7 @@ func TestDragonQAFormAndResultActions(t *testing.T) {
 	first := application.DragonQAService{ID: "branch-suite", Name: "miXeD-名称.API"}
 	second := application.DragonQAService{ID: "other", Name: "other"}
 	state.setServices([]application.DragonQAService{first, first, second})
-	tester := ui.NewTester(func(c *ui.Context) { s.renderDragonQADialog(c, setTheme(c, false)) }, 610, 550)
+	tester := ui.NewTester(func() { s.renderDragonQADialog(setTheme(false)) }, 610, 550)
 	if !state.syncComment || !state.canSubmit() || !reflect.DeepEqual(state.selectedServices(), []application.DragonQAService{first, second}) {
 		t.Fatalf("incorrect form defaults: %+v", state)
 	}
@@ -110,7 +112,7 @@ func TestDragonQAFormAndResultActions(t *testing.T) {
 	if !reflect.DeepEqual(state.selectedServices(), []application.DragonQAService{second}) || state.syncComment {
 		t.Fatalf("checkbox changes were not synchronized: %+v", state)
 	}
-	tester.SetSize(410, 430)
+	tester.Resize(410, 430)
 	if _, ok := tester.Find("提交提测"); !ok {
 		t.Fatal("short window clipped the submit footer")
 	}
@@ -120,6 +122,7 @@ func TestDragonQAFormAndResultActions(t *testing.T) {
 			Apps: []string{"other"}, CreatedAt: "2026-11-20T16:21:42+08:00",
 		}},
 	}
+	publishTagTestState(s)
 	tester.Frame()
 	if !tester.HasText("核查审批") || !tester.HasText("确认为本次审批") || tester.HasText("提交提测") {
 		t.Fatal("ambiguous approval should offer reconciliation only")
@@ -128,6 +131,7 @@ func TestDragonQAFormAndResultActions(t *testing.T) {
 		TaskID: "a", Phase: application.DragonQAApproved, ApprovalID: "1234", ApprovalURL: dragonQATestApproval,
 		CommentStatus: application.DragonQACommentUnknown,
 	}
+	publishTagTestState(s)
 	tester.Frame()
 	if !tester.HasText("打开审批") || !tester.HasText("核对评论") || tester.HasText("提交提测") || tester.HasText("核查审批") {
 		t.Fatal("saved approval should offer its link and comment reconciliation only")
@@ -145,11 +149,13 @@ func TestDragonQAFormAndResultActions(t *testing.T) {
 		t.Fatalf("copied link differs from the stored receipt: %q", copied)
 	}
 	state.result.CommentStatus = application.DragonQACommentFailed
+	publishTagTestState(s)
 	tester.Frame()
 	if !tester.HasText("补发评论") || tester.HasText("提交提测") {
 		t.Fatal("failed comment should only offer a separate comment retry")
 	}
 	state.result.CommentStatus = application.DragonQACommentSynced
+	publishTagTestState(s)
 	tester.Frame()
 	if tester.HasText("补发评论") || tester.HasText("核对评论") {
 		t.Fatal("synced comment still offers a retry")

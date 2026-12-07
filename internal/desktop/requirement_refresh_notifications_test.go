@@ -2,10 +2,12 @@ package desktop
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,14 +17,14 @@ func TestRequirementRefreshNotificationShowsImmediatelyAndEndsWithJob(t *testing
 			s, backend, window := refreshTestFixture(t)
 			backend.commentsError = outcome == "failure"
 			var shown []ui.Toast
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() {
+			tester := ui.NewTester(func() {
+				ui.Current().SetMenuPresentation(ui.PopoverMenus)
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 					for _, item := range s.requirementUnit.state.requirements {
-						s.requirementListItem(c, setTheme(c, false), item, false)
+						s.requirementListItem(setTheme(false), item, false)
 					}
 				})
-				s.renderOperationNotifications(c)
-				ui.ToastViewportBase(c, func(_ ui.Element, toasts []ui.Toast) { shown = append([]ui.Toast(nil), toasts...) })
+				bindRequirementRefreshTestNotifications(s, &shown, s.renderOperationNotifications)
 			}, 340, 400)
 			if len(shown) != 0 {
 				t.Fatal("idle page shows a progress notification")
@@ -30,7 +32,7 @@ func TestRequirementRefreshNotificationShowsImmediatelyAndEndsWithJob(t *testing
 			if err := tester.RightClick("B"); err != nil {
 				t.Fatal(err)
 			}
-			if err := tester.ChooseMenuItem("刷新"); err != nil {
+			if err := tester.Click("刷新"); err != nil {
 				t.Fatal(err)
 			}
 			url := s.requirementUnit.state.requirements[1].URL
@@ -40,12 +42,14 @@ func TestRequirementRefreshNotificationShowsImmediatelyAndEndsWithJob(t *testing
 			}
 			s.startRequirementRefresh(url)
 			s.page = "tasks"
+			s.refreshRequirementDesktop()
 			tester.Frame()
 			if len(shown) != 1 || shown[0].Title != "刷新中" || s.requirementUnit.state.selectedRequirement != 0 || s.materialsUnit.state.documentContent != "unsaved draft" {
 				t.Fatal("coalescing/page switch duplicated progress or changed navigation/draft")
 			}
 			if outcome == "cancelled" {
 				s.invalidateRequirementRefreshJobs()
+				s.refreshRequirementDesktop()
 			} else {
 				close(backend.gate)
 				finishRefreshTest(t, window, job)
@@ -71,9 +75,8 @@ func TestRequirementRefreshNotificationStaysUntilAllTargetsFinish(t *testing.T) 
 	s.startRequirementRefresh(s.requirementUnit.state.requirements[0].URL)
 	s.startRequirementRefresh(s.requirementUnit.state.requirements[1].URL)
 	var shown []ui.Toast
-	tester := ui.NewTester(func(c *ui.Context) {
-		s.renderRequirementRefreshProgressNotification(c)
-		ui.ToastViewportBase(c, func(_ ui.Element, toasts []ui.Toast) { shown = append([]ui.Toast(nil), toasts...) })
+	tester := ui.NewTester(func() {
+		bindRequirementRefreshTestNotifications(s, &shown, s.renderRequirementRefreshProgressNotification)
 	}, 340, 300)
 	if len(shown) != 1 || shown[0].Title != "刷新中" {
 		t.Fatalf("multiple targets need one progress notification: %+v", shown)
@@ -99,25 +102,25 @@ func TestRequirementRefreshNotificationVisibleInBothThemes(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		t.Run(fmt.Sprint(dark), func(t *testing.T) {
 			s, _, _ := refreshTestFixture(t)
-			tester := ui.NewTester(func(c *ui.Context) {
-				p := setTheme(c, dark)
-				ui.Column(c).Fill().Padding(12).Gap(8).Background(p.bg).Children(func() {
+			tester := ui.NewTester(func() {
+				ui.Current().SetMenuPresentation(ui.PopoverMenus)
+				p := setTheme(dark)
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12), style.Gap(8), style.Background(p.bg)).Children(func() {
 					for _, item := range s.requirementUnit.state.requirements {
-						s.requirementListItem(c, p, item, false)
+						s.requirementListItem(p, item, false)
 					}
 				})
-				s.renderOperationNotifications(c)
+				bindRequirementRefreshTestNotifications(s, nil, s.renderOperationNotifications)
 			}, 600, 400)
 			if err := tester.RightClick("B"); err != nil {
 				t.Fatal(err)
 			}
-			if err := tester.ChooseMenuItem("刷新"); err != nil {
+			if err := tester.Click("刷新"); err != nil {
 				t.Fatal(err)
 			}
 			// Capture the settled toast rather than its first transparent
 			// entrance frame. The backend remains blocked throughout.
-			time.Sleep(250 * time.Millisecond)
-			tester.Frame()
+			tester.Advance(250 * time.Millisecond)
 			notice, found := tester.Find("刷新中")
 			if !found || notice.X < 0 || notice.Y < 0 || notice.X+notice.W > 600 || notice.Y+notice.H > 400 {
 				t.Fatalf("refresh feedback is missing or clipped: %+v", notice)
@@ -125,4 +128,26 @@ func TestRequirementRefreshNotificationVisibleInBothThemes(t *testing.T) {
 			saveRequirementRefreshImage(t, tester, fmt.Sprintf("refresh-notice-dark-%v.png", dark))
 		})
 	}
+}
+
+func bindRequirementRefreshTestNotifications(s *app, shown *[]ui.Toast, render func()) {
+	if shown != nil {
+		var items []*ui.Toast
+		publish := func() {
+			*shown = (*shown)[:0]
+			for _, item := range items {
+				*shown = append(*shown, *item)
+			}
+		}
+		ui.ToastViewportBase(func(ui.Element) {}, func(parts ui.ToastParts) {
+			item := parts.Toast
+			items = append(items, &item)
+			publish()
+			ui.OnCleanup(func() {
+				items = slices.DeleteFunc(items, func(candidate *ui.Toast) bool { return candidate == &item })
+				publish()
+			})
+		})
+	}
+	ui.Watch(s.desktopState().changes.Get, func(uint64, uint64) { render() })
 }

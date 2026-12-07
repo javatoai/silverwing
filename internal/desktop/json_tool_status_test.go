@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,10 +24,10 @@ func TestJSONToolValidationKeepsEditorGeometry(t *testing.T) {
 				state := s.ensureToolState()
 				state.jsonSource = "{\n  \"a\": 2\n}"
 				state.validateJSON(state.jsonSource)
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Column(c).Fill().Padding(10).Children(func() { s.renderJSONTool(c, p, state) })
-				}, width, 480)
+				tester := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10)).Children(func() { s.renderJSONTool(p, state) })
+				}, float32(width), 480)
 				before, ok := tester.Find("JSON 源码输入")
 				if !ok {
 					t.Fatal("editor missing")
@@ -39,6 +40,7 @@ func TestJSONToolValidationKeepsEditorGeometry(t *testing.T) {
 					func() { state.jsonPending, state.jsonError, state.jsonErrorLine = false, "", 0 },
 				} {
 					change()
+					s.publishDeveloperToolChange()
 					tester.Frame()
 					after, _ := tester.Find("JSON 源码输入")
 					if after != before {
@@ -61,9 +63,9 @@ func TestJSONToolEditingValidationPreservesSourceCaretAndScroll(t *testing.T) {
 	source := "{\n \"a\": [\n" + strings.Repeat("    \"中文🪴,}\",\n", 60) + " ],\n}"
 	state.jsonSource = source
 	state.validateJSON(source)
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill().Padding(10).Children(func() { s.renderJSONTool(c, p, state) })
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10)).Children(func() { s.renderJSONTool(p, state) })
 	}, 480, 480)
 	if err := tester.Click("JSON 源码输入"); err != nil {
 		t.Fatal(err)
@@ -74,9 +76,10 @@ func TestJSONToolEditingValidationPreservesSourceCaretAndScroll(t *testing.T) {
 		t.Fatal("edit rewrote input")
 	}
 	before, _ := tester.Find("JSON 源码输入")
-	tester.Scroll(before.X+before.W/2, before.Y+before.H/2, 0, -160)
+	tester.Scroll(ui.Point{X: before.X + before.W/2, Y: before.Y + before.H/2}, 0, -160)
 	selection, scroll := state.jsonEditor.lastSelection, state.jsonEditor.scroll.Y
 	state.validateJSON(state.jsonSource)
+	s.publishDeveloperToolChange()
 	tester.Frame()
 	after, _ := tester.Find("JSON 源码输入")
 	if before != after || !tester.Focused("JSON 源码输入") || state.jsonEditor.lastSelection != selection || state.jsonEditor.scroll.Y != scroll {
@@ -102,12 +105,14 @@ func TestJSONToolEditingValidationPreservesSourceCaretAndScroll(t *testing.T) {
 	// Undo the raw edit, then validate the original trailing-comma document.
 	s.moveJSONEditorHistory(state, false)
 	state.validateJSON(state.jsonSource)
+	s.publishDeveloperToolChange()
 	tester.Frame()
 	if state.jsonSource != source || !state.jsonValid {
 		t.Fatal("undo or tolerant validation changed the original source")
 	}
 	s.moveJSONEditorHistory(state, true)
 	state.validateJSON(state.jsonSource)
+	s.publishDeveloperToolChange()
 	tester.Frame()
 	if state.jsonSource != source+"@" || state.jsonValid {
 		t.Fatal("redo no longer restores the invalid edit")

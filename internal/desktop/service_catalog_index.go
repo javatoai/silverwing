@@ -120,40 +120,14 @@ type serviceListBrowsingState struct {
 	enabledCount       int
 	lower              []string
 	positions          map[string]int
-	list               ui.ListState
-	canvas             ui.Handle
-	windowWidth        float32
+	list               *ui.ListElement[string, string]
+	scroll             *ui.ScrollState
+	scrollHome         string
 }
 
 func (state *serviceListBrowsingState) project(index *desktopServiceCatalog, configSource, query string, enabled func(string) bool) []application.Service {
+	state.refreshOrder(index, configSource, enabled)
 	query = strings.ToLower(strings.TrimSpace(query))
-	if state.index != index || state.configSource != configSource {
-		var list ui.ListState
-		if state.index != nil && state.index.home == index.home {
-			list = state.list
-		}
-		services := make([]application.Service, len(index.ordered))
-		enabledCount, disabledStart := 0, len(services)
-		for _, service := range index.ordered {
-			if enabled(service.ID) {
-				services[enabledCount] = service
-				enabledCount++
-			} else {
-				disabledStart--
-				services[disabledStart] = service
-			}
-		}
-		// Restore the original order of the disabled items filled from the end.
-		slices.Reverse(services[disabledStart:])
-		*state = serviceListBrowsingState{
-			index: index, configSource: configSource, services: services, enabledCount: enabledCount,
-			positions: make(map[string]int, len(services)), list: list, canvas: state.canvas, windowWidth: state.windowWidth,
-		}
-		for i, service := range state.services {
-			state.positions[service.ID] = i
-		}
-		state.query = "\x00" // an empty first query must still publish the result
-	}
 	if state.query == query {
 		return state.filtered
 	}
@@ -177,4 +151,31 @@ func (state *serviceListBrowsingState) project(index *desktopServiceCatalog, con
 		}
 	}
 	return state.filtered
+}
+
+func (state *serviceListBrowsingState) refreshOrder(index *desktopServiceCatalog, configSource string, enabled func(string) bool) {
+	if state.index == index && state.configSource == configSource {
+		return
+	}
+	services := make([]application.Service, len(index.ordered))
+	enabledCount, disabledStart := 0, len(services)
+	for _, service := range index.ordered {
+		if enabled(service.ID) {
+			services[enabledCount] = service
+			enabledCount++
+		} else {
+			disabledStart--
+			services[disabledStart] = service
+		}
+	}
+	// Restore the original order of the disabled items filled from the end.
+	slices.Reverse(services[disabledStart:])
+	*state = serviceListBrowsingState{
+		index: index, configSource: configSource, services: services, enabledCount: enabledCount,
+		positions: make(map[string]int, len(services)), list: state.list, scroll: state.scroll, scrollHome: state.scrollHome,
+	}
+	for i, service := range state.services {
+		state.positions[service.ID] = i
+	}
+	state.query = "\x00" // an empty first query must still publish the result
 }

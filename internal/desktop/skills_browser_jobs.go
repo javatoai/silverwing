@@ -129,12 +129,11 @@ func (s *app) dispatchSkillsBrowserRead(action application.Action) bool {
 	jobs.running[request] = struct{}{}
 	jobs.mu.Unlock()
 	backend, win := s.backend, s.win
-	win.Invalidate()
 	go func() {
 		result, err := backend.Dispatch(ctx, action)
 		if !win.IsDestroyed() {
 			updated := make(chan struct{})
-			win.Update(func() {
+			s.postDesktop(win, func() {
 				defer close(updated)
 				jobs.mu.Lock()
 				closed := jobs.closed

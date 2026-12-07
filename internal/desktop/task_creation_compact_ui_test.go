@@ -9,13 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/workspace"
 )
 
-func taskCreationCompactFixture(t *testing.T, width int, dark bool, count int) (*app, *ui.Tester) {
+func taskCreationCompactFixture(t *testing.T, width int, dark bool, count int) (*app, *taskCreationTestView) {
 	t.Helper()
 	root := t.TempDir()
 	config := domain.DefaultAppConfig()
@@ -62,13 +63,32 @@ func taskCreationCompactFixture(t *testing.T, width int, dark bool, count int) (
 		s.closeTaskCreationAINaming()
 		cancelTaskRepositoryChoices(form)
 	})
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.renderTaskCreationDialog(c, setTheme(c, dark)) })
-	}, width, 800)
-	return s, tester
+	active := ui.NewSignal(s.taskUnit.state.taskCreation)
+	tester := ui.NewTester(func() {
+		p := setTheme(dark)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.DynamicOn(active.Get, func(state *taskCreationState) {
+				if state != nil {
+					s.renderTaskCreationDialog(p)
+				}
+			})
+		})
+	}, float32(width), 800)
+	return s, &taskCreationTestView{Tester: tester, app: s, active: active}
 }
 
-func compactCreationEdit(t *testing.T, tester *ui.Tester, label, value string) {
+type taskCreationTestView struct {
+	*ui.Tester
+	app    *app
+	active *ui.Signal[*taskCreationState]
+}
+
+func (v *taskCreationTestView) Publish() {
+	v.active.Set(v.app.taskUnit.state.taskCreation)
+	v.app.publishTaskCreationView()
+}
+
+func compactCreationEdit(t *testing.T, tester *taskCreationTestView, label, value string) {
 	t.Helper()
 	if err := tester.Click(label); err != nil {
 		t.Fatal(err)
@@ -78,7 +98,7 @@ func compactCreationEdit(t *testing.T, tester *ui.Tester, label, value string) {
 	tester.Type(value)
 }
 
-func clickTaskCreationVisible(t *testing.T, tester *ui.Tester, label string, viewport ui.Rect) ui.Rect {
+func clickTaskCreationVisible(t *testing.T, tester *taskCreationTestView, label string, viewport ui.Rect) ui.Rect {
 	t.Helper()
 	r, found := tester.Find(label)
 	if !found || r.W <= 0 || r.H <= 0 {
@@ -88,18 +108,20 @@ func clickTaskCreationVisible(t *testing.T, tester *ui.Tester, label string, vie
 	if x < viewport.X || x > viewport.X+viewport.W || y < viewport.Y || y > viewport.Y+viewport.H {
 		t.Fatalf("task-creation control %q center is outside its visible viewport: control=%+v viewport=%+v", label, r, viewport)
 	}
-	tester.ClickAt(x, y)
+	tester.ClickAt(ui.Point{X: x, Y: y})
+	tester.Publish()
 	tester.Frame()
 	return r
 }
 
-func scrollTaskCreationRight(t *testing.T, tester *ui.Tester, viewport ui.Rect, delta float32) {
+func scrollTaskCreationRight(t *testing.T, tester *taskCreationTestView, viewport ui.Rect, delta float32) {
 	t.Helper()
-	tester.Scroll(viewport.X+viewport.W*.75, viewport.Y+viewport.H*.65, 0, delta)
+	tester.Scroll(ui.Point{X: viewport.X + viewport.W*.75, Y: viewport.Y + viewport.H*.65}, 0, delta)
+	tester.Publish()
 	tester.Frame()
 }
 
-func requireSingleTaskCreationModuleTab(t *testing.T, tester *ui.Tester, name string) {
+func requireSingleTaskCreationModuleTab(t *testing.T, tester *taskCreationTestView, name string) {
 	t.Helper()
 	if _, found := tester.AccessByRole(ui.RoleTabList, "模块页签"); !found {
 		t.Fatal("module tab row is missing")
@@ -186,6 +208,7 @@ func TestTaskCreationCompactRequirementInput(t *testing.T) {
 	custom := "https://example.invalid/requirements/custom?value=full"
 	compactCreationEdit(t, tester, "需求链接或搜索", custom)
 	tester.Key(0, ui.KeyTab)
+	tester.Publish()
 	tester.Frame()
 	payload, err := s.taskCreationPayload()
 	if err != nil || payload["requirementLink"] != custom || form.requirements.inputIsQuery {
@@ -194,6 +217,7 @@ func TestTaskCreationCompactRequirementInput(t *testing.T) {
 	compactCreationEdit(t, tester, "需求链接或搜索", "")
 	tester.Key(0, ui.KeyTab)
 	for range 3 {
+		tester.Publish()
 		tester.Frame()
 	}
 	payload, err = s.taskCreationPayload()
@@ -225,10 +249,11 @@ func TestTaskCreationCompactModuleDraftAndPayload(t *testing.T) {
 	compactCreationEdit(t, tester, "模块名称 · service:worker", "Worker-edited")
 	preview := &taskCreationPreview{signature: s.taskCreationSignature()}
 	form.preview, form.phase = preview, "confirm"
+	tester.Publish()
 	tester.Frame()
 	clickTaskCreationVisible(t, tester, "Worker-edited", serviceViewport)
 	tester.Key(0, ui.KeyLeft)
-	target, found := tester.Access("模块目标分支 · service:api")
+	target, found := tester.AccessByRole(ui.RoleTextField, "模块目标分支 · service:api")
 	if !found || target.Value != "feature/custom-api" || !draft.TargetEdited || !tester.Focused("API-edited") {
 		t.Fatalf("keyboard tab switch did not restore the edited branch and tab focus: field=%+v found=%t", target, found)
 	}
@@ -299,7 +324,7 @@ func TestTaskCreationModuleDeletionKeepsRemainingTabAndDraft(t *testing.T) {
 		t.Fatalf("deleting the configured module must preserve the temporary draft: order=%v data=%v", order, form.moduleData["service"])
 	}
 	requireSingleTaskCreationModuleTab(t, tester, remainingName)
-	if name, found := tester.Access(nameLabel); !found || name.Value != remainingName {
+	if name, found := tester.AccessByRole(ui.RoleTextField, nameLabel); !found || name.Value != remainingName {
 		t.Fatalf("the active editor should retain the remaining module name: field=%+v found=%t", name, found)
 	}
 	if _, found := tester.Find("删除模块 " + remainingName); found {
@@ -314,6 +339,7 @@ func TestTaskCreationModuleTabsFollowServiceAndValidation(t *testing.T) {
 	other.ID, other.DisplayName = "other", "other-service"
 	other.Modules = other.Modules[:1]
 	form.config.Services = append(form.config.Services, other)
+	tester.Publish()
 	tester.Frame()
 
 	serviceViewport, _ := tester.Find("任务服务列表")

@@ -89,7 +89,7 @@ func TestProductionHierarchyHasDirectBuildAndPermanentInitialization(t *testing.
 						t.Errorf("action displaced: %s %+v", control, r)
 					}
 				}
-				tester.SetSize(width, 1600)
+				tester.Resize(float32(width), float32(1600))
 				captureProductionSummary(t, tester, fmt.Sprintf("hierarchy-%d-dark-%t-default", width, dark))
 			})
 		}
@@ -167,7 +167,7 @@ func TestProductionIncludedBranchAndFollowupCheckShowOneLocalResult(t *testing.T
 			if result.Y < merge.Y || result.Y > check.Y {
 				t.Fatal("branch result escaped its own zone")
 			}
-			tester.SetSize(width, 1600)
+			tester.Resize(float32(width), float32(1600))
 			captureProductionSummary(t, tester, fmt.Sprintf("hierarchy-%d-dark-%t-contained-checking", width, dark))
 		}
 	}
@@ -257,7 +257,7 @@ func TestProductionHeaderHistoryAndEndBatchConfirmation(t *testing.T) {
 		t.Fatal("header retains an overflow for the end action")
 	}
 	for _, width := range []int{800, 960, 1440} {
-		tester.SetSize(width, 900)
+		tester.Resize(float32(width), float32(900))
 		history := productionAlignmentRect(t, tester, "历史批次：1")
 		end := productionAlignmentRect(t, tester, "结束批次")
 		if end.X-history.X-history.W != 10 || end.Y != history.Y || end.H != history.H || end.X+end.W > float32(width) {
@@ -294,7 +294,7 @@ func productionRevealControl(t *testing.T, tester *ui.Tester, text string) {
 		t.Fatalf("missing control: %s", text)
 	}
 	if r.Y+r.H > 850 || r.Y < 60 {
-		tester.Scroll(900, 750, 0, r.Y-650)
+		tester.Scroll(ui.Point{X: 900, Y: 750}, 0, r.Y-650)
 	}
 }
 
@@ -531,7 +531,7 @@ func TestProductionHierarchyEvidenceStates(t *testing.T) {
 					}
 					s.releaseUnit.state.production.batches[0] = b
 					tester := productionIterationTester(s, width, dark)
-					tester.SetSize(width, 1600)
+					tester.Resize(float32(width), float32(1600))
 					if state == "dropdown" {
 						if err := tester.Click("待合并的单个远端分支"); err != nil {
 							t.Fatal(err)

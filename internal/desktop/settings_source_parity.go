@@ -4,38 +4,44 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 )
 
-func (s *app) settingsMeegleDefaultSprintProject(c *ui.Context, p palette, projects []map[string]any) {
-	selectedKey := s.configString("meegleDefaultSprintProjectKey")
-	selectedLabel := "未指定"
-	if selectedKey != "" {
-		selectedLabel = selectedKey
-		for _, project := range projects {
-			if mapString(project, "project_key") == selectedKey {
-				selectedLabel = meegleProjectLabel(project)
-				break
+func (s *app) settingsMeegleDefaultSprintProject(p palette) {
+	selectedLabel := func() string {
+		s.observeSettingsView()
+		key := s.configString("meegleDefaultSprintProjectKey")
+		if key == "" {
+			return "未指定"
+		}
+		for _, project := range mapsFromArray(s.configArray("meegleProjects")) {
+			if mapString(project, "project_key") == key {
+				return meegleProjectLabel(project)
 			}
 		}
+		return key
 	}
-	settingsHelpLabel(c, p, "默认 Sprint 团队空间", "多个 Sprint 同时进行时，优先选择此空间中唯一进行中的 Sprint；仍有多个时手动选择。", 12, 600)
-	button := ui.ButtonBase(c.Key("meegle-default-sprint-project-picker")).Row().Height(36).FillWidth().Padding(0, 12).Gap(8).Radius(8).Border(1, p.line).Background(p.surface).Label(selectedLabel)
+	settingsHelpLabel(p, "默认 Sprint 团队空间", "多个 Sprint 同时进行时，优先选择此空间中唯一进行中的 Sprint；仍有多个时手动选择。", 12, 600)
+	button := ui.ButtonBase().Key("meegle-default-sprint-project-picker").Style(style.Direction(style.Horizontal),
+		style.Height(36), style.Width(style.Fill), style.Padding(0, 12), style.Gap(8), style.Radius(8),
+		style.BorderWidth(1), style.BorderColor(p.line), style.Background(p.surface)).Label(selectedLabel)
 	button.Children(func() {
-		label(c, selectedLabel, 11, p.text).Grow(1).SingleLine()
-		icon(c, "chevron-down", 14, p.muted)
+		ui.Text(selectedLabel).Style(style.FontSize(11), style.TextColor(p.text), style.Grow(1), style.SingleLine(true))
+		icon("chevron-down", 14, p.muted)
 	})
 	button.Menu(func(menu *ui.Menu) {
-		if menu.Item("未指定").Disabled(s.busy || selectedKey == "").Chosen() {
+		selectedKey := s.configString("meegleDefaultSprintProjectKey")
+		menu.Item("未指定").Disabled(s.busy || selectedKey == "").OnClick(func() {
 			s.saveConfigField("meegleDefaultSprintProjectKey", nil)
-		}
-		for _, project := range projects {
+		})
+		for _, project := range mapsFromArray(s.configArray("meegleProjects")) {
 			projectKey := strings.TrimSpace(mapString(project, "project_key"))
 			projectLabel := meegleProjectLabel(project)
-			if menu.Item(projectLabel).Disabled(s.busy || projectKey == selectedKey).Chosen() {
+			menu.Item(projectLabel).Disabled(s.busy || projectKey == selectedKey).OnClick(func() {
 				s.saveConfigField("meegleDefaultSprintProjectKey", nullableString(projectKey))
-			}
+			})
 		}
 	})
 }
@@ -176,21 +182,17 @@ func (s *app) afterSettingsCLIPathSave(action application.Action) {
 	s.act("cli.status", "", "", "", "", "", map[string]any{"tool": scope.Tool, "force": true})
 }
 
-func (s *app) settingsRequirementCopyIcons(c *ui.Context, p palette) {
-	legacyEnabled := s.configBool("showTaskAreaCopyIcons", true)
-	requirementEnabled := s.configBool("showTaskAreaRequirementCopyIcons", true)
-	current := legacyEnabled && requirementEnabled
-	value := s.settingsBoolInput("showTaskAreaRequirementCopyIcons", current)
-	settingsSwitchRow(c, p, "showTaskAreaRequirementCopyIcons", "需求链接和需求编号复制", "显示需求链接与需求编号旁的复制图标。", value)
-	if *value == current {
-		return
-	}
-	config, err := s.settingsConfigMap()
-	if err != nil {
-		s.lastError = err.Error()
-		return
-	}
-	config["showTaskAreaCopyIcons"] = true
-	config["showTaskAreaRequirementCopyIcons"] = *value
-	s.saveSettingsConfigMap(config, "showTaskAreaCopyIcons", "showTaskAreaRequirementCopyIcons")
+func (s *app) settingsRequirementCopyIcons(p palette) {
+	s.settingsBoundSwitch(p, "showTaskAreaRequirementCopyIcons", "需求链接和需求编号复制", "显示需求链接与需求编号旁的复制图标。", func() bool {
+		return s.configBool("showTaskAreaCopyIcons", true) && s.configBool("showTaskAreaRequirementCopyIcons", true)
+	}, func(value bool) {
+		config, err := s.settingsConfigMap()
+		if err != nil {
+			s.lastError = err.Error()
+			return
+		}
+		config["showTaskAreaCopyIcons"] = true
+		config["showTaskAreaRequirementCopyIcons"] = value
+		s.saveSettingsConfigMap(config, "showTaskAreaCopyIcons", "showTaskAreaRequirementCopyIcons")
+	})
 }

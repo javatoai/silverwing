@@ -2,118 +2,191 @@ package desktop
 
 import (
 	"fmt"
+	"slices"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (s *app) renderTaskTerminals(c *ui.Context, p palette) {
+// The controller and its processes live for the task. The retained view
+// belongs to the mounted terminal panel and observes controller changes.
+type taskTerminalView struct {
+	revision *ui.Signal[uint64]
+	console  ui.Element
+}
+
+func (o *taskTerminalOwner) updateView() {
+	if o.view != nil {
+		o.view.revision.Update(func(value uint64) uint64 { return value + 1 })
+	}
+}
+
+func (o *taskTerminalOwner) focusSelected() {
+	if o.view != nil && o.view.console.Valid() {
+		o.view.console.Focus()
+		o.focus = false
+		return
+	}
+	o.focus = true
+}
+
+func (o *taskTerminalOwner) selectSession(session *taskTerminalSession) {
+	if o.selected == session.id {
+		o.focusSelected()
+		return
+	}
+	o.selected, o.focus = session.id, true
+	o.updateView()
+}
+
+type taskTerminalConsoleKey struct {
+	session    *taskTerminalSession
+	generation uint64
+	loading    bool
+	error      string
+}
+
+func (o *taskTerminalOwner) consoleKey() taskTerminalConsoleKey {
+	for _, session := range o.sessions {
+		if session.id == o.selected {
+			return taskTerminalConsoleKey{session, session.generation, session.loading, session.error}
+		}
+	}
+	return taskTerminalConsoleKey{}
+}
+
+func (s *app) renderTaskTerminals(p palette) {
 	s.drainTaskTerminalEvents()
 	owner := s.ensureTaskTerminalsCurrent()
 	if owner == nil {
-		label(c, "当前任务终端不可用，请重新选择任务。", 13, p.muted).Padding(18)
+		label("当前任务终端不可用，请重新选择任务。", 13, p.muted).Style(style.Padding(18))
 		return
 	}
-	ui.Column(c.Key("task-terminal:" + owner.identity.id + ":" + owner.identity.createdAt)).Fill().MinWidth(0).MinHeight(0).Background(p.surface).Children(func() {
-		ui.Column(c.Key("console")).Grow(1).FillWidth().MinHeight(0).Children(func() {
-			var active *taskTerminalSession
-			for _, session := range owner.sessions {
-				if session.id == owner.selected {
-					active = session
-					break
-				}
-			}
-			if active == nil {
-				ui.Column(c).Fill().Center().Gap(12).Children(func() {
-					icon(c, "terminal", 28, p.muted)
-					if ui.Button(c.Key("new-empty-terminal"), "新建终端").Disabled(s.taskTerminalUnit.deleting[owner.identity.id]).Clicked() {
-						s.addTaskTerminal(owner)
-						c.AnimationFrame()
+
+	view := &taskTerminalView{revision: ui.NewSignal(uint64(0))}
+	owner.view = view
+	ui.OnCleanup(func() {
+		if owner.view == view {
+			owner.view = nil
+		}
+	})
+	if owner.scroll == nil {
+		owner.scroll = ui.NewScrollState()
+	}
+	deleting := func() bool {
+		view.revision.Get()
+		return s.taskTerminalUnit.deleting[owner.identity.id]
+	}
+	add := func() { s.addTaskTerminal(owner) }
+
+	ui.Column().Key("task-terminal:"+owner.identity.id+":"+owner.identity.createdAt).Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Background(p.surface)).Children(func() {
+		ui.Column().Key("console").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+			ui.DynamicOn(func() taskTerminalConsoleKey {
+				view.revision.Get()
+				return owner.consoleKey()
+			}, func(key taskTerminalConsoleKey) {
+				switch {
+				case key.session == nil:
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
+						icon("terminal", 28, p.muted)
+						ui.Button("新建终端").Key("new-empty-terminal").Disabled(deleting).OnClick(add)
+					})
+				case key.loading:
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10)).Children(func() {
+						ui.Spinner().Style(style.Width(20), style.Height(20), style.TextColor(p.blue)).Label("正在启动终端").Tooltip("正在启动终端")
+					})
+				case key.error != "":
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(24), style.Gap(10)).Children(func() {
+						label(key.error, 13, p.danger).Style(style.Wrap(true))
+						ui.Button("重试").Key("retry-terminal").OnClick(func() { s.startTaskTerminal(owner, key.session) })
+					})
+				case key.session.process != nil:
+					console := key.session.process.View().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0))
+					view.console = console
+					ui.OnCleanup(func() { view.console = ui.Element{} })
+					if owner.focus {
+						console.AutoFocus()
+						owner.focus = false
 					}
-				})
-			} else if active.loading {
-				ui.Column(c).Fill().Center().Gap(10).Children(func() {
-					ui.Spinner(c).Size(20, 20).TextColor(p.blue).Label("正在启动终端").Tooltip("正在启动终端")
-				})
-			} else if active.error != "" {
-				ui.Column(c).Fill().Center().Padding(24).Gap(10).Children(func() {
-					label(c, active.error, 13, p.danger).Wrap()
-					if ui.Button(c.Key("retry-terminal"), "重试").Clicked() {
-						s.startTaskTerminal(owner, active)
-						owner.focus = true
-						c.AnimationFrame()
-					}
-				})
-			} else if active.process != nil {
-				console := active.process.View(c.Key(fmt.Sprintf("session-%d-%d", active.id, active.generation))).Fill().MinWidth(0).MinHeight(0)
-				if owner.focus {
-					console.Focus()
-					owner.focus = false
 				}
-			}
+			})
 		})
-		ui.Divider(c)
-		ui.Row(c.Key("terminal-tab-bar")).FillWidth().Height(36).Shrink(0).Gap(4).Padding(2, 6).AlignItems(ui.Center).Background(p.side).Children(func() {
-			ui.ScrollHorizontal(c.Key("terminal-tabs")).Grow(1).MinWidth(0).Height(32).TrackScroll(&owner.scroll).Children(func() {
-				ui.Row(c).Height(32).Gap(4).Children(func() {
-					for _, session := range append([]*taskTerminalSession(nil), owner.sessions...) {
-						s.renderTaskTerminalTab(c.Key(fmt.Sprintf("terminal-tab-%d", session.id)), p, owner, session)
-					}
+		ui.Divider()
+		ui.Row().Key("terminal-tab-bar").Style(style.Width(style.Fill), style.Height(36), style.NoShrink(true), style.Gap(4), style.Padding(2, 6), style.Align(style.Center), style.Background(p.side)).Children(func() {
+			ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Grow(1), style.MinWidth(0), style.Height(32)).Key("terminal-tabs").TrackScroll(owner.scroll).Children(func() {
+				ui.Row().Style(style.Height(32), style.Gap(4)).Children(func() {
+					ui.For(func() []*taskTerminalSession {
+						view.revision.Get()
+						return slices.Clone(owner.sessions)
+					}, func(session *taskTerminalSession) uint64 { return session.id }, func(session *taskTerminalSession) {
+						s.renderTaskTerminalTab(p, owner, view, session)
+					})
 				})
 			})
-			if iconButton(c, "add-terminal", "plus", "新建终端", p).Size(28, 28).Disabled(s.taskTerminalUnit.deleting[owner.identity.id]).Clicked() {
-				s.addTaskTerminal(owner)
-				c.AnimationFrame()
-			}
+			iconButton("add-terminal", "plus", "新建终端", p).Style(style.Width(28), style.Height(28), style.NoShrink(true)).Disabled(deleting).OnClick(add)
 		})
 	})
 }
 
-func (s *app) renderTaskTerminalTab(c *ui.Context, p palette, owner *taskTerminalOwner, session *taskTerminalSession) {
+type taskTerminalTabStatus struct {
+	loading, exited bool
+	error           string
+	exitCode        int
+}
+
+func (s *app) renderTaskTerminalTab(p palette, owner *taskTerminalOwner, view *taskTerminalView, session *taskTerminalSession) {
 	title := fmt.Sprintf("终端 %d", session.number)
-	tip := title + "\n" + session.directory
-	if session.exited {
-		tip += fmt.Sprintf("\n退出码：%d", session.exitCode)
-	} else if session.error != "" {
-		tip += "\n" + session.error
-	}
-	if session.failedStart() && session.error == "" {
-		tip += "\n终端启动失败，可重试"
-	}
-	ui.Row(c).Height(30).Gap(2).Padding(0, 4).Radius(6).Background(p.surface).Border(1, p.line).Children(func() {
-		button := ui.ButtonBase(c.Key("select")).Height(28).Padding(0, 7).Center().Radius(5).Label(fmt.Sprintf("切换到终端 %d", session.number)).Tooltip(tip)
-		fg := p.text
-		if owner.selected == session.id {
-			button.Background(p.selected)
-			fg = p.blue
-		} else if button.Hovered() {
-			button.Background(p.soft)
+	tip := func() string {
+		view.revision.Get()
+		tip := title + "\n" + session.directory
+		if session.exited {
+			tip += fmt.Sprintf("\n退出码：%d", session.exitCode)
+		} else if session.error != "" {
+			tip += "\n" + session.error
 		}
-		button.Children(func() {
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-				if session.loading {
-					ui.Spinner(c).Size(11, 11).TextColor(p.muted).Label("正在启动")
-				} else if session.failedStart() {
-					ui.Box(c).Size(6, 6).Radius(3).Background(p.danger).Label("启动失败").Tooltip(firstNonEmpty(session.error, "终端进程启动失败，请重试"))
-				} else if session.exited {
-					ui.Box(c).Size(6, 6).Radius(3).Background(p.muted).Label("已退出").Tooltip(fmt.Sprintf("已退出，退出码：%d", session.exitCode))
-				}
-				label(c, title, 12, fg).NoWrap()
+		if session.failedStart() && session.error == "" {
+			tip += "\n终端启动失败，可重试"
+		}
+		return tip
+	}
+	selected := func() bool {
+		view.revision.Get()
+		return owner.selected == session.id
+	}
+
+	ui.Row().Style(style.Height(30), style.NoShrink(true), style.Gap(2), style.Padding(0, 4), style.Radius(6), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line)).Children(func() {
+		ui.ButtonBase().Key("select").Style(
+			style.Direction(style.Horizontal), style.Height(28), style.Padding(0, 7), style.Align(style.Center), style.Justify(style.Center), style.Radius(5),
+			style.Hover(style.Background(p.soft)),
+			style.When(selected, style.Background(p.selected)),
+		).Label("切换到" + title).Tooltip(tip).OnClick(func() { owner.selectSession(session) }).Children(func() {
+			ui.Row().Style(style.Gap(5), style.Align(style.Center)).Children(func() {
+				ui.DynamicOn(func() taskTerminalTabStatus {
+					view.revision.Get()
+					return taskTerminalTabStatus{session.loading, session.exited, session.error, session.exitCode}
+				}, func(status taskTerminalTabStatus) {
+					switch {
+					case status.loading:
+						ui.Spinner().Style(style.Width(11), style.Height(11), style.TextColor(p.muted)).Label("正在启动")
+					case status.error != "" || (status.exited && status.exitCode == -1):
+						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(p.danger)).Label("启动失败").Tooltip(firstNonEmpty(status.error, "终端进程启动失败，请重试"))
+					case status.exited:
+						ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(p.muted)).Label("已退出").Tooltip(fmt.Sprintf("已退出，退出码：%d", status.exitCode))
+					}
+				})
+				ui.Text(title).Style(style.FontSize(12), style.NoWrap(true), style.TextColor(p.text), style.When(selected, style.TextColor(p.blue)))
 			})
 		})
-		if button.Clicked() {
-			owner.selected, owner.focus = session.id, true
-			c.AnimationFrame()
-		}
-		if session.exited && session.exitCode == -1 {
-			if iconButton(c, "retry-start", "refresh", "重试启动终端", p).Size(22, 24).Clicked() {
+		ui.Show(func() bool {
+			view.revision.Get()
+			return session.exited && session.exitCode == -1
+		}, func() {
+			iconButton("retry-start", "refresh", "重试启动终端", p).Style(style.Width(22), style.Height(24)).OnClick(func() {
 				s.startTaskTerminal(owner, session)
-				owner.focus = true
-				c.AnimationFrame()
-			}
-		}
-		if iconButton(c, "close", "close", fmt.Sprintf("关闭终端 %d", session.number), p).Size(22, 24).Clicked() {
+			})
+		})
+		iconButton("close", "close", "关闭"+title, p).Style(style.Width(22), style.Height(24)).OnClick(func() {
 			s.closeTaskTerminal(owner, session.id)
-			c.AnimationFrame()
-		}
+		})
 	})
 }

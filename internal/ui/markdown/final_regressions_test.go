@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -20,8 +21,8 @@ func TestEditorFindRevealsBufferMatchesInBothEditingModes(t *testing.T) {
 			state.native.SetSelection(0, 0)
 			state.native.Focus()
 			changes := 0
-			view := ui.NewTester(func(c *ui.Context) {
-				MarkdownEditor(c, state, EditorOptions{OnChange: func(Snapshot) { changes++ }}).Fill()
+			view := ui.NewTester(func() {
+				MarkdownEditor(state, EditorOptions{OnChange: func(Snapshot) { changes++ }}).Style(s.Width(s.Fill), s.Height(s.Fill))
 			}, 620, 320)
 			version := state.Snapshot().Version
 			view.Key(ui.Cmd, ui.KeyF)
@@ -92,7 +93,7 @@ func TestLinkCodeBracketsKeepExactLabelOnURLChangeRemoveAndUndo(t *testing.T) {
 			state := NewEditorState(Document{ID: "label-code", Source: source})
 			defer state.Close()
 			state.native.Focus()
-			view := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, state, EditorOptions{}).Fill() }, 700, 400)
+			view := ui.NewTester(func() { MarkdownEditor(state, EditorOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 700, 400)
 			// Resolve the actual rendered label through the shared parser helper.
 			link := state.native.Buffer().Snapshot().String()
 			plain := strings.NewReplacer("`", "", "**", "", "\\]", "]").Replace(label)

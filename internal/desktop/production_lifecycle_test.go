@@ -215,11 +215,15 @@ func TestProductionActiveBranchRefreshKeepsCompletedBaselineAndShowsRemoteDrift(
 		t.Fatalf("active release checked initialization again: %+v", call)
 	}
 	err := errors.New("fixture remote branch read failed")
-	backend.replies <- productionTestAnswer{err: err}
+	localPreview := production.Preview{Target: b.Target, SoleRemote: b.Target.Remote}
+	backend.replies <- productionTestAnswer{err: err, result: application.ActionResult{Data: production.Report{Batch: &b, Preview: &localPreview}}}
 	productionTestUpdate(t, window)
 	tester := productionCardsTester(s, 960, false)
 	if s.productionBaselineStatus(v, &b).Text != "已完成" || !tester.HasText(err.Error()) || tester.HasText("重新检查") {
 		t.Fatal("branch refresh failure lost its retry path or reopened initialization")
+	}
+	if !productionExactText(tester, "master") || productionExactText(tester, "origin/master") {
+		t.Fatal("active batch did not use its verified sole remote after remote branch read failed")
 	}
 	if err := tester.Click("刷新分支"); err != nil {
 		t.Fatal(err)
@@ -233,6 +237,9 @@ func TestProductionActiveBranchRefreshKeepsCompletedBaselineAndShowsRemoteDrift(
 	tester.Frame()
 	if v.Error != "" || !tester.HasText("查看并采纳远端") || v.Preview == nil || !slices.Contains(v.Preview.Branches, "feature/refreshed") || len(backend.calls) != 0 {
 		t.Fatal("remote branch refresh failed to restore choices and expose new release commits")
+	}
+	if !productionExactText(tester, "origin/master") {
+		t.Fatal("refresh kept showing a short branch after sole-remote evidence was lost")
 	}
 }
 
@@ -286,11 +293,13 @@ func TestProductionDisabledGenbuProbeKeepsOnlyLocalHistory(t *testing.T) {
 	if len(s.productionHistoryRecords(d)) != 2 {
 		t.Fatal("read-only history should retain both active and ended batches")
 	}
+	s.publishProductionPresentation()
 	tester.Frame()
 	if _, found := tester.Find("更多批次操作 · " + ended.ReleaseBranch); found {
 		t.Fatal("read-only history still exposes changes")
 	}
 	s.viewProductionHistory(d, ended)
+	s.publishProductionPresentation()
 	tester.Frame()
 	if !tester.HasText("生产 Tag 记录") || !tester.HasText(ended.Tags[0].Name) ||
 		tester.HasText("构建成功") || tester.HasText("构建日志") || tester.HasText("刷新状态") {

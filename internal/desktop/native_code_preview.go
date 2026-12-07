@@ -1,13 +1,13 @@
 package desktop
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	codeeditor "github.com/egoist/mygo/ui/editor"
 )
 
 // nativeCodePreviewState owns one bounded, read-only editor for one visible
-// document. Keeping it on the screen state preserves editor navigation across
-// frames without retaining editors after their owner is discarded.
+// document. Its owner can remount the same state without losing navigation.
 type nativeCodePreviewState struct {
 	identity string
 	source   string
@@ -31,12 +31,12 @@ func (s *nativeCodePreviewState) bind(identity, filename, source string) *codeed
 	return s.view
 }
 
-func renderNativeCodePreview(c *ui.Context, p palette, owner *nativeCodePreviewState, identity, filename, source, key string) ui.Element {
-	return renderNativeCodePreviewView(c, p, owner.bind(identity, filename, source), key)
+func renderNativeCodePreview(p palette, owner *nativeCodePreviewState, identity, filename, source, key string) ui.Element {
+	return renderNativeCodePreviewView(p, owner.bind(identity, filename, source), key)
 }
 
-func renderNativeCodePreviewView(c *ui.Context, p palette, view *codeeditor.State, key string, theme ...*codeeditor.Theme) ui.Element {
-	return ui.Box(c.Key(key)).FillWidth().MinHeight(0).Padding(5).Background(p.surface).Border(1, p.line).Radius(8).Children(func() {
-		TextEditor(c, p, view, theme...).Grow(1).FillWidth()
+func renderNativeCodePreviewView(p palette, view *codeeditor.State, key string, theme ...*codeeditor.Theme) ui.Element {
+	return ui.Box().Key(key).Style(style.Width(style.Fill), style.MinHeight(0), style.Padding(5), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8)).Children(func() {
+		TextEditor(p, view, theme...).Style(style.Grow(1), style.Width(style.Fill))
 	})
 }

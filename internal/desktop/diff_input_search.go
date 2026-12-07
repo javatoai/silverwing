@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -14,15 +15,14 @@ import (
 // editor's byte offsets, accounting for its CRLF projection. Matching the
 // source itself keeps case folding out of the displayed/copied text.
 type diffInputSearch struct {
-	open, focusPending, returnFocus bool
-	query, matchedQuery, source     string
-	matches                         [][2]int
-	movePending                     int
+	open, returnFocus           bool
+	query, matchedQuery, source string
+	matches                     [][2]int
+	movePending                 int
 }
 
 func (search *diffInputSearch) toggle() {
 	search.open = !search.open
-	search.focusPending = search.open
 	search.returnFocus = !search.open
 	search.movePending = 0
 }
@@ -124,42 +124,44 @@ func diffInputSourceRuneOffset(source string, nativeOffset int) int {
 	return runes
 }
 
-func (s *app) renderDiffInputSearch(c *ui.Context, p palette, history *diffInputHistory, source, key string) {
+func (s *app) renderDiffInputSearch(p palette, state *toolPageState, history *diffInputHistory, source *string, key string, editorElement func() ui.Element, toggle func()) {
 	search := &history.search
-	if !search.open {
-		return
+	query := ui.NewSignal(search.query)
+	matches := projectDeveloperTool(state, func() int {
+		search.refresh(*source)
+		return len(search.matches)
+	})
+	ui.Watch(query.Get, func(text, _ string) {
+		if search.query != text {
+			search.query = text
+			search.refresh(*source)
+			matches.Set(len(search.matches))
+		}
+	})
+	step := func(direction int) {
+		search.movePending = direction
+		search.applySelection(editorElement(), &history.view, *source, state)
+		s.publishDeveloperToolChange()
 	}
-	search.refresh(source)
-	ui.Row(c).Height(30).Shrink(0).Padding(2, 6).Gap(4).AlignItems(ui.Center).Children(func() {
-		input := ui.TextInput(c.Key(key+"-search"), &search.query).Grow(1).MinWidth(0).FontSize(11).Label("查找文本").Placeholder("查找文本")
-		input.OnChange(func() { search.refresh(source) })
-		input.HandleInput(func(event ui.InputEvent) bool {
-			if event.Kind != ui.InputKeyDown {
-				return false
-			}
-			if event.Key == ui.KeyEnter && (event.Mods == 0 || event.Mods == ui.Shift) {
-				search.movePending = 1
-				if event.Mods == ui.Shift {
-					search.movePending = -1
-				}
+	ui.Row().Style(style.Height(30), style.NoShrink(true), style.Padding(2, 6), style.Gap(4), style.Align(style.Center)).Children(func() {
+		field := ui.TextInput(query).Placeholder("查找文本").OnTextKey(func(event ui.TextKey) bool {
+			switch {
+			case event.Key == ui.KeyEnter && event.Mods == 0:
+				step(1)
 				return true
-			}
-			if event.Key == ui.KeyEscape && event.Mods == 0 {
-				search.toggle()
+			case event.Key == ui.KeyEnter && event.Mods == ui.Shift:
+				step(-1)
+				return true
+			case event.Key == ui.KeyEscape && event.Mods == 0:
+				toggle()
 				return true
 			}
 			return false
 		})
-		if search.focusPending {
-			input.Focus()
-			search.focusPending = false
-		}
-		label(c, fmt.Sprintf("%d 处", len(search.matches)), 10, p.muted).NoWrap()
-		if toolButtonWithEnabled(c, key+"-find-prev", "上一个", p, false, len(search.matches) > 0) {
-			search.movePending = -1
-		}
-		if toolButtonWithEnabled(c, key+"-find-next", "下一个", p, false, len(search.matches) > 0) {
-			search.movePending = 1
-		}
+		field.Key(key+"-search").Style(style.Grow(1), style.MinWidth(0), style.FontSize(11)).Label("查找文本").AutoFocus()
+		ui.Text(func() string { return fmt.Sprintf("%d 处", matches.Get()) }).Style(style.FontSize(10), style.TextColor(p.muted), style.NoWrap(true))
+		canNavigate := func() bool { return matches.Get() > 0 }
+		reactiveToolButton(key+"-find-prev", "上一个", p, false, canNavigate).OnClick(func() { step(-1) })
+		reactiveToolButton(key+"-find-next", "下一个", p, false, canNavigate).OnClick(func() { step(1) })
 	})
 }

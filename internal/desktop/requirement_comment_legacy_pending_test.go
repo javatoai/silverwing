@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"encoding/json"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"path/filepath"
 	"silverwing-go/internal/domain"
@@ -17,11 +18,11 @@ func TestCommentLegacyPendingImagesRemainReadOnlyAndReachable(t *testing.T) {
 	state.draft.Images = []domain.CommentDraftAsset{{ID: "legacy", Name: "legacy.png", LocalPath: path, Upload: &domain.CommentUpload{Token: "old-token", URL: "https://example.com/legacy"}}}
 	state.draft.Attempt = &domain.CommentPublishAttempt{State: "unknown", Body: "legacy publish snapshot"}
 	before, _ := json.Marshal(state.draft)
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill()
-		s.renderRequirementCommentComposer(c, p)
-		s.renderCommentDraftBitmapViewer(c, p)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
+		s.renderRequirementCommentComposer(p)
+		s.renderCommentDraftBitmapViewer(p)
 	}, 960, 900)
 	if err := tester.Click("待核对图片：legacy.png"); err != nil {
 		t.Fatal(err)
@@ -52,11 +53,11 @@ func TestCommentLegacyPendingSourceViewerOnlyAcceptsKnownAsset(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := json.Marshal(state.draft)
-	view := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill()
-		s.renderRequirementCommentComposer(c, p)
-		s.renderCommentDraftBitmapViewer(c, p)
+	view := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
+		s.renderRequirementCommentComposer(p)
+		s.renderCommentDraftBitmapViewer(p)
 	}, 960, 900)
 	if err := view.Click("待核对图片：legacy.png"); err != nil {
 		t.Fatal(err)

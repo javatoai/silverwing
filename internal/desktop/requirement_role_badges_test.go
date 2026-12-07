@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -52,17 +53,17 @@ func TestRequirementRoleBadgesSharedHeadersAndNarrowBounds(t *testing.T) {
 						metadata := s.requirementUnit.state.taskRequirementMetadata[item.id]
 						metadata.Metadata.WorkItem = &example.work
 						s.requirementUnit.state.taskRequirementMetadata[item.id] = metadata
-						tester := ui.NewTester(func(c *ui.Context) {
-							p := setTheme(c, dark)
-							ui.Column(c).Fill().Padding(8).Gap(6).Children(func() {
+						tester := ui.NewTester(func() {
+							p := setTheme(dark)
+							ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(8), style.Gap(6)).Children(func() {
 								if host == "task" {
-									s.renderTaskRequirementParticipants(c, p, item)
+									s.renderTaskRequirementParticipants(p, item)
 								} else {
-									s.renderRequirementMetadataSummary(c, p, application.Requirement{WorkItem: example.work})
+									s.renderRequirementMetadataSummary(p, application.Requirement{WorkItem: example.work})
 								}
-								label(c, "后续正文", 12, p.text)
+								label("后续正文", 12, p.text)
 							})
-						}, width, 240)
+						}, float32(width), 240)
 						last := ui.Rect{}
 						for _, summary := range example.want {
 							bounds, ok := tester.Find(summary)

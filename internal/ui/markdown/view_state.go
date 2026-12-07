@@ -21,7 +21,7 @@ type EditorViewState struct {
 func (s *EditorState) GetViewState() EditorViewState {
 	native := s.native.GetViewState()
 	if s.Mode() == Preview {
-		native.ScrollX, native.ScrollY = s.reader.scroll.X, s.reader.scroll.Y
+		native.ScrollX, native.ScrollY = s.reader.previewScroll()
 	}
 	return EditorViewState{DocumentID: s.document.ID, SourceHash: s.viewSourceHash(), Anchor: native.Anchor, Caret: native.Caret, ScrollX: native.ScrollX, ScrollY: native.ScrollY, Mode: s.Mode()}
 }
@@ -50,10 +50,10 @@ func (s *EditorState) RestoreViewState(state EditorViewState) error {
 		return err
 	}
 	s.mode = state.Mode
-	s.native.SourceMode = state.Mode == Source
+	s.native.SetSourceMode(state.Mode == Source)
 	s.link, s.insert = nil, nil
 	if state.Mode == Preview {
-		s.reader.scroll.X, s.reader.scroll.Y = max(0, state.ScrollX), max(0, state.ScrollY)
+		s.reader.restorePreviewScroll(state.ScrollX, state.ScrollY)
 	}
 	return nil
 }

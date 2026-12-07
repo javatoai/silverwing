@@ -42,58 +42,76 @@ prompt without the startup banner.
 
 ## Upstream baseline and upgrade verification
 
-The local module is MyGO v0.10.0, upstream commit
-`ebde9399baf2734b3361856a53f4036859973d1d`, with Go 1.27.3. It was rebased by
-comparing the official v0.7.3 archive, Silverwing's patched working tree and
-the official v0.10.0 archive. The root module keeps
-`replace github.com/egoist/mygo => ./third_party/mygo`; the required version
-and the vendored source both need to change on an upgrade.
+The migration worktree uses MyGO v1.0.0-beta.2, upstream commit
+`5a4a5d184b8baa1fe4917e4c28d6000d839cf873`, with Go 1.27.3. The prior
+Silverwing baseline was v0.10.0 at `ebde9399baf2734b3361856a53f4036859973d1d`.
+The root module keeps `replace github.com/egoist/mygo => ./third_party/mygo`.
+Update the required version and vendored source together.
 
-The existing removal of upstream examples, website, documentation and repository
-maintenance files is retained. Runtime resources, native sources, licenses and
-the upstream and local regression tests remain present. The source archive,
-SHA-256 manifests and merge inventory are in the local ignored
-`build/mygo-upgrade-v0.10.0-20261119` directory.
+The SDK import retains runtime sources, native resources, licenses and
+upstream tests. The native module example sources and UI performance tables
+included here are fixtures for upstream tests.
+
+Use the 1.0 retained view, signals and callbacks for the application UI.
+Reconcile each pre-1.0 patch below against the upstream implementation and
+retain the behavior tests for the features Silverwing uses. Preserve native
+document and row identity across signal updates so typing, selection, focus
+and scroll positions survive unrelated background work.
 
 Test the nested module separately from the application: `go test ./...` at the
 repository root does not execute MyGO's tests. On upgrades, exercise its
 editor, Markdown, core UI, terminal and Windows resize suites. Physical IME,
 mixed-DPI dragging and macOS packaging are distinct acceptance checks. The
-[v0.10.0 release notes](https://github.com/egoist/mygo/releases/tag/v0.10.0)
-describe upstream rendering and layout changes.
+[1.0 migration guide](https://github.com/egoist/mygo/blob/v1.0.0-beta.2/docs/ui/migration.md)
+covers the retained UI APIs and behavior changes.
+
+## Retained widget extensions
+
+`ComboboxParts.HighlightFirstOnType` lets Silverwing's custom branch and
+requirement pickers use the same first-match selection as the themed picker.
+`DialogBaseDismiss` gives forms a callback for native Escape and backdrop
+dismissal. A form can keep its current editor mounted while it asks the user
+to confirm discarding a draft or waits for a cancellation to finish.
+
+`ScrollState.PendingScroll` exposes a requested position before layout so
+reading-position persistence keeps the restored values on first mount.
+`Element.OnEditCommand` routes native Copy to focused PDF text selection.
+Existing text clients keep first access to native editing commands.
+
+`Element.TextCaretBounds` uses the rendered line geometry for a text caret.
+The Markdown reader uses it with `ScrollState.ScrollBy` to reveal matches
+within long, wrapped text from the current layout position.
+Live Markdown image selection also preserves the original press sequence
+for the same source occurrence when the retained image element is rebuilt.
+
+The task list uses MyGO's themed menus. `Menu.UseViewportHeight` lets the
+point-anchored task menu use the available window height, with scrolling
+when its actions exceed that height.
 
 ## Keyboard menu Escape and item tooltips
 
-`ui/tooltip.go` lets an open menu own Escape for its item tooltips. A tooltip
-opened by keyboard focus otherwise registered a later overlay shortcut and
-consumed the first Escape, leaving the menu open. The keyboard-menu regression
-covers Shift+F10, a single Escape, and restoring the owner's focus; standalone
-tooltips retain their dismissal behavior. Compare/remove on an upstream upgrade.
+MyGO 1.0's retained themed menu handles Escape on the menu panel and restores
+focus to the opener. Keep the regression for closing with one Escape while a
+focused item's tooltip is visible, and the separate standalone tooltip check.
+
+In `ui/layer.go`, an outside pointer press restores the opener's focus
+without restoring a keyboard focus ring. Escape still restores keyboard
+focus visibility. Keep the backdrop, Cancel button, and Escape regression
+in `ui/overlay_test.go` when updating MyGO.
 
 ## Themed context-menu choice delivery
 
-`ui/menu_popup.go` defers a themed popup's chosen item until `runtime.endPass`
-has consumed the current build pass's input. Delivering it inline
-allowed `endPass` to clear the choice before the owning control could receive
-it. The deferred delivery checks the original menu scope and closed-window
-state. Task-menu UI regression tests exercise the real themed popup, including
-mouse activation and bounded layout. Compare/remove on an upstream upgrade.
-
-Themed popup activation and synchronous native-menu choices use the engine's
-full-build invalidation. `showMenu` runs inside `runFrame`, where the ordinary
-`requestFrame` ignores requests; requesting a host frame alone can also leave
-it painting the previous tree during a drawing animation. Regressions exercise
-native surface frames, repeated open/Escape and an inline host choice.
+Use the retained menu's `OnClick` for item activation. Task menu callbacks
+retain their opening task identity and revalidate the action against the
+current task and configuration. Keep coverage for mouse activation, dismissal,
+focus restoration, and long menu layout.
 
 ## In-frame state updates
 
-`ui/toast.go` marks a build pass changed when a toast is added after its custom
-viewport was built, and skips invalidation when closing an absent toast. If
-the final permitted build pass still changes earlier content, `runtime.go`
-requests a full new build after animation scheduling. The per-frame pass budget
-remains bounded; settled controls do not keep requesting idle frames. Tests
-cover late toast additions, changes spanning the pass budget and no-op closes.
-Compare/remove these scheduling fixes on an upstream upgrade.
+The retained toast viewport observes toast additions, updates, dismissal and
+expiry. Silverwing publishes operation results and accepted asynchronous reads
+from the window thread, including jobs that complete while the owning screen is
+hidden. The custom height bound still lets long notices scroll independently.
 
 ## Shared TextEditor source and layout hooks
 
@@ -334,6 +352,11 @@ Any edit or buffer replacement invalidates that seed and resumes native diff
 calculation. `diffprepared_test.go` covers rejection, context preservation and
 one-step Accept/Revert against empty buffers. Workspace Git previews depend on
 this extension; it must be included in upgrade comparisons.
+
+In MyGO 1.0, `ui/editor/theme.go` resolves theme-dependent background, text,
+and change colors before diff rendering computes its tints in Oklab. Mixing
+unresolved color tokens used to paint changed lines black. The split diff
+rendering test checks the actual red and green row colors in both appearances.
 
 Upstream v0.7.3 now indexes visual caret stops with a boolean slice before adding
 missing stops, absorbing the local quadratic-scan fix in `internal/text/caret.go`.

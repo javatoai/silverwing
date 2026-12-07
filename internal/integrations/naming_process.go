@@ -31,7 +31,7 @@ func (s *Service) prepareNamingIsolation(ctx context.Context, config domain.AppC
 	args := namingIsolationArguments()
 	spec.Arguments = append(append([]string{}, args...), "mcp", "list", "--json")
 	spec.Stdin = nil
-	spec.Timeout = 5 * time.Second
+	spec.Timeout = 30 * time.Second
 	spec.MaxStdoutBytes, spec.MaxStderrBytes, spec.KillOnOutputLimit = 1024*1024, 64*1024, true
 	result, err := s.runner.Run(ctx, spec)
 	if err != nil {

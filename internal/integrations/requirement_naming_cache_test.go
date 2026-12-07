@@ -180,6 +180,24 @@ func TestRequirementNamingPrewarmPersistsGeneratedNameForForeground(t *testing.T
 	if err != nil || strings.Count(string(log), "\n") != 1 {
 		t.Fatalf("expected one Codex call in prewarm and foreground combined: %v", err)
 	}
+
+	payload["force"] = true
+	t.Setenv("SILVERWING_NAMING_FIXTURE_RESULT", `{"folderName":"退卡对账优化","branchSuffix":"refund_reconcile"}`)
+	replacement := domain.RequirementAiNamingSuggestion{FolderName: "退卡对账优化", BranchSuffix: "refund_reconcile"}
+	if result, err = f.service.requirementAINaming(ctx, f.config, payload); err != nil || result != replacement {
+		t.Fatalf("forced prewarm did not generate a replacement: %v %v", result, err)
+	}
+	if got, found, err = f.service.ReadCachedRequirementAINaming(ctx, f.config, f.item.URL, f.token); err != nil || !found || got != replacement {
+		t.Fatalf("force did not replace the stored naming suggestion: %#v %v %v", got, found, err)
+	}
+
+	t.Setenv("SILVERWING_NAMING_FIXTURE_RESULT", `{"folderName":"","branchSuffix":""}`)
+	if _, err = f.service.requirementAINaming(ctx, f.config, payload); err == nil {
+		t.Fatal("invalid regenerated naming suggestion was accepted")
+	}
+	if got, found, err = f.service.ReadCachedRequirementAINaming(ctx, f.config, f.item.URL, f.token); err != nil || !found || got != replacement {
+		t.Fatalf("failed regeneration changed the stored naming suggestion: %#v %v %v", got, found, err)
+	}
 }
 
 func TestRequirementNamingCacheWinsOverInflightForceRefresh(t *testing.T) {

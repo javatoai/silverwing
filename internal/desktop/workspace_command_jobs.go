@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"sync"
 	"time"
 
@@ -79,7 +78,6 @@ func (s *app) dispatchWorkspaceCommandJob(action application.Action) bool {
 		s.rejectWorkspaceCommandJob(action, err)
 		return true
 	}
-	request.window.Invalidate()
 	go s.runWorkspaceCommandJob(request)
 	return true
 }
@@ -147,12 +145,10 @@ func (s *app) rejectWorkspaceCommandJob(action application.Action, err error) {
 			state.StopRequested = false
 			state.Duration = time.Since(state.StartedAt)
 			state.Error = message
+			state.publishWorkspaceCommandDialog()
 		}
 	}
 	s.lastError = message
-	if s.win != nil && !s.win.IsDestroyed() {
-		s.win.Invalidate()
-	}
 }
 
 func (s *app) runWorkspaceCommandJob(request *workspaceCommandJob) {
@@ -192,10 +188,8 @@ func (s *app) workspaceCommandJobStream(request *workspaceCommandJob) func(proce
 			if state.Status != workspaceCommandRunning {
 				return
 			}
-			if state.Scroll.Y >= state.Scroll.MaxY {
-				state.Scroll.Y = math.MaxFloat32
-			}
 			appendWorkspaceCommandEvent(state, event.Stream, event.Text)
+			state.queueWorkspaceCommandLog()
 		})
 	}
 }
@@ -211,13 +205,11 @@ func (s *app) postWorkspaceCommandJobResult(request *workspaceCommandJob, result
 		return
 	}
 	updateDone := make(chan struct{})
-	request.window.Update(func() {
+	s.postDesktop(request.window, func() {
 		defer close(updateDone)
 		s.finishWorkspaceCommandJob(request, result, err)
 	})
-	// Window.Update posts asynchronously in MyGO v0.4.2. Keep the singleton
-	// slot until the UI has consumed the final response. Cancellation unblocks
-	// shutdown if the queued callback cannot run.
+	// Keep the slot until the UI consumes the response or the context is canceled.
 	select {
 	case <-updateDone:
 	case <-request.ctx.Done():
@@ -296,19 +288,21 @@ func (s *app) finishWorkspaceCommandCleanupFailure(request *workspaceCommandJob,
 	}
 	jobs := s.workspaceUnit.state.workspaceCommandJobs
 	jobs.mu.Lock()
-	defer jobs.mu.Unlock()
 	state := s.workspaceUnit.state.workspaceCommand
 	if jobs.closed || jobs.owner != request || state == nil || s.snapshot.Home != request.home ||
 		(state.Status != workspaceCommandRunning && !(state.Status == workspaceCommandCancelled && state.StopRequested)) ||
 		!sameWorkspaceCommandPath(state.TaskPath, request.taskPath) || state.TaskCreatedAt != request.taskCreatedAt ||
 		state.TaskGroupID != request.taskGroupID || state.WorkspaceFingerprint != request.workspaceFingerprint ||
 		!workspaceCommandActionMatchesState(request.action, state) || !s.workspaceCommandIdentityCurrent(state) {
+		jobs.mu.Unlock()
 		return
 	}
 	if jobs.current == request {
 		jobs.current = nil
 	}
 	finishWorkspaceCommandFailure(state, err)
+	jobs.mu.Unlock()
+	state.publishWorkspaceCommandDialog()
 }
 
 func (s *app) completeWorkspaceCommandJob(request *workspaceCommandJob) {
@@ -320,16 +314,25 @@ func (s *app) completeWorkspaceCommandJob(request *workspaceCommandJob) {
 		request.cancel()
 		return
 	}
+	released := false
 	jobs.mu.Lock()
 	if _, exists := jobs.running[request]; exists {
 		delete(jobs.running, request)
 		if jobs.active == request {
 			jobs.active = nil
+			released = true
 		}
 		close(request.done)
 	}
 	jobs.mu.Unlock()
 	request.cancel()
+	if released && request.window != nil && !request.window.IsDestroyed() {
+		request.window.Update(func() {
+			if s.win == request.window {
+				s.refreshDesktop()
+			}
+		})
+	}
 }
 
 // cancelWorkspaceCommandJob cancels only the command with this UI token. It

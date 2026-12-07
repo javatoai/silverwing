@@ -7,6 +7,7 @@ import (
 
 	"silverwing-go/internal/media"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -55,65 +56,44 @@ func (s *app) initializePDFReadingPosition(m *nativeMediaState) {
 	}
 }
 
-func (s *app) renderContinuousPDF(c *ui.Context, p palette, m *nativeMediaState, viewportWidth, viewportHeight float32) {
+func (s *app) renderContinuousPDF(p palette, m *nativeMediaState, viewportWidth, _ float32) {
 	if m.pdfInfo.PageCount <= 0 {
-		label(c, "PDF 中没有可显示的页面。", 12, p.muted)
+		label("PDF 中没有可显示的页面。", 12, p.muted)
 		return
 	}
 	if viewportWidth <= 0 {
 		viewportWidth = 1000
 	}
-	if viewportHeight <= 0 {
-		viewportHeight = 700
+	changes := m.changes()
+	window := ui.Current()
+	if m.pdfPageScroll == nil {
+		m.pdfPageScroll = ui.NewScrollState()
 	}
-	m.viewerWidth, m.viewerHeight = viewportWidth, viewportHeight
-	pageWidth := pdfPageDisplayWidth(viewportWidth, m.zoom)
-	m.pdfPageBounds = make(map[int]ui.Rect)
-	contentWidth := maxFloat32(viewportWidth, pageWidth+32)
-	widthPx := maxInt(1, int(math.Round(float64(pageWidth))))
+	m.pdfPageElements = make(map[int]ui.Element)
+	ui.Show(func() bool {
+		_ = changes.Get()
+		return m.showPDFText
+	}, func() { s.renderPDFText(p, m) })
 
-	first, last := m.pdfPages.Visible()
-	layoutHasVisibleRows := last >= first
-	if m.pdfRestoreAnchor {
-		anchorReached := layoutHasVisibleRows && (first == m.pdfRestoreIndex || m.pdfRestoreScrollRequested && pdfRestorationClampedAtEnd(m, first, last, pageWidth))
-		if anchorReached {
-			// Visible reports the completed previous layout. Now that it has
-			// reached the anchor, apply the saved offset before this frame builds
-			// the List, so TrackScroll adopts it into the next layout.
-			m.pdfRestoreAnchor = false
-			m.pdfRestoreScrollRequested = false
-			m.pdfPageScroll.Y = maxFloat32(0, pdfPageTop(m.pdfInfo, m.pdfRestoreIndex, pageWidth)+float32(m.pdfRestoreOffset))
-			m.pdfRestoreOffsetWait = true
-		} else if !m.pdfRestoreScrollRequested {
-			// ScrollTo is consumed by a later layout. Do not enqueue it again on
-			// each frame or the saved offset would keep losing to Start alignment.
-			m.pdfPages.ScrollTo(m.pdfRestoreIndex, ui.Start)
-			m.pdfRestoreScrollRequested = true
+	pageWidth := func() float32 {
+		_ = changes.Get()
+		width := m.viewerWidth
+		if width <= 0 {
+			width = viewportWidth
 		}
-	} else if m.pdfRestoreOffsetWait {
-		pageTop := pdfPageTop(m.pdfInfo, m.pdfRestoreIndex, pageWidth)
-		actualOffset := int(math.Round(float64(m.pdfPageScroll.Y - pageTop)))
-		exactOffset := first == m.pdfRestoreIndex && absInt(actualOffset-m.pdfRestoreOffset) <= 4
-		if layoutHasVisibleRows && (exactOffset || pdfRestorationClampedAtEnd(m, first, last, pageWidth)) {
-			// Only leave restoration after a completed List layout reflects the
-			// requested page/offset or its valid clamp at the document's end.
-			// Position persistence resumes below.
-			m.pdfRestoreOffsetWait = false
-			m.pdfRestoreScrollRequested = false
-		} else {
-			m.pdfPageScroll.Y = maxFloat32(0, pageTop+float32(m.pdfRestoreOffset))
+		return pdfPageDisplayWidth(width, m.zoom)
+	}
+	contentWidth := func() style.Length {
+		width := m.viewerWidth
+		if width <= 0 {
+			width = viewportWidth
 		}
+		return style.Px(maxFloat32(width, pageWidth()+32))
 	}
-	if !m.pdfRestoreAnchor && !m.pdfRestoreOffsetWait {
-		s.syncPDFVisiblePosition(m, viewportWidth)
-	}
-	if m.showPDFText {
-		s.renderPDFText(c, p, m)
-	}
-
-	scroll := ui.ScrollHorizontal(c.Key("native-pdf-horizontal")).FillWidth().Grow(1).MinHeight(0).
-		TrackScroll(s.readingScrollState("pdf-horizontal")).HandleInput(func(event ui.InputEvent) bool {
-		if event.Kind != ui.InputScroll || event.Mods&ui.Ctrl == 0 || event.DY == 0 {
+	scroll := ui.ScrollView().Key("native-pdf-horizontal").Style(
+		style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.Grow(1), style.MinHeight(0),
+	).TrackScroll(s.readingScrollState("pdf-horizontal")).OnScroll(func(event ui.ScrollEvent) bool {
+		if event.Mods&ui.Ctrl == 0 || event.DY == 0 {
 			return false
 		}
 		step := 25
@@ -124,67 +104,176 @@ func (s *app) renderContinuousPDF(c *ui.Context, p palette, m *nativeMediaState,
 		return true
 	})
 	scroll.Children(func() {
-		list := ui.List(c.Key("native-pdf-pages"), &m.pdfPages, m.pdfInfo.PageCount).
-			Width(contentWidth).Grow(1).MinHeight(0).AlignSelf(ui.Stretch).Gap(pdfPageGap).Padding(pdfPageVerticalPadding, 0).
-			TrackScroll(&m.pdfPageScroll)
-		list.Rows(func(row ui.ListRow) {
-			index := row.Index
-			services := row.Context.Services()
-			aspect := pdfPageAspect(m.pdfInfo, index)
-			pageHeight := pageWidth / aspect
-			if !nativeMediaFinitePositive(pageHeight) {
-				pageHeight = pageWidth * float32(math.Sqrt2)
+		pages := make([]int, m.pdfInfo.PageCount)
+		for index := range pages {
+			pages[index] = index
+		}
+		list := ui.List(pages, func(index int) int { return index }, func(index int, _ ui.ListRow) {
+			s.renderPDFPage(p, m, window, index, pageWidth, contentWidth)
+		})
+		list.Key("native-pdf-pages")
+		list.Style(
+			style.Width(contentWidth), style.Grow(1), style.MinHeight(0), style.AlignSelf(style.Stretch),
+			style.Gap(pdfPageGap), style.Padding(pdfPageVerticalPadding, 0),
+		).EstimatedRowHeight(pageWidth() / pdfPageAspect(m.pdfInfo, 0))
+		list.TrackScroll(m.pdfPageScroll)
+		m.pdfPages = list
+		ui.OnCleanup(func() {
+			if m.pdfPages == list {
+				m.pdfPages = nil
 			}
-			ui.Box(row.Context).Width(contentWidth).Height(pageHeight).Center().Children(func() {
-				bitmap, cached := m.pdfPageBitmaps[index]
-				page := ui.Box(row.Context).Width(pageWidth).Height(pageHeight).Background(ui.RGBA(255, 255, 255, 1))
-				page.Children(func() {
-					if cached && bitmap.key == pdfPageRenderKey(index, widthPx) && bitmap.bitmap != nil {
-						image := ui.Image(row.Context, bitmap.bitmap).Width(pageWidth).Height(pageHeight).Focusable().
-							HandleInput(func(event ui.InputEvent) bool {
-								return s.handlePDFPageInput(m, index, event, pageWidth, pageHeight, s.clipboardTextWriter(services))
-							}).ContextMenu(func(menu *ui.Menu) {
-							selected := selectedPDFText(m)
-							if menu.Item("复制").Disabled(selected == "").Chosen() {
-								s.copyTextToClipboard(services, selected, "")
-							}
-						})
-						if m.textIndex != nil && index < len(m.textIndex.Pages) {
-							image.DrawOver(func(painter *ui.Painter, rect ui.Rect) {
-								m.pdfPageBounds[index] = rect
-								s.drawPDFSearchHighlights(painter, rect, m, index)
-							})
-						}
-						return
-					}
-					if message := pdfPageErrorForWidth(m, index, widthPx); message != "" {
-						ui.Column(row.Context).FillWidth().Padding(18).Gap(8).Center().Children(func() {
-							label(row.Context, fmt.Sprintf("第 %d 页加载失败", index+1), 12, p.amber).FontWeight(600)
-							label(row.Context, message, 11, p.muted).Wrap()
-							if action(row.Context, fmt.Sprintf("pdf-page-retry-%d", index), "refresh", "重试此页", p, false) {
-								delete(m.pdfPageErrors, index)
-								s.requestPDFPageRender(m, index, widthPx)
-							}
-						})
-						return
-					}
-					s.requestPDFPageRender(m, index, widthPx)
-					ui.Column(row.Context).FillWidth().Padding(18).Gap(7).Center().Children(func() {
-						label(row.Context, fmt.Sprintf("正在加载第 %d 页…", index+1), 12, p.muted)
-					})
-				})
+		})
+		type pdfLayout struct {
+			size                     ui.Size
+			width, offset, maxOffset float32
+			restore                  uint64
+			end                      bool
+		}
+		pending := false
+		ui.Watch(func() pdfLayout {
+			return pdfLayout{list.Size().Get(), pageWidth(), m.pdfPageScroll.Y(), m.pdfPageScroll.MaxY(),
+				m.pdfRestoreID, list.AtEnd()}
+		}, func(_, _ pdfLayout) {
+			if pending {
+				return
+			}
+			pending = true
+			window.Post(func() {
+				pending = false
+				if m.closed || !list.Valid() || m.pdfPages != list {
+					return
+				}
+				s.reconcilePDFViewport(m, pageWidth())
 			})
 		})
 	})
-	first, last = m.pdfPages.Visible()
-	if m.pdfRenders != nil {
-		m.pdfRenders.viewport(first, last, widthPx)
+}
+
+func (s *app) renderPDFPage(p palette, m *nativeMediaState, context *ui.Context, index int,
+	pageWidth func() float32, contentWidth func() style.Length) {
+	changes := m.changes()
+	aspect := pdfPageAspect(m.pdfInfo, index)
+	height := func() style.Length {
+		width := pageWidth()
+		value := width / aspect
+		if !nativeMediaFinitePositive(value) {
+			value = width * float32(math.Sqrt2)
+		}
+		return style.Px(value)
 	}
-	// Queue visible rendering first; page-sized text turns yield to it.
+	width := func() style.Length { return style.Px(pageWidth()) }
+	pixels := func() int { return maxInt(1, int(math.Round(float64(pageWidth())))) }
+	ui.Box().Style(style.Width(contentWidth), style.Height(height), style.Align(style.Center), style.Justify(style.Center)).
+		Children(func() {
+			page := ui.Box().Style(style.Width(width), style.Height(height), style.Background(style.RGBA(255, 255, 255, 1)))
+			m.pdfPageElements[index] = page
+			ui.OnCleanup(func() {
+				if m.pdfPageElements[index] == page {
+					delete(m.pdfPageElements, index)
+				}
+			})
+			page.Children(func() {
+				type pdfPageView struct {
+					bitmap  *ui.Bitmap
+					failure string
+				}
+				ui.DynamicOn(func() pdfPageView {
+					_ = changes.Get()
+					target := pixels()
+					if cached := m.pdfPageBitmaps[index]; cached.key == pdfPageRenderKey(index, target) {
+						return pdfPageView{cached.bitmap, m.pdfPageErrors[index]}
+					}
+					return pdfPageView{}
+				}, func(view pdfPageView) {
+					switch {
+					case view.bitmap != nil:
+						image := ui.Image(view.bitmap).Style(style.Width(width), style.Height(height))
+						s.bindPDFPageSelection(image, m, index, context)
+						image.DrawOver(func(painter *ui.Painter, rect ui.Rect) { s.drawPDFSearchHighlights(painter, rect, m, index) })
+						ui.Watch(changes.Get, func(_, _ uint64) { image.Repaint() })
+					case view.failure != "":
+						ui.Column().Style(style.Width(style.Fill), style.Padding(18), style.Gap(8), style.Align(style.Center), style.Justify(style.Center)).
+							Children(func() {
+								label(fmt.Sprintf("第 %d 页加载失败", index+1), 12, p.amber).Style(style.FontWeight(600))
+								label(view.failure, 11, p.muted).Style(style.Wrap(true))
+								actionButton(fmt.Sprintf("pdf-page-retry-%d", index), "refresh", "重试此页", p, false).OnClick(func() {
+									delete(m.pdfPageErrors, index)
+									s.requestPDFPageRender(m, index, pixels())
+									m.publish()
+								})
+							})
+					default:
+						ui.Column().Style(style.Width(style.Fill), style.Padding(18), style.Gap(7), style.Align(style.Center), style.Justify(style.Center)).
+							Children(func() { label(fmt.Sprintf("正在加载第 %d 页…", index+1), 12, p.muted) })
+					}
+				})
+			})
+			ui.Watch(pixels, func(target, _ int) {
+				if pdfPageErrorForWidth(m, index, target) == "" {
+					s.requestPDFPageRender(m, index, target)
+				}
+			})
+		})
+}
+
+func (s *app) reconcilePDFViewport(m *nativeMediaState, width float32) {
+	first, last := m.visiblePDFPages()
+	if m.pdfPages == nil || first < 0 || last < first {
+		return
+	}
+	if m.pdfRestoreAnchor {
+		target := m.pdfRestoreIndex
+		if first != target && !(m.pdfPages.AtEnd() && target >= first && target <= last) {
+			if !m.pdfRestoreScrollRequested {
+				m.pdfRestoreScrollRequested = true
+				m.pdfPages.ScrollTo(target, style.Start)
+			}
+		} else {
+			m.pdfRestoreAnchor = false
+			m.pdfRestoreScrollRequested = false
+			offset := m.pdfPageInset(target, width)
+			step := float32(m.pdfRestoreOffset) - offset
+			m.pdfRestoreOffsetWait = math.Abs(float64(step)) > 1 && m.pdfPages.ScrollBy(step)
+		}
+	} else if m.pdfRestoreOffsetWait {
+		m.pdfRestoreOffsetWait = false
+	}
+	if !m.pdfRestoreAnchor && !m.pdfRestoreOffsetWait {
+		s.syncPDFVisiblePosition(m, m.viewerWidth)
+	}
+	pixels := maxInt(1, int(math.Round(float64(width))))
+	if m.pdfRenders != nil {
+		m.pdfRenders.viewport(first, last, pixels)
+	}
+	// Request visible renders first so indexing yields to viewer work.
+	for page := first; page <= last; page++ {
+		if pdfPageErrorForWidth(m, page, pixels) == "" {
+			s.requestPDFPageRender(m, page, pixels)
+		}
+	}
 	if s.win != nil && !s.win.IsDestroyed() && pdfTextIndexNeedsRead(m) {
 		s.requestPDFTextIndex(m)
 	}
 	s.prunePDFPageBitmaps(m, first, last)
+}
+
+func (m *nativeMediaState) visiblePDFPages() (int, int) {
+	if m.pdfPages == nil || !m.pdfPages.Valid() {
+		return 0, -1
+	}
+	return m.pdfPages.Visible()
+}
+
+func (m *nativeMediaState) pdfPageInset(page int, pageWidth float32) float32 {
+	if row := m.pdfPageElements[page]; row.Valid() && m.pdfPages != nil {
+		if bounds := row.Bounds(); bounds.H > 0 {
+			return m.pdfPages.Bounds().Y - bounds.Y
+		}
+	}
+	if m.pdfPageScroll == nil {
+		return 0
+	}
+	return m.pdfPageScroll.Y() - pdfPageTop(m.pdfInfo, page, pageWidth)
 }
 
 func (s *app) requestPDFPageRender(m *nativeMediaState, pageIndex, widthPx int) {
@@ -297,21 +386,22 @@ func (s *app) syncPDFVisiblePosition(m *nativeMediaState, viewportWidth float32)
 	if m == nil || m.pdfInfo.PageCount == 0 {
 		return
 	}
-	first, last := m.pdfPages.Visible()
+	first, last := m.visiblePDFPages()
 	if first < 0 || first >= m.pdfInfo.PageCount || last < first {
 		return
 	}
 	page := first
-	if m.pdfPages.AtEnd() && m.pdfPageScroll.Y > 0 {
+	if m.pdfPages != nil && m.pdfPages.AtEnd() && m.pdfPageScroll != nil && m.pdfPageScroll.Y() > 0 {
 		page = m.pdfInfo.PageCount - 1
 	}
 	page = clampInt(page, 0, m.pdfInfo.PageCount-1)
 	if m.page != page {
 		m.page = page
 		m.pageInput = fmt.Sprint(page + 1)
+		m.publish()
 	}
 	width := pdfPageDisplayWidth(viewportWidth, m.zoom)
-	offset := int(math.Round(float64(m.pdfPageScroll.Y - pdfPageTop(m.pdfInfo, first, width))))
+	offset := int(math.Round(float64(m.pdfPageInset(first, width))))
 	if offset < 0 {
 		offset = 0
 	}
@@ -333,12 +423,21 @@ func (s *app) navigatePDFPage(m *nativeMediaState, page int) {
 	if m == nil || m.pdfInfo.PageCount <= 0 {
 		return
 	}
+	s.setPDFPageTarget(m, page)
+	m.publish()
+}
+
+func (s *app) setPDFPageTarget(m *nativeMediaState, page int) {
+	if m == nil || m.pdfInfo.PageCount <= 0 {
+		return
+	}
 	page = clampInt(page, 0, m.pdfInfo.PageCount-1)
 	m.page = page
 	m.pageInput = fmt.Sprint(page + 1)
 	m.pdfRestoreIndex, m.pdfRestoreOffset = page, 0
 	m.pdfRestoreAnchor, m.pdfRestoreOffsetWait = true, false
 	m.pdfRestoreScrollRequested = false
+	m.pdfRestoreID++
 }
 
 func (s *app) changePDFZoom(m *nativeMediaState, requested int) {
@@ -350,8 +449,8 @@ func (s *app) changePDFZoom(m *nativeMediaState, requested int) {
 		return
 	}
 	page := m.page
-	first, _ := m.pdfPages.Visible()
-	if m.pdfPages.AtEnd() && m.pdfPageScroll.Y > 0 {
+	first, _ := m.visiblePDFPages()
+	if m.pdfPages != nil && m.pdfPages.AtEnd() && m.pdfPageScroll != nil && m.pdfPageScroll.Y() > 0 {
 		page = m.pdfInfo.PageCount - 1
 	} else if first >= 0 && first < m.pdfInfo.PageCount {
 		page = first
@@ -360,7 +459,7 @@ func (s *app) changePDFZoom(m *nativeMediaState, requested int) {
 	oldWidth := pdfPageDisplayWidth(viewportWidth, m.zoom)
 	pageOffset := float32(0)
 	if page == first {
-		pageOffset = m.pdfPageScroll.Y - pdfPageTop(m.pdfInfo, page, oldWidth)
+		pageOffset = m.pdfPageInset(page, oldWidth)
 	}
 	if pageOffset < 0 {
 		pageOffset = 0
@@ -370,18 +469,21 @@ func (s *app) changePDFZoom(m *nativeMediaState, requested int) {
 	m.pdfRestoreAnchor = true
 	m.pdfRestoreOffsetWait = false
 	m.pdfRestoreScrollRequested = false
+	m.pdfRestoreID++
 	m.zoom = requested
 	m.pdfPageBitmaps = make(map[int]pdfPageBitmap)
 	m.pdfPageErrors = make(map[int]string)
 	s.cancelPDFPageRenders(m)
 	s.setReadingZoom(requested)
+	m.publish()
 }
 
 func (s *app) restorePDFSearchMatch(m *nativeMediaState, page int) {
 	if m == nil || m.pdfInfo.PageCount == 0 {
 		return
 	}
-	s.navigatePDFPage(m, page)
+	s.setPDFPageTarget(m, page)
+	defer m.publish()
 	if m.searchKey != m.search || m.searchResult < 0 || m.searchResult >= len(m.searchResults) {
 		return
 	}
@@ -400,7 +502,7 @@ func (s *app) restorePDFSearchMatch(m *nativeMediaState, page int) {
 		contentWidth := maxFloat32(m.viewerWidth, pageWidth+32)
 		left := (contentWidth-pageWidth)/2 + glyph.Left*pageWidth
 		right := (contentWidth-pageWidth)/2 + glyph.Right*pageWidth
-		horizontal.X = pdfFindHorizontalOffset(left, right, horizontal.X, m.viewerWidth)
+		horizontal.ScrollTo(pdfFindHorizontalOffset(left, right, horizontal.X(), m.viewerWidth), horizontal.Y())
 	}
 }
 
@@ -429,14 +531,6 @@ func pdfFindHorizontalOffset(left, right, current, viewportWidth float32) float3
 	default:
 		return current
 	}
-}
-
-func pdfRestorationClampedAtEnd(m *nativeMediaState, first, last int, pageWidth float32) bool {
-	if !m.pdfPages.AtEnd() || first > m.pdfRestoreIndex || last < m.pdfRestoreIndex {
-		return false
-	}
-	requestedY := pdfPageTop(m.pdfInfo, m.pdfRestoreIndex, pageWidth) + float32(m.pdfRestoreOffset)
-	return m.pdfPageScroll.Y <= requestedY+4
 }
 
 func pdfPageRenderKey(pageIndex, widthPx int) string {

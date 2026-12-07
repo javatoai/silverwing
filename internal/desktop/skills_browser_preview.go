@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	codeeditor "github.com/egoist/mygo/ui/editor"
 )
@@ -11,7 +12,7 @@ import (
 const skillsBrowserCodePreviewLimit = 16
 
 type skillsBrowserReadingPosition struct {
-	scroll ui.ScrollState
+	scroll *ui.ScrollState
 	zoom   float32
 }
 
@@ -25,7 +26,7 @@ func (state *skillsBrowserState) readingPosition(key string) *skillsBrowserReadi
 	}
 	position := state.readingPositions[key]
 	if position == nil {
-		position = &skillsBrowserReadingPosition{zoom: 1}
+		position = &skillsBrowserReadingPosition{scroll: ui.NewScrollState(), zoom: 1}
 		state.readingPositions[key] = position
 	}
 	return position
@@ -46,7 +47,7 @@ func (state *skillsBrowserState) bindSkillsReadingPosition() {
 		return
 	}
 	position := state.readingPosition(state.markdown.taskID)
-	bindReadonlyMarkdownScroll(state.markdown, &position.scroll)
+	bindReadonlyMarkdownScroll(state.markdown, position.scroll)
 	if reader := ensureReadonlyMarkdownReader(state.markdown); reader != nil {
 		reader.zoom = position.zoom
 	}
@@ -77,34 +78,40 @@ func (state *skillsBrowserState) skillCodePreview(key string) *nativeCodePreview
 	return preview
 }
 
-func (s *app) renderSkillsCodeReader(c *ui.Context, p palette, state *skillsBrowserState) {
+func (s *app) renderSkillsCodeReader(p palette, state *skillsBrowserState) {
 	key := state.readingKey()
 	position := state.readingPosition(key)
 	owner := state.skillCodePreview(key)
 	view := owner.bind(key, filepath.Base(state.selectedPath), state.preview)
-	view.Font = ui.Font{Family: "monospace", Size: textEditorFontSize * position.zoom}
+	view.Font = codeeditor.Font{Family: "monospace", Size: textEditorFontSize * position.zoom}
 	view.LineHeight = textEditorLineHeight
 	view.ReadOnly = true
 	view.LineNumbers = codeeditor.LineNumbersOn
-	ui.Column(c.Key("skills-browser-code-reader")).Grow(1).FillWidth().MinHeight(0).MinWidth(0).Gap(6).Children(func() {
-		ui.Row(c).FillWidth().Height(32).Gap(5).AlignItems(ui.Center).Children(func() {
-			ui.Spacer(c)
-			if iconButton(c, "skills-browser-code-find-"+key, "search", "查找文件内容 · Ctrl+F", p).Clicked() {
+	zoom := ui.NewSignal(position.zoom)
+	setZoom := func(value float32) {
+		position.zoom = value
+		view.Font.Size = textEditorFontSize * value
+		view.Refresh()
+		zoom.Set(value)
+	}
+	ui.Column().Key("skills-browser-code-reader").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.MinWidth(0), style.Gap(6)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(32), style.Gap(5), style.Align(style.Center)).Children(func() {
+			ui.Spacer()
+			iconButton("skills-browser-code-find-"+key, "search", "查找文件内容 · Ctrl+F", p).OnClick(func() {
 				view.Run(codeeditor.Find)
-			}
-			if miniButton(c, p, "skills-browser-code-zoom-out-"+key, "minus", "缩小文字", false).Clicked() {
-				position.zoom = max(.7, position.zoom-.1)
-			}
-			label(c, codePreviewZoomLabel(position.zoom), 10, p.muted).NoWrap()
-			if miniButton(c, p, "skills-browser-code-zoom-reset-"+key, "refresh", "重置文字大小", false).Clicked() {
-				position.zoom = 1
-			}
-			if miniButton(c, p, "skills-browser-code-zoom-in-"+key, "plus", "放大文字", false).Clicked() {
-				position.zoom = min(1.6, position.zoom+.1)
-			}
+			})
+			miniButton(p, "skills-browser-code-zoom-out-"+key, "minus", "缩小文字", false).OnClick(func() {
+				setZoom(max(.7, zoom.Peek()-.1))
+			})
+			ui.Text(func() string { return codePreviewZoomLabel(zoom.Get()) }).Style(style.FontSize(10), style.TextColor(p.muted), style.NoWrap(true))
+			miniButton(p, "skills-browser-code-zoom-reset-"+key, "refresh", "重置文字大小", false).OnClick(func() {
+				setZoom(1)
+			})
+			miniButton(p, "skills-browser-code-zoom-in-"+key, "plus", "放大文字", false).OnClick(func() {
+				setZoom(min(1.6, zoom.Peek()+.1))
+			})
 		})
-		view.Font.Size = textEditorFontSize * position.zoom
-		renderNativeCodePreview(c, p, owner, key, filepath.Base(state.selectedPath), state.preview, "skills-browser-code-"+key).Grow(1).FillWidth().MinHeight(0).MinWidth(0)
+		renderNativeCodePreviewView(p, view, "skills-browser-code-"+key).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.MinWidth(0))
 	})
 }
 

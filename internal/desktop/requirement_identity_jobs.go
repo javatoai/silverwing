@@ -115,7 +115,7 @@ func (s *app) startRequirementIdentityProbe(state *requirementIdentityJobState) 
 		result, err := provider.RequirementIdentity(ctx)
 		if !win.IsDestroyed() {
 			updated := make(chan struct{})
-			win.Update(func() {
+			s.postDesktop(win, func() {
 				defer close(updated)
 				s.finishRequirementIdentityProbe(state, request, result, err)
 			})

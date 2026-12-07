@@ -2,8 +2,10 @@ package markdownui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	code "github.com/egoist/mygo/ui/editor"
 	md "github.com/egoist/mygo/ui/markdown"
@@ -18,6 +20,9 @@ func CopyNativeOptions(dst, src *md.Options) {
 	}
 	dst.Theme, dst.Extensions, dst.OnLink, dst.LoadImage = src.Theme, src.Extensions, src.OnLink, src.LoadImage
 	dst.CodeBlock, dst.Code, dst.WrapCode = src.CodeBlock, src.Code, src.WrapCode
+	dst.LinkMenu, dst.Preview, dst.LinkIcon, dst.LinkColor = src.LinkMenu, src.Preview, src.LinkIcon, src.LinkColor
+	dst.OnTask, dst.Resolve, dst.CodeLink = src.OnTask, src.Resolve, src.CodeLink
+	dst.Anchor, dst.AnchorBlock = src.Anchor, src.AnchorBlock
 	dst.Math, dst.InlineMath, dst.HTML, dst.Block = src.Math, src.InlineMath, src.HTML, src.Block
 	dst.SourcePrefix = src.SourcePrefix
 	dst.Reveal, dst.ShareSelection = src.Reveal, src.ShareSelection
@@ -27,32 +32,21 @@ func CopyNativeOptions(dst, src *md.Options) {
 	dst.CopySource, dst.CopyCode, dst.ContextMenu = src.CopySource, src.CopyCode, src.ContextMenu
 }
 
-func (s *ReaderState) prepare(c *ui.Context, options ReaderOptions) *md.Options {
-	if options.Find != nil && s.find != options.Find {
-		s.find.remove(s.document.ID)
-		s.find = options.Find
-		s.findModeChanged = false
-	}
-	// A mode change remaps match coordinates, not the user's native selection.
-	// Explicit navigation and a query/index changed by the caller still reveal.
-	remapOnly := s.findModeChanged && s.find.Query == s.findModeQuery && s.find.Current == s.findModeCurrent && !s.find.reveal
-	s.findModeChanged = false
+func (s *ReaderState) prepare(options ReaderOptions) *md.Options {
+	c := ui.Current()
 	CopyNativeOptions(&s.native, options.Native)
-	s.configureProperties(&s.native, nil, nil)
+	s.configureProperties(&s.native, nil, nil, options.CopyProperty)
 	if options.Theme != nil {
 		s.native.Theme = options.Theme
 	}
+	theme := readerTypography(c.Theme(), s.native.Theme)
 	if s.zoom != 1 {
-		theme := md.Theme{}
-		if s.native.Theme != nil {
-			theme = *s.native.Theme
-		}
 		if theme.FontSize == 0 {
 			theme.FontSize = md.DefaultTheme(c.Theme()).FontSize
 		}
 		theme.FontSize *= s.zoom
-		s.native.Theme = &theme
 	}
+	s.native.Theme = theme
 	if options.OnNavigate != nil {
 		s.native.OnLink = func(raw string) {
 			if s.closed {
@@ -61,6 +55,7 @@ func (s *ReaderState) prepare(c *ui.Context, options ReaderOptions) *md.Options 
 			target, err := ResolveLink(s.document.Path, raw)
 			if err != nil {
 				s.errorText = err.Error()
+				s.publish()
 				if options.OnError != nil {
 					options.OnError(err)
 				}
@@ -69,192 +64,284 @@ func (s *ReaderState) prepare(c *ui.Context, options ReaderOptions) *md.Options 
 			options.OnNavigate(target)
 		}
 	}
-	baseTransform, baseText := s.native.TransformText, s.native.OnText
-	if options.ContentOnly && s.mode != Source && s.find.Query == "" && s.revealLine == 0 && s.revealFragment == "" {
-		if s.find.documents != nil {
-			s.find.update(s.document.ID, nil)
+	parsed := func() *parser.Document {
+		if s.parsed == nil {
+			s.parsed = parser.New(parser.Default)
+			s.parsed.SetWithPolicy(s.document.Source, s.native.SourcePrefix(s.document.Source), nil)
 		}
-		return &s.native
+		return s.parsed
 	}
-	if s.parsed == nil {
-		s.parsed = parser.New(parser.Default)
-		s.parsed.SetWithPolicy(s.document.Source, s.native.SourcePrefix(s.document.Source), nil)
-	}
-	doc := s.parsed
-	texts := map[int]string{}
-	var localMatches []findMatch
-	for _, block := range md.TextBlocks(doc) {
-		texts[block.Index] = block.Text
-		for _, hit := range foldedMatches(block.Text, s.find.Query) {
-			localMatches = append(localMatches, findMatch{block.Index, hit[0], hit[1], s.document.ID})
+	baseAnchor := s.native.AnchorBlock
+	s.native.AnchorBlock = func(doc *parser.Document, anchor string) int {
+		if block, ok := strings.CutPrefix(anchor, readerFindAnchor); ok {
+			index, err := strconv.Atoi(block)
+			if err == nil && index > 0 && index < doc.Len() {
+				return index
+			}
+			return -1
 		}
-	}
-	if s.mode == Source {
-		localMatches = nil
-		normalized := strings.ReplaceAll(strings.ReplaceAll(s.document.Source, "\r\n", "\n"), "\r", "\n")
-		for _, hit := range foldedMatches(normalized, s.find.Query) {
-			localMatches = append(localMatches, findMatch{-1, hit[0], hit[1], s.document.ID})
+		if anchor != readerLineAnchor {
+			if baseAnchor != nil {
+				return baseAnchor(doc, anchor)
+			}
+			return -1
 		}
+		for block := 1; block < doc.Len(); block++ {
+			span := doc.Block(block)
+			start := strings.Count(doc.Source()[:span.Start], "\n") + 1
+			end := start + strings.Count(doc.Source()[span.Start:span.End], "\n")
+			if s.revealLine >= start && s.revealLine <= end {
+				return block
+			}
+		}
+		return -1
 	}
-	s.find.update(s.document.ID, localMatches)
-	if remapOnly {
-		s.find.reveal = false
-	}
-	heading := headingNamed(doc, s.revealFragment)
+	find := s.find
+	view := find.view()
+	baseTransform := s.native.TransformText
+	var texts map[int]string
+	ui.Watch(func() struct {
+		source string
+		query  string
+		mode   Mode
+	} {
+		v := s.presentation.Get()
+		return struct {
+			source string
+			query  string
+			mode   Mode
+		}{v.document.Source, view.query.Get(), v.mode}
+	}, func(v, _ struct {
+		source string
+		query  string
+		mode   Mode
+	}) {
+		remapOnly := s.findModeChanged && v.query == s.findModeQuery && find.Current == s.findModeCurrent && !find.reveal
+		s.findModeChanged = false
+		find.Query = v.query
+		texts = make(map[int]string)
+		var matches []findMatch
+		if v.mode == Source {
+			source := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(v.source)
+			for _, hit := range foldedMatches(source, v.query) {
+				matches = append(matches, findMatch{-1, hit[0], hit[1], s.document.ID})
+			}
+		} else if v.query != "" {
+			for _, block := range md.TextBlocks(parsed()) {
+				texts[block.Index] = block.Text
+				for _, hit := range foldedMatches(block.Text, v.query) {
+					matches = append(matches, findMatch{block.Index, hit[0], hit[1], s.document.ID})
+				}
+			}
+		}
+		find.update(s.document.ID, matches)
+		if remapOnly {
+			find.reveal = false
+		}
+	})
 	s.native.TransformText = func(block, offset int, spans []ui.Span) []ui.Span {
 		if baseTransform != nil {
 			spans = baseTransform(block, offset, spans)
 		}
-		return highlight(spans, offset, foldedMatches(texts[block], s.find.Query), ui.RGBA(242, 178, 41, .35))
-	}
-	s.native.OnText = func(ctx *ui.Context, element ui.Element, block, offset int, spans []ui.Span) {
-		if baseText != nil {
-			baseText(ctx, element, block, offset, spans)
+		query := view.query.Get()
+		if query == "" {
+			return spans
 		}
-		if s.revealLine > 0 {
-			b := doc.Block(block)
-			start := strings.Count(s.document.Source[:b.Start], "\n") + 1
-			end := start + strings.Count(s.document.Source[b.Start:b.End], "\n")
-			if s.revealLine >= start && s.revealLine <= end {
-				element.ScrollIntoView()
-				s.revealLine, s.revealFragment = 0, ""
-			}
-		}
-		if s.revealLine == 0 && s.revealFragment != "" && block == heading {
-			element.ScrollIntoView()
-			s.revealFragment = ""
-		}
-		if hit, ok := s.find.revealFor(s.document.ID); ok {
-			length := 0
-			for _, span := range spans {
-				length += len(span.Text)
-			}
-			if hit.documentID == s.document.ID && hit.block == block && hit.start >= offset && hit.start < offset+length {
-				element.ScrollIntoView()
-				s.find.revealed(hit)
-			}
-		}
+		return highlight(spans, offset, foldedMatches(texts[block], query), style.RGBA(242, 178, 41, .35))
 	}
 	baseMenu := s.native.ContextMenu
-	s.native.ContextMenu = func(ctx *ui.Context, menu *ui.Menu) {
+	s.native.ContextMenu = func(menu *ui.Menu) {
 		if baseMenu != nil {
-			baseMenu(ctx, menu)
+			baseMenu(menu)
 		}
 		if options.ContextMenu != nil {
-			options.ContextMenu(ctx, menu)
+			options.ContextMenu(c, menu)
 		}
-		if options.ContentOnly {
-			// An editor owns this reader's modes, including its source view.
-			if s.onModeChanged != nil {
-				return
-			}
-			if s.mode == Source && menu.Item("查看 Markdown 预览").Chosen() {
-				s.SetMode(Preview)
-				if s.onModeChanged != nil {
-					s.onModeChanged(Preview)
-				}
-			}
+		if !options.ContentOnly {
+			menu.Separator()
+			menu.Item("查找正文 · Ctrl+F").OnClick(s.openFind)
+		}
+		if s.onModeChanged != nil || options.ContentOnly && s.mode != Source {
 			return
 		}
-		menu.Separator()
-		if menu.Item("查找正文 · Ctrl+F").Chosen() {
-			s.find.Open = true
-			s.focusFind = true
-		}
-		if s.onModeChanged != nil {
-			return
-		}
-		label := "查看 Markdown 源码"
+		next, name := Source, "查看 Markdown 源码"
 		if s.mode == Source {
-			label = "查看 Markdown 预览"
+			next, name = Preview, "查看 Markdown 预览"
 		}
-		if menu.Item(label).Chosen() {
-			if s.mode == Source {
-				s.SetMode(Preview)
-			} else {
-				s.SetMode(Source)
-			}
-			if s.onModeChanged != nil {
-				s.onModeChanged(s.mode)
-			} else {
-				s.find.requestReveal()
-			}
-		}
+		menu.Item(name).OnClick(func() { s.SetMode(next); find.requestReveal() })
 	}
 	return &s.native
 }
 
 // MarkdownReader renders a self-contained, read-only document. ContentOnly
 // allows a composed page to keep its own scroll container and combined find.
-func MarkdownReader(c *ui.Context, s *ReaderState, options ReaderOptions) ui.Element {
+func MarkdownReader(s *ReaderState, options ReaderOptions) ui.Element {
 	if s == nil || s.closed {
-		return ui.Text(c, "Markdown 预览暂不可用。")
+		return ui.Text("Markdown 预览暂不可用。")
 	}
-	root := ui.Column(c.Key("markdown-reader-" + s.document.ID)).FillWidth().MinWidth(0).MinHeight(0)
+	if s.presentation == nil {
+		s.presentation = ui.NewSignal(readerPresentation{s.document, s.mode, s.zoom, s.closed, s.errorText, 0})
+	}
+	root := ui.Column().Key("markdown-reader-"+s.document.ID).Style(style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0))
+	onScroll := options.OnScroll
+	if onScroll == nil {
+		onScroll = s.zoomInput
+	}
+	if !options.ContentOnly {
+		root.Style(style.AlignSelf(style.Stretch))
+		root.Focusable().ContextMenu(func(menu *ui.Menu) {
+			menu.EditItems()
+			if s.native.ContextMenu != nil {
+				s.native.ContextMenu(menu)
+			}
+		})
+		root.OnShortcut(ui.Cmd, ui.KeyF, s.openFind)
+		root.OnShortcut(0, ui.KeyF3, func() { s.moveFind(1) })
+		root.OnShortcut(ui.Shift, ui.KeyF3, func() { s.moveFind(-1) })
+		root.OnScroll(onScroll)
+	}
 	if options.PropertiesWidth > 0 {
-		s.properties.viewportWidth = options.PropertiesWidth
+		s.properties.setViewportWidth(options.PropertiesWidth)
 	} else {
-		root.Draw(func(_ *ui.Painter, r ui.Rect) {
-			if r.W > 0 && s.properties.viewportWidth != r.W {
-				s.properties.viewportWidth = r.W
-				c.Invalidate()
+		ui.Watch(root.Size().Get, func(size, _ ui.Size) {
+			if size.Width > 0 {
+				s.properties.setViewportWidth(size.Width)
 			}
 		})
 	}
-	native := s.prepare(c, options)
-	native.Theme = readerTypography(c.Theme(), native.Theme)
-	if options.ContentOnly {
-		return root.Children(func() {
-			if s.mode == Source {
-				s.renderEmbeddedSource(c)
+	type identity struct {
+		id, path string
+		closed   bool
+	}
+	return root.Children(func() {
+		ui.DynamicOn(func() identity {
+			v := s.presentation.Get()
+			return identity{v.document.ID, v.document.Path, v.closed}
+		}, func(owner identity) {
+			if owner.closed {
+				ui.Text("Markdown 预览暂不可用。")
 				return
 			}
-			md.View(c.Key("markdown-content"), s.document.Source, native).FillWidth().MinWidth(0)
-		})
-	}
-	root.AlignSelf(ui.Stretch)
-	root.Focusable().ContextMenu(func(menu *ui.Menu) { menu.EditItems(); native.ContextMenu(c, menu) })
-	root.OnShortcut(ui.Cmd, ui.KeyF, func() { s.find.Open = true; s.focusFind = true })
-	root.OnShortcut(0, ui.KeyF3, func() { s.moveFind(c, 1) })
-	root.OnShortcut(ui.Shift, ui.KeyF3, func() { s.moveFind(c, -1) })
-	root.HandleInput(s.zoomInput)
-	root.Children(func() {
-		if s.find.Open {
-			s.renderFind(c)
-		}
-		if s.errorText != "" {
-			ui.Text(c, s.errorText).FontSize(12).TextColor(ui.Hex("#c43d3d"))
-		}
-		if s.mode == Source {
-			s.ensureSourceView()
-			s.sourceView.Font = ui.Font{Family: "monospace", Size: 14 * s.zoom}
-			// A scrollable native code editor otherwise consumes the wheel
-			// before the reader root receives it. Retain its other input paths.
-			s.sourceView.OnInput = s.zoomInput
-			if at, ok := locationOffset(s.sourceView.Buffer.Snapshot().String(), s.revealLine, 0, s.revealFragment); ok {
-				s.sourceView.Select(at, at)
-				s.revealLine, s.revealFragment = 0, ""
+			if options.Find != nil && s.find != options.Find {
+				s.find.remove(s.document.ID)
+				s.find = options.Find
+				s.findModeChanged = false
 			}
-			s.find.current()
-			s.sourceView.FindHighlights = nil
-			for i, hit := range s.find.matches {
-				if hit.documentID == s.document.ID {
-					s.sourceView.FindHighlights = append(s.sourceView.FindHighlights, code.FindHighlight{Start: hit.start, End: hit.end, Current: i == s.find.Current})
+			find := s.find.view()
+			if !options.ContentOnly {
+				ui.Show(find.open, func() { s.renderFind() })
+				ui.Show(func() bool { return s.presentation.Get().error != "" }, func() {
+					ui.Text(func() string { return s.presentation.Get().error }).Style(style.FontSize(12), style.TextColor(style.Hex("#c43d3d")))
+				})
+			}
+			type body struct {
+				mode Mode
+				zoom float32
+			}
+			ui.DynamicOn(func() body {
+				v := s.presentation.Get()
+				return body{v.mode, v.zoom}
+			}, func(v body) {
+				native := s.prepare(options)
+				if v.mode == Source {
+					if options.ContentOnly {
+						s.renderEmbeddedSource()
+					} else {
+						s.renderSource(native, onScroll)
+					}
+					return
 				}
-			}
-			if hit, ok := s.find.revealFor(s.document.ID); ok {
-				s.sourceView.Select(hit.start, hit.end)
-				s.find.revealed(hit)
-			}
-			s.sourceView.ContextMenu = func(menu *ui.Menu) { native.ContextMenu(c, menu) }
-			code.View(c.Key("markdown-source"), s.sourceView).Grow(1).FillWidth()
-			return
-		}
-		ui.Scroll(c.Key("markdown-scroll")).TrackScroll(&s.scroll).FillWidth().MinWidth(0).Grow(1).MinHeight(0).Children(func() {
-			md.View(c.Key("markdown-body"), s.document.Source, native).FillWidth().MinWidth(0)
+				render := func() {
+					markdown := md.View(func() string { return s.presentation.Get().document.Source }, native)
+					markdown.Element.Style(style.Width(style.Fill), style.MinWidth(0))
+					ui.Watch(func() [2]uint64 {
+						return [2]uint64{s.presentation.Get().reveal, find.position.Get().Request}
+					}, func(_, _ [2]uint64) {
+						anchor := s.revealFragment
+						if s.revealLine > 0 {
+							anchor = readerLineAnchor
+						}
+						if anchor != "" {
+							if markdown.ScrollToAnchor(anchor) {
+								s.revealLine, s.revealFragment = 0, ""
+							}
+							return
+						}
+						if hit, ok := s.find.revealFor(s.document.ID); ok && hit.block > 0 &&
+							markdown.ScrollToAnchor(readerFindAnchor+strconv.Itoa(hit.block)) {
+							s.find.revealed(hit)
+						}
+					})
+				}
+				if options.ContentOnly {
+					render()
+				} else {
+					ui.ScrollView().Key("markdown-scroll").TrackScroll(s.scroll).Style(
+						style.Width(style.Fill), style.MinWidth(0), style.Grow(1), style.MinHeight(0),
+					).Children(render)
+					ui.Watch(func() [4]float32 {
+						return [4]float32{s.scroll.X(), s.scroll.Y(), s.scroll.MaxX(), s.scroll.MaxY()}
+					}, func(position, _ [4]float32) {
+						if position != [4]float32{} {
+							s.restoreScroll = nil
+						}
+					})
+				}
+			})
 		})
 	})
-	return root
+}
+
+const (
+	readerLineAnchor = "\x00silverwing-line"
+	readerFindAnchor = "\x00silverwing-find:"
+)
+
+// RevealBlock scrolls the rendered document to its parsed Markdown block.
+func (s *ReaderState) RevealBlock(block int) {
+	if s != nil && !s.closed && block > 0 {
+		s.RevealLocation(0, readerFindAnchor+strconv.Itoa(block))
+	}
+}
+
+func (s *ReaderState) renderSource(native *md.Options, onScroll func(ui.ScrollEvent) bool) {
+	s.ensureSourceView()
+	view := s.sourceView
+	view.Font = code.Font{Family: "monospace", Size: 14 * s.zoom}
+	view.ContextMenu = func(menu *ui.Menu) { native.ContextMenu(menu) }
+	view.OnInput = func(event code.InputEvent) bool {
+		return event.Kind == code.InputScroll && onScroll(ui.ScrollEvent{Mods: event.Mods, DY: event.DY})
+	}
+	code.View(view).Key("markdown-source").Style(style.Grow(1), style.Width(style.Fill))
+	find := s.find.view()
+	type sourceRequest struct {
+		document string
+		reveal   uint64
+		find     findPosition
+	}
+	ui.Watch(func() sourceRequest {
+		v := s.presentation.Get()
+		return sourceRequest{v.document.Source, v.reveal, find.position.Get()}
+	}, func(v, prev sourceRequest) {
+		if view.Buffer.OriginalText() != v.document {
+			view.Buffer.Reset(v.document)
+		}
+		if at, ok := locationOffset(view.Buffer.Snapshot().String(), s.revealLine, 0, s.revealFragment); ok {
+			view.Select(at, at)
+			s.revealLine, s.revealFragment = 0, ""
+		}
+		view.FindHighlights = nil
+		for i, hit := range s.find.matches {
+			if hit.documentID == s.document.ID {
+				view.FindHighlights = append(view.FindHighlights, code.FindHighlight{Start: hit.start, End: hit.end, Current: i == s.find.Current})
+			}
+		}
+		if hit, ok := s.find.revealFor(s.document.ID); ok && hit.block == -1 {
+			view.Select(hit.start, hit.end)
+			s.find.revealed(hit)
+		}
+		view.Refresh()
+	})
 }
 
 func readerTypography(window *ui.Theme, native *md.Theme) *md.Theme {
@@ -278,8 +365,8 @@ func readerTypography(window *ui.Theme, native *md.Theme) *md.Theme {
 	return &theme
 }
 
-func (s *ReaderState) zoomInput(event ui.InputEvent) bool {
-	if event.Kind != ui.InputScroll || event.Mods&ui.Ctrl == 0 || event.DY == 0 {
+func (s *ReaderState) zoomInput(event ui.ScrollEvent) bool {
+	if event.Mods&ui.Ctrl == 0 || event.DY == 0 {
 		return false
 	}
 	if event.DY > 0 {
@@ -287,37 +374,45 @@ func (s *ReaderState) zoomInput(event ui.InputEvent) bool {
 	} else {
 		s.zoom = min(3, s.zoom+.1)
 	}
+	s.publish()
 	return true
 }
 
-func (s *ReaderState) renderFind(c *ui.Context) {
-	ui.Row(c.Key("markdown-find")).FillWidth().Gap(6).Padding(4).AlignItems(ui.Center).Children(func() {
-		input := ui.TextInput(c.Key("query"), &s.find.Query).Label("查找正文").Placeholder("查找正文").Grow(1).MinWidth(40).Height(30).OnChange(func() { s.find.Current = 0; s.find.requestReveal() })
-		if s.focusFind {
-			input.Focus()
-			s.focusFind = false
+func (s *ReaderState) openFind() {
+	s.find.Open = true
+	s.find.Refresh()
+}
+
+func (s *ReaderState) renderFind() {
+	find := s.find
+	view := find.view()
+	ui.Row().Key("markdown-find").Style(style.Width(style.Fill), style.Gap(6), style.Padding(4), style.Align(style.Center)).Children(func() {
+		input := ui.TextInput(view.query).Placeholder("查找正文").Key("query").Label("查找正文").
+			Style(style.Grow(1), style.MinWidth(40), style.Height(30))
+		input.AutoFocus()
+		input.OnChange(func() {
+			find.Query = view.query.Peek()
+			find.Current = 0
+			find.requestReveal()
+		})
+		ui.Text(func() string {
+			value := view.position.Get()
+			return fmt.Sprintf("%d / %d", min(value.Index+1, value.Count), value.Count)
+		}).Style(style.FontSize(12))
+		ui.Button("上一个").OnClick(func() { s.moveFind(-1) })
+		ui.Button("下一个").OnClick(func() { s.moveFind(1) })
+		closeFind := func() {
+			find.Open = false
+			find.Query = ""
+			find.Refresh()
 		}
-		s.find.current()
-		ui.Text(c, fmt.Sprintf("%d / %d", min(s.find.Current+1, len(s.find.matches)), len(s.find.matches))).FontSize(12)
-		if ui.Button(c, "上一个").Clicked() {
-			s.moveFind(c, -1)
-		}
-		if ui.Button(c, "下一个").Clicked() {
-			s.moveFind(c, 1)
-		}
-		if ui.Button(c, "关闭").Clicked() {
-			s.find.Open = false
-			s.find.Query = ""
-		}
-		input.OnShortcut(0, ui.KeyEnter, func() { s.moveFind(c, 1) }).OnShortcut(ui.Shift, ui.KeyEnter, func() { s.moveFind(c, -1) }).OnShortcut(0, ui.KeyEscape, func() { s.find.Open = false; s.find.Query = "" })
+		ui.Button("关闭").OnClick(closeFind)
+		input.OnShortcut(0, ui.KeyEnter, func() { s.moveFind(1) }).
+			OnShortcut(ui.Shift, ui.KeyEnter, func() { s.moveFind(-1) }).OnShortcut(0, ui.KeyEscape, closeFind)
 	})
 }
 
-func (s *ReaderState) moveFind(c *ui.Context, delta int) {
-	s.find.move(delta)
-	// The destination can precede this find bar in a composed page's frame.
-	c.Invalidate()
-}
+func (s *ReaderState) moveFind(delta int) { s.find.move(delta) }
 
 // PlainLinkLabel extracts the visible label while retaining the original label
 // source separately when only the destination is edited.

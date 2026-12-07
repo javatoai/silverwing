@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 )
@@ -44,6 +45,11 @@ func (*modulePopupTestBackend) Snapshot(context.Context) (application.Snapshot, 
 }
 
 func newServiceEditorModulePopupTester(t *testing.T) (*app, *serviceEditorState, *modulePopupTestBackend, *ui.Tester) {
+	s, state, backend, tester, _ := newServiceEditorModulePopupTesterWithContext(t)
+	return s, state, backend, tester
+}
+
+func newServiceEditorModulePopupTesterWithContext(t *testing.T) (*app, *serviceEditorState, *modulePopupTestBackend, *ui.Tester, *ui.Context) {
 	t.Helper()
 	backend := &modulePopupTestBackend{actions: make(chan application.Action, 8)}
 	s := newApp(backend, Options{CapturePath: "isolated-test"})
@@ -58,14 +64,17 @@ func newServiceEditorModulePopupTester(t *testing.T) (*app, *serviceEditorState,
 	state.branchChoices[key] = []string{"origin/release/core", "origin/release/staging"}
 	state.branchChoicesLoaded[key] = true
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill().Background(p.bg).Children(func() {
-			s.actionDialog(c, p)
-			s.renderConfirmationDialog(c, p)
+	var ctx *ui.Context
+	tester := ui.NewTester(func() {
+		ctx = ui.Current()
+		p := setTheme(false)
+		// TODO(mygo 1.0): .Background(p.bg) became an attribute of a style made once, as the view runs once: if it changes, give the attribute a signal or a function reading signals, s.Background(func() … {…}), or the style s.Dynamic(func() s.Attr {…})
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.bg)).Children(func() {
+			s.actionDialog(p)
+			s.renderConfirmationDialog(p)
 		})
 	}, 1200, 900)
-	return s, state, backend, tester
+	return s, state, backend, tester, ctx
 }
 
 func serviceModulePopupBounds(t *testing.T, tester *ui.Tester, label string) ui.Rect {
@@ -90,7 +99,7 @@ func cancelServiceModulePopup(t *testing.T, tester *ui.Tester) {
 	complete := serviceModulePopupBounds(t, tester, "完成")
 	// The service editor and popup have separate Cancel buttons. Target
 	// the one beside the popup's Complete button.
-	tester.ClickAt(complete.X-24, complete.Y+complete.H/2)
+	tester.ClickAt(ui.Point{X: complete.X - 24, Y: complete.Y + complete.H/2})
 }
 
 func focusServiceModulePopupField(t *testing.T, tester *ui.Tester, label string) {
@@ -99,7 +108,7 @@ func focusServiceModulePopupField(t *testing.T, tester *ui.Tester, label string)
 	clickServiceModulePopupControl(t, tester, label)
 	if !tester.Focused(label) {
 		// The visible field caption precedes the labeled input in the tree.
-		tester.ClickAt(bounds.X+min(bounds.W/2, 32), bounds.Y+bounds.H+12)
+		tester.ClickAt(ui.Point{X: bounds.X + min(bounds.W/2, 32), Y: bounds.Y + bounds.H + 12})
 	}
 	if !tester.Focused(label) {
 		t.Fatalf("field %q did not take keyboard focus", label)
@@ -117,7 +126,7 @@ func clickServiceModulePopupSwitch(t *testing.T, tester *ui.Tester, label string
 	t.Helper()
 	caption := serviceModulePopupBounds(t, tester, label)
 	// The switch follows the growing caption in the same row.
-	tester.ClickAt(caption.X+caption.W+19, caption.Y+caption.H/2)
+	tester.ClickAt(ui.Point{X: caption.X + caption.W + 19, Y: caption.Y + caption.H/2})
 }
 
 func serviceModulePopupDraft(t *testing.T, s *app) map[string]any {
@@ -255,7 +264,7 @@ func TestServiceEditorModuleTagPopupEscapeClosesOneLayer(t *testing.T) {
 	}
 
 	clickServiceModulePopupControl(t, tester, "测试 Tag · 已启用")
-	tester.ClickAt(save.X+save.W/2, save.Y+save.H/2)
+	tester.ClickAt(ui.Point{X: save.X + save.W/2, Y: save.Y + save.H/2})
 	if state.modulePopup != nil || !s.dialogOpen || !reflect.DeepEqual(serviceModulePopupDraft(t, s), before) {
 		t.Fatal("clicking the backdrop over the parent Save must dismiss only the Tag popup")
 	}
@@ -348,7 +357,7 @@ func TestServiceEditorModuleCommandsPopupScrollsShortViewport(t *testing.T) {
 	clickServiceModulePopupControl(t, tester, "快捷命令 · 1 条")
 	clickServiceModulePopupControl(t, tester, "Build core")
 	const width, height = 720, 420
-	tester.SetSize(width, height)
+	tester.Resize(float32(width), float32(height))
 	body := serviceModulePopupBounds(t, tester, "模块配置内容")
 	footer := serviceModulePopupBounds(t, tester, "完成")
 	name := serviceModulePopupBounds(t, tester, "命令名称")
@@ -357,7 +366,7 @@ func TestServiceEditorModuleCommandsPopupScrollsShortViewport(t *testing.T) {
 	}
 	captureDesktopTestFrame(t, tester, "service-editor-shortcut-command-edit-narrow")
 
-	tester.Scroll(body.X+body.W*.7, body.Y+body.H*.75, 0, 1000)
+	tester.Scroll(ui.Point{X: body.X + body.W*.7, Y: body.Y + body.H*.75}, 0, 1000)
 	if got, _ := tester.Find("命令名称"); got.Y == name.Y && got.H == name.H {
 		t.Fatal("scrolling the popup body did not move the first field")
 	}
@@ -390,7 +399,7 @@ func TestServiceEditorModulePopupTriggersWrapOnNarrowWindow(t *testing.T) {
 	}
 
 	const width = 450
-	tester.SetSize(width, 900)
+	tester.Resize(float32(width), float32(900))
 	tag = serviceModulePopupBounds(t, tester, "测试 Tag · 已启用")
 	command = serviceModulePopupBounds(t, tester, "快捷命令 · 1 条")
 	if tag.Y+tag.H > command.Y || tag.X != command.X || tag.X < 0 || tag.X+tag.W > width || command.X+command.W > width {

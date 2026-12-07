@@ -144,6 +144,7 @@ func (s *app) runTaskFilesJob(view *taskFilesView, key string,
 	}
 	if s.backend == nil || s.win == nil || s.win.IsDestroyed() {
 		publish(nil, errors.New("任务文件读取后端或窗口不可用，请重试"))
+		view.publish()
 		return
 	}
 	jobs := &s.taskFilesUnit.jobs
@@ -183,7 +184,10 @@ func (s *app) runTaskFilesJob(view *taskFilesView, key string,
 				return
 			}
 			delete(jobs.current, key)
-			once.Do(func() { publish(value, err) })
+			once.Do(func() {
+				publish(value, err)
+				view.publish()
+			})
 		})
 		select {
 		case <-updated:

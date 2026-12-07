@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -21,8 +22,8 @@ func TestTaskRequirementURLCopiesFromBothDetails(t *testing.T) {
 				page:         "tasks",
 				snapshot:     application.Snapshot{Groups: []application.Group{{ID: "g", Name: "无需重复组名"}, {ID: "other", Name: "其它组"}}},
 			}
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Padding(16).Children(func() { s.taskHeader(c, setTheme(c, false)) })
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16)).Children(func() { s.taskHeader(setTheme(false)) })
 			}, 960, 760)
 			headerCopy, foundHeaderCopy := tester.Find("复制需求链接")
 			if !tester.HasText(url) || !foundHeaderCopy || headerCopy.X < 16 || headerCopy.X+headerCopy.W > 944 {
@@ -40,8 +41,8 @@ func TestTaskRequirementURLCopiesFromBothDetails(t *testing.T) {
 			reader := s.requirementReader(s.taskUnit.currentTask().id, url)
 			reader.bodyLoading, reader.commentsLoading = true, true
 			t.Cleanup(s.requirementUnit.closeRequirementReaders)
-			detail := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Padding(16).Children(func() { s.requirementDetails(c, setTheme(c, false)) })
+			detail := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16)).Children(func() { s.requirementDetails(setTheme(false)) })
 			}, 960, 760)
 			copyURL, foundCopy := detail.Find("复制需求链接")
 			if !foundCopy || copyURL.X < 16 || copyURL.X+copyURL.W > 944 {
@@ -63,9 +64,9 @@ func TestRequirementShortContentUsesAvailableReaderWidth(t *testing.T) {
 		reader := s.requirementReader("", "https://project.feishu.cn/obt/bug/detail/123")
 		s.updateRequirementReaderBody(reader, application.RequirementContent{Body: "简短正文。", Complete: true})
 		s.updateRequirementReaderComments(reader, application.RequirementComments{Comments: []domain.RequirementComment{{ID: "comment", AuthorName: "测试成员", Content: "简短评论。"}}})
-		tester := ui.NewTester(func(c *ui.Context) {
-			ui.Column(c).Fill().Children(func() { s.renderRequirementReadonlyMarkdownReader(c, setTheme(c, false), reader) })
-		}, width, 760)
+		tester := ui.NewTester(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderRequirementReadonlyMarkdownReader(setTheme(false), reader) })
+		}, float32(width), 760)
 		card, found := tester.Find("评论正文 测试成员")
 		outer, outerFound := tester.Find("评论卡片 id:comment")
 		if !found || !outerFound || outer.W < float32(width-64) || card.W < outer.W-36 || card.X+card.W > float32(width) {
@@ -82,9 +83,9 @@ func TestRequirementFindToolbarStaysCompact(t *testing.T) {
 		s.updateRequirementReaderBody(reader, application.RequirementContent{Body: "简短正文。", Complete: true})
 		s.updateRequirementReaderComments(reader, application.RequirementComments{})
 		ensureRequirementReaderController(reader).findOpen = true
-		tester := ui.NewTester(func(c *ui.Context) {
-			ui.Column(c).Fill().Children(func() { s.renderRequirementReadonlyMarkdownReader(c, setTheme(c, false), reader) })
-		}, width, 760)
+		tester := ui.NewTester(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderRequirementReadonlyMarkdownReader(setTheme(false), reader) })
+		}, float32(width), 760)
 		input, found := tester.Find("查找正文和评论")
 		close, closeFound := tester.Find("关闭查找")
 		if !found || !closeFound || input.H > 32 || input.Y+input.H > 50 || close.X+close.W > float32(width) || close.Y < input.Y-2 || close.Y > input.Y+2 {
@@ -110,13 +111,13 @@ func TestRepositoryRowRemovalUsesMenuAndConfirmation(t *testing.T) {
 			s.cancelOperation()
 		}
 	})
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.beginOverflowMenuFrame()
-		defer s.endOverflowMenuFrame()
-		ui.Column(c).Fill().Padding(12).Children(func() { s.serviceList(c, p) })
-		s.renderConfirmationDialog(c, p)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Current().SetMenuPresentation(ui.PopoverMenus)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() { s.serviceList(p) })
+		s.renderConfirmationDialog(p)
 	}, 1200, 800)
+	tester.Frame()
 	if tester.HasText("主分支 · main") {
 		t.Fatal("repository row still repeats mainline config")
 	}
@@ -128,11 +129,16 @@ func TestRepositoryRowRemovalUsesMenuAndConfirmation(t *testing.T) {
 		t.Fatal("disabled repository status is missing")
 	}
 	const menuName = "查看更多 api-service"
-	for _, name := range []string{"配置仓库 api-service", menuName} {
-		button, found := tester.Find(name)
+	for _, entry := range []struct {
+		name string
+		role ui.AccessRole
+	}{{"配置仓库 api-service", ui.RoleButton}, {menuName, ui.RoleMenuButton}} {
+		control, found := tester.AccessByRole(entry.role, entry.name)
+		button := control.Bounds
 		offset := button.Y + button.H/2 - (badge.Y + badge.H/2)
-		if !found || offset < -1 || offset > 1 || badge.X+badge.W > button.X {
-			t.Fatalf("disabled status must align with %s: status=%+v action=%+v", name, badge, button)
+		if !found || control.Offscreen || offset < -1 || offset > 1 || badge.X+badge.W > button.X {
+			t.Fatalf("disabled status must align with %s: status=%+v action=%+v found=%t offscreen=%t texts=%q",
+				entry.name, badge, button, found, control.Offscreen, tester.Texts())
 		}
 	}
 	if tester.HasText("移除") {
@@ -146,6 +152,9 @@ func TestRepositoryRowRemovalUsesMenuAndConfirmation(t *testing.T) {
 		if err := tester.Click("移除"); err != nil {
 			t.Fatal(err)
 		}
+		// The real Window submits this update to its event queue.
+		s.publishConfirmationDialog()
+		tester.Frame()
 		if s.confirmationDialog == nil || s.confirmationDialog.Title != "移除仓库？" ||
 			s.confirmationDialog.Detail != "api-service" || s.busy {
 			t.Fatal("removing from the menu did not prompt for the active repository")

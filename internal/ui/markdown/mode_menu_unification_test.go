@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	md "github.com/egoist/mygo/ui/markdown"
 )
@@ -21,11 +22,11 @@ func TestEditorModeMenusStayFixedAndBelongToEditor(t *testing.T) {
 					t.Fatal(err)
 				}
 				buffer := state.native.Buffer()
-				view := ui.NewTester(func(c *ui.Context) {
-					MarkdownEditor(c, state, EditorOptions{ReadOnly: readOnly, Label: "模式菜单编辑区", ReaderOptions: ReaderOptions{
-						Native:      &md.Options{ContextMenu: func(_ *ui.Context, menu *ui.Menu) { menu.Item("宿主原生菜单") }},
+				view := ui.NewTester(func() {
+					MarkdownEditor(state, EditorOptions{ReadOnly: readOnly, Label: "模式菜单编辑区", ReaderOptions: ReaderOptions{
+						Native:      &md.Options{ContextMenu: func(menu *ui.Menu) { menu.Item("宿主原生菜单") }},
 						ContextMenu: func(_ *ui.Context, menu *ui.Menu) { menu.Item("宿主阅读菜单") },
-					}}).Fill()
+					}}).Style(s.Width(s.Fill), s.Height(s.Fill))
 				}, 700, 450)
 				for _, label := range []string{"实时编辑", "只读预览", "查看 Markdown 源码"} {
 					if view.HasText(label) {
@@ -73,13 +74,13 @@ func TestEditorModeMenuRoundTripKeepsOneBufferAndHostSave(t *testing.T) {
 	defer state.Close()
 	buffer := state.native.Buffer()
 	saves := 0
-	view := ui.NewTester(func(c *ui.Context) {
-		MarkdownEditor(c, state, EditorOptions{Label: "模式编辑区", OnSave: func(snapshot Snapshot) {
+	view := ui.NewTester(func() {
+		MarkdownEditor(state, EditorOptions{Label: "模式编辑区", OnSave: func(snapshot Snapshot) {
 			saves++
 			if snapshot.Source != state.Snapshot().Source {
 				t.Fatal("host save received a disconnected source")
 			}
-		}}).Fill()
+		}}).Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 700, 450)
 	for index, next := range []Mode{Source, Preview, Live} {
 		anchor := "模式编辑区"
@@ -171,7 +172,7 @@ func TestPendingInsertRequiresExplicitCancelOrApply(t *testing.T) {
 	if dialog == nil || dialog.errorText == "" {
 		t.Fatal("invalid insert did not retain an error")
 	}
-	view.ClickAt(880, 580)
+	view.ClickAt(ui.Point{X: 880, Y: 580})
 	view.Frame()
 	if state.insert != dialog || !dialog.open {
 		t.Fatal("outside dismissal silently discarded pending insert")
@@ -214,7 +215,7 @@ func TestPendingLinkEditSurvivesOutsideDismissalAndCanCancel(t *testing.T) {
 	view.Command("selectAll")
 	view.Type("changed")
 	dialog := state.link
-	view.ClickAt(880, 580)
+	view.ClickAt(ui.Point{X: 880, Y: 580})
 	view.Frame()
 	if dialog == nil || state.link != dialog || !dialog.open || dialog.label != "changed" {
 		t.Fatal("outside dismissal lost unconfirmed link label")
@@ -237,10 +238,10 @@ func TestPublicImportResourcesUsesCapturedSelectionAndOneBuffer(t *testing.T) {
 	buffer := state.native.Buffer()
 	var request ImportRequest
 	var complete func(ImportResult, error)
-	view := ui.NewTester(func(c *ui.Context) {
-		MarkdownEditor(c, state, EditorOptions{OnImportResources: func(_ context.Context, incoming ImportRequest, done func(ImportResult, error)) {
+	view := ui.NewTester(func() {
+		MarkdownEditor(state, EditorOptions{OnImportResources: func(_ context.Context, incoming ImportRequest, done func(ImportResult, error)) {
 			request, complete = incoming, done
-		}}).Fill()
+		}}).Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 700, 400)
 	a := strings.Index(buffer.String(), "selected")
 	state.native.SetSelection(a, a+len("selected"))
@@ -264,7 +265,7 @@ func TestPublicImportResourcesUsesCapturedSelectionAndOneBuffer(t *testing.T) {
 func TestStandaloneReaderRetainsSourcePreviewMenu(t *testing.T) {
 	reader := NewReaderState(Document{ID: "standalone-menu", Source: "body"})
 	defer reader.Close()
-	view := ui.NewTester(func(c *ui.Context) { MarkdownReader(c, reader, ReaderOptions{}).Fill() }, 600, 400)
+	view := ui.NewTester(func() { MarkdownReader(reader, ReaderOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 600, 400)
 	if err := view.RightClick("body"); err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,9 @@
 package desktop
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 const (
 	skillsBrowserListPane = iota
@@ -10,7 +13,6 @@ const (
 )
 
 type skillsBrowserLayoutState struct {
-	canvas                    ui.Handle
 	compactPane               int
 	listWidth, directoryWidth float32
 }
@@ -28,65 +30,99 @@ func resolveSkillsBrowserPaneWidths(width, list, directory float32) (float32, fl
 	return list, directory
 }
 
-func (s *app) renderSkillsBrowserPanes(c *ui.Context, p palette, state *skillsBrowserState) {
-	width := state.layout.canvas.Bounds(c).W
-	if width <= 0 {
-		width, _ = c.Size()
-	}
-	ui.Column(c.Key("skills-browser-panes")).Bind(&state.layout.canvas).Grow(1).FillWidth().MinHeight(0).MinWidth(0).Gap(6).Children(func() {
-		if width < skillsBrowserCompactWidth {
-			ui.Row(c).FillWidth().Gap(5).Children(func() {
-				for pane, title := range []string{"Skills", "目录", "文档"} {
-					key := pane
-					s.settingsChoice(c, p, "skills-browser-pane-"+title, title, state.layout.compactPane == key, func() { state.layout.compactPane = key })
-				}
-			})
-			ui.Box(c).Grow(1).FillWidth().MinHeight(0).MinWidth(0).Children(func() {
-				switch state.layout.compactPane {
-				case skillsBrowserDirectoryPane:
-					s.renderSkillsBrowserDirectory(c, p, state)
-				case skillsBrowserDocumentPane:
-					s.renderSkillsBrowserPreview(c, p, state)
-				default:
-					s.renderSkillsBrowserList(c, p, state)
-				}
-			})
-			return
+func (s *app) renderSkillsBrowserPanes(p palette, state *skillsBrowserState) {
+	ctx := ui.Current()
+	changes := s.desktopState().changes
+	canvas := ui.Column().Key("skills-browser-panes").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.MinWidth(0), style.Gap(6))
+	width := func() float32 {
+		if value := canvas.Size().Get().Width; value > 0 {
+			return value
 		}
-		state.layout.listWidth, state.layout.directoryWidth = resolveSkillsBrowserPaneWidths(width, state.layout.listWidth, state.layout.directoryWidth)
-		ui.Split(c.Key("skills-browser-list-split"), &state.layout.listWidth, func() {
-			s.renderSkillsBrowserList(c, p, state)
-		}, func() {
-			ui.Split(c.Key("skills-browser-document-split"), &state.layout.directoryWidth, func() {
-				s.renderSkillsBrowserDirectory(c, p, state)
+		return ctx.Size().Get().Width
+	}
+	canvas.Children(func() {
+		ui.DynamicOn(func() bool { return width() < skillsBrowserCompactWidth }, func(compact bool) {
+			if compact {
+				activePane := func() int {
+					changes.Get()
+					return state.layout.compactPane
+				}
+				ui.Row().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+					for pane, title := range []string{"Skills", "目录", "文档"} {
+						s.settingsBoundChoice(p, "skills-browser-pane-"+title, title, func() bool { return activePane() == pane }, func() {
+							state.layout.compactPane = pane
+						})
+					}
+				})
+				ui.Box().Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.MinWidth(0)).Children(func() {
+					ui.DynamicOn(activePane, func(pane int) {
+						switch pane {
+						case skillsBrowserDirectoryPane:
+							s.renderSkillsBrowserDirectory(p, state)
+						case skillsBrowserDocumentPane:
+							s.renderSkillsBrowserPreview(p, state)
+						default:
+							s.renderSkillsBrowserList(p, state)
+						}
+					})
+				})
+				return
+			}
+			list, directory := resolveSkillsBrowserPaneWidths(ui.Untrack(width), state.layout.listWidth, state.layout.directoryWidth)
+			listWidth, directoryWidth := ui.NewSignal(list), ui.NewSignal(directory)
+			ui.Watch(listWidth.Get, func(value, _ float32) { state.layout.listWidth = value })
+			ui.Watch(directoryWidth.Get, func(value, _ float32) { state.layout.directoryWidth = value })
+			ui.Split(listWidth, func() {
+				s.renderSkillsBrowserList(p, state)
 			}, func() {
-				s.renderSkillsBrowserPreview(c, p, state)
-			}).Fill().MinWidth(0).MinHeight(0)
-		}).Fill().MinWidth(0).MinHeight(0)
+				ui.Split(directoryWidth, func() {
+					s.renderSkillsBrowserDirectory(p, state)
+				}, func() {
+					s.renderSkillsBrowserPreview(p, state)
+				}).Limits(ui.SplitLimits{FirstMin: 240, SecondMin: 360}).Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0)).Key("skills-browser-document-split")
+			}).Limits(ui.SplitLimits{FirstMin: 200, SecondMin: 601}).Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0)).Key("skills-browser-list-split")
+		})
 	})
 }
 
-func (s *app) renderSkillsBrowserDirectory(c *ui.Context, p palette, state *skillsBrowserState) {
-	ui.Column(c).FillWidth().FillHeight().MinWidth(0).MinHeight(0).Background(p.side).Children(func() {
-		ui.Row(c).Height(34).Padding(0, 10).Gap(6).AlignItems(ui.Center).Children(func() {
-			label(c, "文件", 13, p.text).FontWeight(600).Grow(1)
-			if state.loadingFiles && len(state.files) > 0 {
-				label(c, "刷新中…", 9, p.muted)
-			}
-			if state.truncated {
-				label(c, "已截断", 9, p.amber).Tooltip("文件数量超过后端安全上限")
-			}
+func (s *app) renderSkillsBrowserDirectory(p palette, state *skillsBrowserState) {
+	changes := s.desktopState().changes
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Background(p.side)).Children(func() {
+		ui.Row().Style(style.Height(34), style.Padding(0, 10), style.Gap(6), style.Align(style.Center)).Children(func() {
+			label("文件", 13, p.text).Style(style.FontWeight(600), style.Grow(1))
+			ui.Show(func() bool {
+				changes.Get()
+				return state.loadingFiles && len(state.files) > 0
+			}, func() { label("刷新中…", 9, p.muted) })
+			ui.Show(func() bool {
+				changes.Get()
+				return state.truncated
+			}, func() { label("已截断", 9, p.amber).Tooltip("文件数量超过后端安全上限") })
 		})
-		if state.fileError != "" {
-			label(c, state.fileError, 12, p.amber).Padding(6, 10).Wrap()
+		errorText := func() string { changes.Get(); return state.fileError }
+		ui.Show(func() bool { return errorText() != "" }, func() {
+			ui.Text(errorText).Style(style.FontSize(12), style.TextColor(p.amber), style.Padding(6, 10), style.Wrap(true))
+		})
+		type treeOwner struct {
+			directory string
+			empty     bool
 		}
-		if state.loadingFiles && len(state.files) == 0 {
-			label(c, "正在读取文件…", 12, p.muted).Padding(10)
-		} else if len(state.files) == 0 {
-			label(c, "选择一个 Skill 查看文件。", 12, p.muted).Padding(10).Wrap()
-		} else {
-			s.renderSkillsFileTree(c, p, state)
-		}
+		ui.DynamicOn(func() treeOwner {
+			changes.Get()
+			return treeOwner{state.selectedDirectory, len(state.files) == 0}
+		}, func(owner treeOwner) {
+			if owner.empty {
+				ui.Text(func() string {
+					changes.Get()
+					if state.loadingFiles {
+						return "正在读取文件…"
+					}
+					return "选择一个 Skill 查看文件。"
+				}).Style(style.FontSize(12), style.TextColor(p.muted), style.Padding(10), style.Wrap(true))
+				return
+			}
+			s.renderSkillsFileTree(p, state)
+		})
 	})
 }
 

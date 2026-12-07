@@ -38,7 +38,7 @@ await db.close();
 
 Use `bun add @mygo-plugins/sqlite` once the npm package is published. In a
 checkout, `bun install && bun run build` installs and builds the workspace
-package. See [the full guide](https://github.com/egoist/mygo/blob/main/docs/plugins/sqlite.md) for the Go API,
+package. See [the full guide](../../docs/plugins/sqlite.md) for the Go API,
 types, cancellation, options and packaging.
 
 ## Building the native module

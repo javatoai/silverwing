@@ -64,10 +64,15 @@ func TestNativeGenbuWaitsForSettingsOnExplicitStartupRoute(t *testing.T) {
 				}
 				state.read = read
 				t.Cleanup(read.Cancel)
+				if route.Page == "production" && available {
+					// The retained dialogs can mount before the platform response.
+					s.productionPresentationState()
+				}
 				s.resolveInitialGenbuRoute()
 				s.reconcileTaskContentTabs()
 				s.reconcileSidebarNavigation()
-				if s.page != route.Page || s.tab != route.Tab || s.captureReady() || s.taskServicesPageActive() || s.releaseUnit.state.production != nil {
+				productionStarted := s.releaseUnit.state.production != nil && s.releaseUnit.state.production.loadedHome != ""
+				if s.page != route.Page || s.tab != route.Tab || s.captureReady() || s.taskServicesPageActive() || productionStarted {
 					t.Fatal("pending platform settings read exposed, started, or discarded the selected route")
 				}
 				read.Complete(nil)

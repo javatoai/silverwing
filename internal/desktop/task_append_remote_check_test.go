@@ -27,10 +27,9 @@ func (b *taskAppendRemoteCheckFake) CheckTaskAppendRemotes(ctx context.Context, 
 }
 
 func TestTaskAppendRemoteCheckIsCancellableAndPreservesForm(t *testing.T) {
-	s, tester := appendServiceToggleFixture(t, 960, false)
-	state := s.workspaceUnit.state.workspaceAppend
 	b := &taskAppendRemoteCheckFake{materialsGitFakeBackend: &materialsGitFakeBackend{}, calls: make(chan taskAppendRemoteCheckCall, 2)}
-	s.backend = b
+	s, tester := appendServiceToggleFixture(t, 960, false, b)
+	state := s.workspaceUnit.state.workspaceAppend
 	updates := make(chan func(), 4)
 	s.taskUnit.state.taskContextUpdate = func(update func()) { updates <- update }
 	if err := tester.Click("合成服务甲"); err != nil {
@@ -38,6 +37,7 @@ func TestTaskAppendRemoteCheckIsCancellableAndPreservesForm(t *testing.T) {
 	}
 	draft := state.moduleData["alpha"]["api"]
 	draft.TargetBranch, draft.LastTargetBranch, draft.TargetEdited = "feature/manual", "feature/manual", true
+	s.refreshDesktop()
 	tester.Frame()
 	if err := tester.Click("检查远端连接"); err != nil {
 		t.Fatal(err)
@@ -61,9 +61,24 @@ func TestTaskAppendRemoteCheckIsCancellableAndPreservesForm(t *testing.T) {
 		t.Fatal("stop did not cancel the remote diagnosis")
 	}
 	call.reply <- []workspace.WorktreeRemoteCheck{{Repository: "old remote", BaseRef: "origin/main"}}
-	materialsGitNextUpdate(t, updates)
-	if !state.open || !state.selectedServices["alpha"] || draft.TargetBranch != "feature/manual" || state.previewSignature != "" || state.pending ||
-		state.remoteCheck.message != "远端连接检查已取消。" || len(state.remoteCheck.checks) != 0 {
-		t.Fatal("remote diagnosis changed the form, bypassed preflight or retained a canceled result")
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	for state.remoteCheck != nil && state.remoteCheck.running {
+		select {
+		case update := <-updates:
+			update()
+		case <-deadline.C:
+			t.Fatal("missing remote diagnosis cancellation receipt")
+		}
+	}
+	tester.Frame()
+	if !state.open || !state.selectedServices["alpha"] || draft.TargetBranch != "feature/manual" || state.previewSignature != "" || state.pending {
+		t.Fatalf("remote diagnosis changed the form: open=%t selected=%t target=%q preview=%t pending=%t",
+			state.open, state.selectedServices["alpha"], draft.TargetBranch, state.previewSignature != "", state.pending)
+	}
+	if check := state.remoteCheck; check == nil {
+		t.Fatal("remote diagnosis discarded its cancellation receipt")
+	} else if check.message != "远端连接检查已取消。" || len(check.checks) != 0 || !tester.HasText(check.message) {
+		t.Fatalf("remote diagnosis did not show cancellation: message=%q checks=%d", check.message, len(check.checks))
 	}
 }

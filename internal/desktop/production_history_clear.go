@@ -7,14 +7,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/production"
 )
 
 const productionHistoryClearLabel = "清空全部发布历史"
 
-func (s *app) renderProductionHistoryClear(c *ui.Context, p palette, state *productionUIState) {
+func (s *app) renderProductionHistoryClear(p palette, state *productionUIState) {
 	text := productionHistoryClearLabel
 	if state.historyClear != nil {
 		text = "正在清空…"
@@ -23,11 +22,11 @@ func (s *app) renderProductionHistoryClear(c *ui.Context, p palette, state *prod
 		return batch.Ended && !state.deletedBatches[batch.ID]
 	})
 	disabled := !hasHistory || state.historyClear != nil || state.entryRead != nil || state.entryError != "" ||
-		state.loadedHome != s.snapshot.Home || s.settingsUnit.state.settingsPickerBusy
+		state.loadedHome != s.snapshot.Home || s.productionConfirmationVisible() || s.settingsUnit.state.settingsPickerBusy
 	p.text = p.danger
-	if tagRecordAction(c, p, "production-history-clear-all", "delete", text, disabled).FocusRing(true).Clicked() {
+	tagRecordAction(p, "production-history-clear-all", "delete", text, disabled).FocusRing(true).OnClick(s.productionAction(func() {
 		s.confirmProductionHistoryClear(state)
-	}
+	}))
 }
 
 func (s *app) confirmProductionHistoryClear(state *productionUIState) {

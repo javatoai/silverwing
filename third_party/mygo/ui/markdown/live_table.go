@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 
+	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -121,7 +122,7 @@ func (s *EditorState) tableCellAt(x, y float32) *editorTableHit {
 		return nil
 	}
 	for _, hit := range s.tableCells {
-		if hit.table.version == s.snapshot.Version() && hit.rect.Contains(x+s.rect.X, y+s.rect.Y) {
+		if hit.table.version == s.snapshot.Version() && hit.rect.Contains(ui.Point{X: x + s.rect.X, Y: y + s.rect.Y}) {
 			return hit
 		}
 	}
@@ -191,7 +192,7 @@ func (s *EditorState) tableKeepsGrid(index int) bool {
 
 // tableBlock retains the grid even while its cell is active. The cell contains
 // shaped display runs only; the root is still the sole input-method client.
-func (s *EditorState) tableBlock(c *ui.Context, index int, base spanStyle) {
+func (s *EditorState) tableBlock(index int, base spanStyle) {
 	d, th := s.view.doc, &s.view.th
 	t := s.readTable(d, index)
 	activeTable, activeCell, hasActive := s.editingTable()
@@ -207,32 +208,28 @@ func (s *EditorState) tableBlock(c *ui.Context, index int, base spanStyle) {
 				break
 			}
 			p := s.view.para(cell.block, base)
-			w := float32(0)
-			for _, piece := range p.pieces {
-				measure, _ := c.MeasureText(0, piece.spans...)
-				w += measure
-			}
+			w := ui.ShapeRichText(p.spans, mygostyle.Of(mygostyle.Font(th.Font), mygostyle.FontSize(th.FontSize)), 0).Width
 			widths[column] = max(widths[column], max(th.em(6), min(w, th.em(th.TableMaxColumn)))+2*padX+1)
 		}
 	}
-	wrap := ui.ScrollHorizontal(c).Key(t.start).AlignSelf(ui.Stretch)
+	wrap := ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.AlignSelf(mygostyle.Stretch)).Key(t.start)
 	block := &editorBlock{start: s.virtualOffset(t.start, false), end: s.virtualOffset(t.end, true), element: wrap}
 	s.blocks = append(s.blocks, block)
 	wrap.Draw(func(_ *ui.Painter, r ui.Rect) { block.rect = r })
 	wrap.Children(func() {
-		ui.Column(c).Border(1, th.TableBorder).Radius(th.em(.3)).Clip().Shrink(0).Role(ui.RoleTable).Children(func() {
+		ui.Column().Style(mygostyle.BorderWidth(1), mygostyle.BorderColor(th.TableBorder), mygostyle.Radius(th.em(.3)), mygostyle.Overflow(mygostyle.Clip), mygostyle.NoShrink(true)).Role(ui.RoleTable).Children(func() {
 			for rowIndex, row := range t.rows {
 				if !s.projectionCurrent() {
 					return
 				}
-				line := ui.Row(c).Key(rowIndex).AlignItems(ui.Stretch).Role(ui.RoleRow)
+				line := ui.Row().Key(rowIndex).Style(mygostyle.Align(mygostyle.Stretch)).Role(ui.RoleRow)
 				if rowIndex == 0 {
-					line.Background(th.TableHeader)
+					line.Style(mygostyle.Background(th.TableHeader))
 				} else if rowIndex%2 == 0 {
-					line.Background(th.TableStripe)
+					line.Style(mygostyle.Background(th.TableStripe))
 				}
 				if rowIndex > 0 {
-					line.BorderWidth(1, 0, 0, 0).BorderColor(th.TableBorder)
+					line.Style(mygostyle.BorderWidth(1, 0, 0, 0), mygostyle.BorderColor(th.TableBorder))
 				}
 				line.Children(func() {
 					for column, cell := range row {
@@ -242,52 +239,52 @@ func (s *EditorState) tableBlock(c *ui.Context, index int, base spanStyle) {
 						if column >= cols {
 							break
 						}
-						box := ui.Column(c).Key(column).Width(widths[column]).MinHeight(th.FontSize*th.LineHeight+2*padY).Padding(padY, padX).Role(ui.RoleCell)
+						box := ui.Column().Key(column).Style(mygostyle.Width(widths[column]), mygostyle.MinHeight(th.FontSize*th.LineHeight+2*padY), mygostyle.Padding(padY, padX)).Role(ui.RoleCell)
 						if rowIndex == 0 {
 							box.Role(ui.RoleColumnHeader)
 						}
 						if column > 0 {
-							box.BorderWidth(0, 0, 0, 1).BorderColor(th.TableBorder)
+							box.Style(mygostyle.BorderWidth(0, 0, 0, 1), mygostyle.BorderColor(th.TableBorder))
 						}
 						hit := &editorTableHit{table: t, cell: cell}
 						s.tableCells = append(s.tableCells, hit)
 						box.Draw(func(_ *ui.Painter, r ui.Rect) { hit.rect = r })
 						box.Children(func() {
 							firstRun := len(s.runs)
-							align := ui.Start
+							align := mygostyle.Start
 							if t.align[column] == parser.AlignCenter {
-								align = ui.Center
+								align = mygostyle.Center
 							} else if t.align[column] == parser.AlignRight {
-								align = ui.End
+								align = mygostyle.End
 							}
 							active := s.focused && !s.opts.ReadOnly && hasActive && activeTable.start == t.start && activeCell.block == cell.block
 							if active && s.composing && s.opts.InPlaceImages && s.blockHasImages(cell.block) {
 								if s.codeGapComposition() {
-									s.view.paragraph(c, cell.block, base).TextAlign(align)
+									s.view.editParagraph(cell.block, base).Style(mygostyle.TextAlign(align))
 								} else {
-									s.renderImageComposition(c, cell.block, base)
+									s.renderImageComposition(cell.block, base)
 								}
 							} else if active && s.composing {
 								font := ui.Font{Family: th.Font, Size: th.FontSize}
 								if rowIndex == 0 {
-									font.Weight = th.StrongWeight
+									font.Weight = int(th.StrongWeight)
 								}
-								s.literalRun(c, cell.sourceStart, cell.sourceEnd, font, th.Text, th.LineHeight, true).FillWidth().TextAlign(align)
+								s.literalRun(cell.sourceStart, cell.sourceEnd, font, th.Text, th.LineHeight, true).Style(mygostyle.Width(mygostyle.Fill), mygostyle.TextAlign(align))
 							} else {
 								style := base
 								if rowIndex == 0 {
 									style.weight = th.StrongWeight
 								}
 								if cell.start == cell.end {
-									s.literalRun(c, cell.start, cell.end, ui.Font{Family: th.Font, Size: th.FontSize}, th.Text, th.LineHeight).FillWidth().TextAlign(align)
+									s.literalRun(cell.start, cell.end, ui.Font{Family: th.Font, Size: th.FontSize}, th.Text, th.LineHeight).Style(mygostyle.Width(mygostyle.Fill), mygostyle.TextAlign(align))
 								} else {
-									s.view.paragraph(c, cell.block, style).TextAlign(align)
+									s.view.editParagraph(cell.block, style).Style(mygostyle.TextAlign(align))
 								}
 							}
 							if firstRun < len(s.runs) {
 								for _, run := range s.runs[firstRun:] {
 									run.tableCellBlock = cell.block
-									run.align, run.direction = align, c.Direction()
+									run.align, run.direction = align, s.view.c.Direction()
 								}
 								// Like hidden link wrappers, trimmed cell trivia shares
 								// the formatted body's visible edges. Explicit ownership
@@ -427,7 +424,7 @@ func escapeEditorTableTextAt(text string, slashes, endpoint int) (string, int, i
 		if at == endpoint {
 			mapped = out.Len()
 		}
-		if ch == '|' && slashes%2 == 0 {
+		if ch == '|' && slashes == 0 {
 			out.WriteByte('\\')
 		}
 		if ch == '\n' {
@@ -481,10 +478,10 @@ func (s *EditorState) tableMenu(menu *ui.Menu) {
 			label string
 			at    int
 		}{{"表格上方插入段落", t.start}, {"表格下方插入段落", t.end}} {
-			if menu.Item(placement.label).Chosen() {
+			menu.Item(placement.label).OnClick(func() {
 				text := s.buffer.LineEnding() + s.buffer.LineEnding()
-				s.report(s.ApplyEdits([]editor.Edit{{Start: placement.at, End: placement.at, Text: text}}, placement.at, placement.at, s.snapshot.Version()))
-			}
+				s.report(s.ApplyEdits([]editor.Edit{{Start: placement.at, End: placement.at, Text: text}}, placement.at, placement.at, t.version))
+			})
 		}
 	}
 	for _, item := range []struct {
@@ -495,9 +492,9 @@ func (s *EditorState) tableMenu(menu *ui.Menu) {
 		{"column-before", "左侧插入列", false}, {"column-after", "右侧插入列", false}, {"column-delete", "删除当前列", len(t.align) <= 1},
 		{"align-left", "左对齐", false}, {"align-center", "居中对齐", false}, {"align-right", "右对齐", false},
 	} {
-		if menu.Item(item.label).Disabled(item.disabled).Chosen() {
+		menu.Item(item.label).Disabled(item.disabled).OnClick(func() {
 			s.tableStructure(t, item.action, cell)
-		}
+		})
 	}
 }
 
@@ -762,9 +759,12 @@ func (s *EditorState) tableInputText(a, z int, text string, endpoint int) (strin
 		next++
 	}
 	if next < len(s.source) && s.source[next] == '|' {
-		// Inside the cell the following pipe must stay escaped. At the
-		// source range's end it is a delimiter and must stay unescaped.
-		if next < cell.sourceEnd && trailing%2 == 0 || next == cell.sourceEnd && trailing%2 != 0 {
+		// MyGo 1.0 treats any backslash immediately before a table
+		// pipe as its escape, including after another backslash.
+		// Separate the real delimiter with invisible cell padding.
+		if next == cell.sourceEnd && trailing > 0 {
+			escaped += " "
+		} else if next < cell.sourceEnd && trailing == 0 {
 			escaped += `\`
 			if endpoint == len(text) {
 				mapped = len(escaped)

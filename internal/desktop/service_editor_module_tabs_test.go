@@ -23,7 +23,7 @@ func assertSelectedServiceEditorModule(t *testing.T, state *serviceEditorState, 
 func typeServiceEditorModuleName(t *testing.T, tester *ui.Tester, name string) {
 	t.Helper()
 	caption := serviceModulePopupBounds(t, tester, "模块名")
-	tester.ClickAt(caption.X+16, caption.Y+caption.H+16)
+	tester.ClickAt(ui.Point{X: caption.X + 16, Y: caption.Y + caption.H + 16})
 	if active, _ := tester.TextInputActive(); !active {
 		t.Fatal("module name input did not take focus")
 	}
@@ -32,6 +32,50 @@ func typeServiceEditorModuleName(t *testing.T, tester *ui.Tester, name string) {
 		tester.Key(0, ui.KeyBackspace)
 	} else {
 		tester.Type(name)
+	}
+}
+
+func TestServiceEditorModuleStrategyChoices(t *testing.T) {
+	s, _, _, tester := newServiceEditorModulePopupTester(t)
+	assertChoices := func(selected string, wrap bool) {
+		t.Helper()
+		worktree, hasWorktree := tester.AccessByRole(ui.RoleRadio, "Worktree")
+		clone, hasClone := tester.AccessByRole(ui.RoleRadio, "独立克隆")
+		if !hasWorktree || !hasClone || worktree.Checked != (selected == "Worktree") || clone.Checked != (selected == "独立克隆") ||
+			worktree.Offscreen || clone.Offscreen || worktree.Description == "" || clone.Description == "" {
+			t.Fatalf("strategy choices for %q: Worktree=%+v, clone=%+v", selected, worktree, clone)
+		}
+		if wrap {
+			if clone.Bounds.Y < worktree.Bounds.Y+worktree.Bounds.H {
+				t.Fatalf("narrow settings should wrap choices: worktree=%+v, clone=%+v", worktree.Bounds, clone.Bounds)
+			}
+		} else if worktree.Bounds.Y != clone.Bounds.Y || worktree.Bounds.X+worktree.Bounds.W > clone.Bounds.X {
+			t.Fatalf("wide settings should show choices side by side: worktree=%+v, clone=%+v", worktree.Bounds, clone.Bounds)
+		}
+	}
+	assertChoices("Worktree", false)
+	clickServiceModulePopupSwitch(t, tester, "继承服务主分支")
+	serviceModulePopupBounds(t, tester, "模块主分支")
+	if err := tester.Focus("Worktree"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Key(0, ui.KeyRight)
+	assertChoices("独立克隆", false)
+	serviceModulePopupBounds(t, tester, "默认克隆分支")
+	captureDesktopTestFrame(t, tester, "service-editor-workspace-strategies")
+
+	tester.Resize(620, 760)
+	assertChoices("独立克隆", true)
+	tester.Key(0, ui.KeyLeft)
+	assertChoices("Worktree", true)
+	tester.Resize(1200, 900)
+	assertChoices("Worktree", false)
+	clickServiceModulePopupControl(t, tester, "独立克隆")
+	assertChoices("独立克隆", false)
+	typeServiceModulePopupField(t, tester, "默认克隆分支", "origin/release/core")
+	modules := mapsFromData(serviceModulePopupDraft(t, s)["modules"])
+	if got := mapString(modules[0], "strategy"); got != "INDEPENDENT_CLONE" {
+		t.Fatalf("module strategy = %q, want INDEPENDENT_CLONE", got)
 	}
 }
 
@@ -106,16 +150,17 @@ func TestServiceEditorModuleTabsDistinguishDuplicateDraftNames(t *testing.T) {
 }
 
 func TestServiceEditorModuleTabsReachOverflowInNarrowWindow(t *testing.T) {
-	_, state, _, tester := newServiceEditorModulePopupTester(t)
+	s, state, _, tester := newServiceEditorModulePopupTester(t)
 	for index := range 12 {
 		id := fmt.Sprintf("module-%02d", index)
 		name := fmt.Sprintf("Workspace-module-%02d", index)
 		state.modules = append(state.modules, newServiceModuleDraft(id, name, "STANDARD_WORKTREE"))
 	}
+	s.desktopState().changes.Update(func(n uint64) uint64 { return n + 1 })
 	const width, height = 450, 900
 	const lastTab = "Workspace-module-11"
-	tester.SetSize(width, height)
-	if last, found := tester.Find(lastTab); found && last.W > 0 && last.X+last.W <= width {
+	tester.Resize(float32(width), float32(height))
+	if last, found := tester.AccessByRole(ui.RoleTab, lastTab); found && !last.Offscreen {
 		t.Fatal("fixture did not overflow the tab row")
 	}
 	clickServiceModulePopupControl(t, tester, "Core")
@@ -126,14 +171,17 @@ func TestServiceEditorModuleTabsReachOverflowInNarrowWindow(t *testing.T) {
 	}
 	tester.Key(0, ui.KeyEnd)
 	assertSelectedServiceEditorModule(t, state, tester, "module-11")
-	last := serviceModulePopupBounds(t, tester, lastTab)
-	if !tester.Focused(lastTab) || last.X < 0 || last.X+last.W > width {
+	last, found := tester.AccessByRole(ui.RoleTab, lastTab)
+	if !found || last.Offscreen || !last.Focused || last.Bounds.X < 0 || last.Bounds.X+last.Bounds.W > width {
 		t.Fatalf("End did not bring the last module tab into the window: %+v", last)
 	}
 	tester.Key(0, ui.KeyHome)
 	assertSelectedServiceEditorModule(t, state, tester, "core")
-	first := serviceModulePopupBounds(t, tester, "Core")
-	tester.Scroll(first.X+first.W/2, first.Y+first.H/2, 2400, 0)
+	first, found := tester.AccessByRole(ui.RoleTab, "Core")
+	if !found || first.Offscreen {
+		t.Fatal("Home did not bring the first module tab into view")
+	}
+	tester.Scroll(first.Bounds.Center(), 2400, 0)
 	clickServiceModulePopupControl(t, tester, lastTab)
 	assertSelectedServiceEditorModule(t, state, tester, "module-11")
 }

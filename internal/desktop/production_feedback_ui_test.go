@@ -9,10 +9,11 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/production"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func productionAssertTextColor(t *testing.T, tester *ui.Tester, text string, want ui.Color) {
+func productionAssertTextColor(t *testing.T, tester *ui.Tester, text string, want style.Color) {
 	t.Helper()
 	r, ok := tester.Find(text)
 	if !ok {
@@ -94,7 +95,7 @@ func TestProductionInitializationFeedbackIsConciseAndColored(t *testing.T) {
 						v.Preview.Diff = " example.go | 1 +\n 1 file changed, 1 insertion(+)"
 					}
 					tester := productionIterationTester(s, width, dark)
-					tester.SetSize(width, 1600)
+					tester.Resize(float32(width), float32(1600))
 					if tester.HasText("生产发布 成功") || tester.HasText("差异已就绪") {
 						t.Fatal("redundant baseline status or success message remains")
 					}
@@ -174,7 +175,7 @@ func TestProductionBaselineFailureInvalidatesPreparedBuildAndKeepsRetry(t *testi
 				t.Fatalf("baseline failure left stale write preparation or lost unrelated branch choices: %+v", v)
 			}
 			tester := productionIterationTester(s, 960, false)
-			tester.SetSize(960, 1400)
+			tester.Resize(float32(960), float32(1400))
 			if !tester.HasText(tc.err.Error()) {
 				t.Fatalf("baseline failure was not shown: %v", tc.err)
 			}
@@ -208,6 +209,7 @@ func TestProductionBaselineDiffLabelUpdatesWithoutReplacingTarget(t *testing.T) 
 	}
 	v.Preview.ProductionSHA, v.Preview.ProductionInMain = strings.Repeat("f", 40), false
 	v.Preview.Diff = " changed.go | 1 +\n 1 file changed, 1 insertion(+)"
+	s.publishProductionPresentation()
 	tester.Frame()
 	productionAssertTextColor(t, tester, "查看差异", colors(false).amber)
 	if err := tester.Click("查看差异"); err != nil {

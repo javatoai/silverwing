@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/systemtrash"
@@ -227,5 +229,28 @@ func TestArchiveBatchSamePathNormalizesSeparatorsAndWindowsCase(t *testing.T) {
 	}
 	if archiveBatchSamePath(sample, filepath.Join(root, "replacement")) {
 		t.Fatal("different task directories must not share a force-preview identity")
+	}
+}
+
+func TestArchiveBatchDeleteRunningDialogCannotDismiss(t *testing.T) {
+	s := taskNavigationFixture()
+	state := &archiveBatchDeleteState{Open: true, Running: true, Started: true}
+	s.taskUnit.state.archiveBatchDelete = state
+	tester := ui.NewTester(func() { s.renderArchiveBatchDelete(setTheme(false)) }, 800, 480)
+	tester.Key(0, ui.KeyEscape)
+	tester.ClickAt(ui.Point{X: 10, Y: 10})
+	if _, ok := tester.Find("停止后续删除"); !ok || !state.Open {
+		t.Fatal("Escape or a backdrop click hid the running queue")
+	}
+
+	state.Running = false
+	s.refreshDesktop()
+	tester.Frame()
+	if _, ok := tester.Find("本批已处理"); !ok {
+		t.Fatal("queue result did not replace the running controls")
+	}
+	tester.Key(0, ui.KeyEscape)
+	if _, ok := tester.Find("本批已处理"); ok || state.Open {
+		t.Fatal("Escape did not close the completed queue")
 	}
 }

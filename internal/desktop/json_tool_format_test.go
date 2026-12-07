@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 )
@@ -51,10 +52,11 @@ func TestJSONToolFormatButtonRetainsCommaAndEditorHistory(t *testing.T) {
 					}
 					state.cancelWork()
 				})
-				tester := ui.NewTester(func(c *ui.Context) {
-					ui.Column(c).Fill().Padding(10).Children(func() { s.renderJSONTool(c, setTheme(c, dark), state) })
-				}, width, 480)
+				tester := ui.NewTester(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10)).Children(func() { s.renderJSONTool(setTheme(dark), state) })
+				}, float32(width), 480)
 				state.jsonEditor.setPendingSourceSelection(5, 5)
+				s.publishDeveloperToolChange()
 				tester.Frame()
 				before, _ := tester.Find("JSON 源码输入")
 				selection := state.jsonEditor.lastSelection
@@ -75,6 +77,7 @@ func TestJSONToolFormatButtonRetainsCommaAndEditorHistory(t *testing.T) {
 					t.Fatal(err)
 				}
 				s.finishDeveloperToolJob(s.toolsUnit.state.toolJobs.current["tool.json"], result, nil)
+				s.publishDeveloperToolChange()
 				tester.Frame()
 				after, _ := tester.Find("JSON 源码输入")
 				if state.jsonSource != want || !state.jsonValid || before != after ||
@@ -89,6 +92,7 @@ func TestJSONToolFormatButtonRetainsCommaAndEditorHistory(t *testing.T) {
 				if state.jsonSource != source {
 					t.Fatal("undo did not restore the exact original trailing-comma input")
 				}
+				s.publishDeveloperToolChange()
 				tester.Frame()
 				if err := tester.Click("重做"); err != nil {
 					t.Fatal(err)

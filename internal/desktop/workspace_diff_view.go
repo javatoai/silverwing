@@ -7,6 +7,7 @@ import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -48,7 +49,6 @@ type workspaceDiffRendererState struct {
 	Collapsed              bool
 	CollapseKnown          bool
 	NativeRestorePending   bool
-	NativeRestoreReady     bool
 	NativeRestoreVertical  bool
 	NativeRestoreCursor    int
 	NativeRestoreSide      editor.DiffSide
@@ -116,7 +116,7 @@ func (state *workspaceHistoryState) saveActiveWorkspaceDiffRenderer() {
 		syncWorkspaceNativeHunk(state, view)
 		saved.RowsActive = false
 		if !view.singlePane {
-			state.SplitRatio = firstNonZeroSplitRatio(view.view.SplitRatio, state.SplitRatio)
+			state.SplitRatio = firstNonZeroSplitRatio(view.view.SplitPercent/100, state.SplitRatio)
 		}
 		if !saved.NativeRestorePending {
 			position := view.view.ScrollPosition()
@@ -127,9 +127,8 @@ func (state *workspaceHistoryState) saveActiveWorkspaceDiffRenderer() {
 		saved.Collapsed, saved.CollapseKnown = view.collapsed, view.collapseKnown
 	} else if view := state.DiffRows; view != nil {
 		saved.RowsActive = true
-		view.syncScroll()
-		saved.RowsOldX, saved.RowsNewX = view.oldScroll.X, view.newScroll.X
-		saved.RowsScrollY = view.newScroll.Y
+		saved.RowsOldX, saved.RowsNewX = view.lastSharedX, view.lastSharedX
+		saved.RowsScrollY = view.lastSharedY
 		saved.HasRowsScroll = true
 		saved.RowsAnchorSource, saved.RowsAnchorFraction = view.sourceAnchor()
 		saved.RowsAnchorValid = len(view.rows) > 0
@@ -208,9 +207,9 @@ func (s *app) workspaceNativeDiffView(state *workspaceHistoryState, comparison *
 		if hunks, ok := workspacePreparedDiffHunks(comparison); ok {
 			state.NativeDiff.view.SetPreparedHunks(hunks)
 		}
-		state.NativeDiff.view.SplitRatio = firstNonZeroSplitRatio(state.SplitRatio, .5)
+		state.NativeDiff.view.SplitPercent = 100 * firstNonZeroSplitRatio(state.SplitRatio, .5)
 		if saved != nil {
-			saved.NativeRestorePending, saved.NativeRestoreReady = false, false
+			saved.NativeRestorePending = false
 			state.NativeDiff.view.ExpandUnchanged = !saved.Collapsed
 			if saved.HunkSelected && state.SelectedKind != domain.WorkspaceGitAdded {
 				// Initialize before GoToHunk so the SDK restores the caret now,
@@ -227,7 +226,7 @@ func (s *app) workspaceNativeDiffView(state *workspaceHistoryState, comparison *
 				// GoToHunk also reveals its caret. Restore pixels after that
 				// first layout, unless a new input has moved the caret meanwhile.
 				if saved.HunkSelected && state.SelectedKind != domain.WorkspaceGitAdded {
-					saved.NativeRestorePending, saved.NativeRestoreReady = true, false
+					saved.NativeRestorePending = true
 					saved.NativeRestoreVertical = !saved.RowsActive
 					saved.NativeRestoreCursor, saved.NativeRestoreSide = state.NativeDiff.view.Cursor(), state.NativeDiff.view.ActiveSide()
 				}
@@ -240,7 +239,7 @@ func (s *app) workspaceNativeDiffView(state *workspaceHistoryState, comparison *
 		state.NativeDiff.view.New.SetLanguage(syntax)
 	}
 	state.NativeDiff.singlePane = state.SelectedKind == domain.WorkspaceGitAdded
-	state.SplitRatio = firstNonZeroSplitRatio(state.NativeDiff.view.SplitRatio, state.SplitRatio)
+	state.SplitRatio = firstNonZeroSplitRatio(state.NativeDiff.view.SplitPercent/100, state.SplitRatio)
 	return state.NativeDiff
 }
 
@@ -324,11 +323,10 @@ func firstNonZeroSplitRatio(values ...float32) float32 {
 	return .5
 }
 
-func (s *app) renderWorkspaceNativeComparison(c *ui.Context, p palette, state *workspaceHistoryState, view *diffNativeViewState) {
+func (s *app) renderWorkspaceNativeComparison(p palette, state *workspaceHistoryState, view *diffNativeViewState) {
 	if state == nil || view == nil {
 		return
 	}
-	ratio := firstNonZeroSplitRatio(state.SplitRatio, view.view.SplitRatio)
 	singlePane := view.singlePane
 	if !view.positioned {
 		if singlePane {
@@ -340,21 +338,37 @@ func (s *app) renderWorkspaceNativeComparison(c *ui.Context, p palette, state *w
 		view.positioned = true
 	}
 	syncWorkspaceNativeHunk(state, view)
+	observe := func() {
+		ui.Watch(view.view.Viewport, func(reading, _ editor.DiffViewport) {
+			if state.NativeDiff != view {
+				return
+			}
+			if reading.Height > 0 {
+				restoreWorkspaceNativeScroll(state, view)
+			}
+			state.saveActiveWorkspaceDiffRenderer()
+		})
+	}
 	if singlePane {
-		view.render(c, p, false, false)
-		state.saveActiveWorkspaceDiffRenderer()
+		view.render(p, false, false)
+		observe()
 		return
 	}
-	ui.Column(c).Grow(1).MinHeight(0).Background(p.surface).Radius(7).Children(func() {
-		renderWorkspaceNativeControls(c, p, state, view, ratio)
-		view.view.SplitRatio = ratio
-		view.render(c, p, state.ContextLinesOnly, false)
-		restoreWorkspaceNativeScroll(c, state, view)
-		if syncWorkspaceNativeHunk(state, view) {
-			c.Invalidate() // ActiveSide follows the editor that just acquired focus.
-		}
-		state.SplitRatio = view.view.SplitRatio
-		state.saveActiveWorkspaceDiffRenderer()
+	view.view.SplitPercent = 100 * firstNonZeroSplitRatio(state.SplitRatio, view.view.SplitPercent/100)
+	changes := state.historyChanges()
+	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(p.surface), style.Radius(7)).Children(func() {
+		renderWorkspaceNativeControls(p, state, view)
+		view.render(p, state.ContextLinesOnly, false)
+		observe()
+		ui.Watch(func() bool {
+			changes.Get()
+			return state.ContextLinesOnly
+		}, func(collapse, _ bool) {
+			if collapse != view.collapsed {
+				view.applyOptions(p, collapse, false)
+				view.view.Refresh()
+			}
+		})
 	})
 }
 
@@ -437,25 +451,18 @@ func workspaceDiffSideTooltip(state *workspaceHistoryState, comparison *workspac
 	return strings.Join(parts, "\n")
 }
 
-func workspaceDiffHunkButton(c *ui.Context, key, text string, p palette, enabled bool, clicked func()) ui.Element {
-	button := ui.ButtonBase(c.Key(key)).Width(26).Height(24).Center().Radius(6).Label(text).Tooltip(text).Disabled(!enabled)
-	if !enabled {
-		button.Background(p.soft)
-	} else if button.Hovered() {
-		button.Background(p.selected)
-	} else {
-		button.Background(p.surface)
-	}
+func workspaceDiffHunkButton(key, text string, p palette, enabled func() bool, clicked func()) ui.Element {
+	button := ui.ButtonBase().Key(key).Style(
+		style.Width(26), style.Height(24), style.Align(style.Center), style.Justify(style.Center), style.Radius(6),
+		style.Background(p.surface), style.Hover(style.Background(p.selected)), style.Disabled(style.Background(p.soft)),
+	).Label(text).Tooltip(text).Disabled(func() bool { return !enabled() }).OnClick(clicked)
 	button.Children(func() {
 		name := "chevron-right"
 		if text == "上一处" {
 			name = "chevron-left"
 		}
-		icon(c, name, 14, p.text)
+		icon(name, 14, p.text)
 	})
-	if button.Clicked() && enabled {
-		clicked()
-	}
 	return button
 }
 

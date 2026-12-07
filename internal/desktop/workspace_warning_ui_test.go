@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -25,6 +26,9 @@ func (*workspaceWarningBackend) Snapshot(context.Context) (application.Snapshot,
 }
 
 func (b *workspaceWarningBackend) Dispatch(_ context.Context, action application.Action) (application.ActionResult, error) {
+	if action.Kind == "workspace.status" {
+		return application.ActionResult{}, nil
+	}
 	b.actions <- action
 	return application.ActionResult{}, nil
 }
@@ -47,11 +51,11 @@ func workspaceWarningFixture(t *testing.T, warnings []string) (*app, *workspaceW
 }
 
 func workspaceWarningTester(s *app, taskItem task, w application.Workspace, width int, dark bool) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, dark)
-		ui.Column(c).Fill().Padding(12).Children(func() { s.workspaceCard(c, p, taskItem, w, 0) })
-		s.renderConfirmationDialog(c, p)
-	}, width, 500)
+	return ui.NewTester(func() {
+		p := setTheme(dark)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() { s.workspaceCard(p, taskItem, w, 0) })
+		s.renderConfirmationDialog(p)
+	}, float32(width), 500)
 }
 
 func TestWorkspaceWarningLayoutReservesActionsAndShowsFullErrors(t *testing.T) {
@@ -111,6 +115,9 @@ func TestWorkspaceWarningActionsRemainScopedAndConfirmed(t *testing.T) {
 				t.Fatal(err)
 			}
 			if operation == "retry" {
+				// Run the queued UI publication since the fixture has no window loop.
+				s.publishConfirmationDialog()
+				tester.Frame()
 				select {
 				case action := <-backend.actions:
 					t.Fatal("retry bypassed confirmation", action.Kind)
@@ -125,6 +132,8 @@ func TestWorkspaceWarningActionsRemainScopedAndConfirmed(t *testing.T) {
 				if err := tester.Click(button); err != nil {
 					t.Fatal(err)
 				}
+				s.publishConfirmationDialog()
+				tester.Frame()
 				if err := tester.Click("继续"); err != nil {
 					t.Fatal(err)
 				}
@@ -151,10 +160,10 @@ func TestWorkspaceWarningActionsRemainScopedAndConfirmed(t *testing.T) {
 
 func TestWorkspaceWarningEmptyHasNoLayoutSpace(t *testing.T) {
 	s, _, taskItem, w := workspaceWarningFixture(t, nil)
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Gap(8).Children(func() {
-			s.workspaceWarning(c, setTheme(c, false), taskItem, w, w.ID)
-			label(c, "after-warning", 12, colors(false).text)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(8)).Children(func() {
+			s.workspaceWarning(setTheme(false), taskItem, w, w.ID)
+			label("after-warning", 12, colors(false).text)
 		})
 	}, 360, 150)
 	after, ok := tester.Find("after-warning")

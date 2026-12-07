@@ -3,6 +3,7 @@ package desktop
 import (
 	"path/filepath"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/documents"
@@ -168,11 +169,10 @@ func (s *app) withMaterialsContextSelection(state *materialsFileManagementState,
 	action()
 }
 
-func fileTreeIconButton(c *ui.Context, p palette, key, image, title string) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).Size(22, 22).Radius(3).Center().Label(title).Tooltip(title)
-	if b.Hovered() {
-		b.Background(p.blue.Alpha(.075))
-	}
-	b.Children(func() { icon(c, image, 14, p.muted) })
-	return b
+func fileTreeIconButton(p palette, key, image, title string) ui.Element {
+	button := ui.ButtonBase().Key(key).Style(style.Width(22), style.Height(22), style.Radius(3),
+		style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(p.blue.Alpha(.075)))).
+		Label(title).Tooltip(title)
+	button.Children(func() { icon(image, 14, p.muted) })
+	return button
 }

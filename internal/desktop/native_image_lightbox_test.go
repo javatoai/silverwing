@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/media"
 )
@@ -27,21 +28,21 @@ func TestNativeImageLightboxInteraction(t *testing.T) {
 				bitmap := ui.NewBitmap(pixels)
 				m := &nativeMediaState{kind: "image", imageInfo: media.ImageInfo{Width: dimensions[0], Height: dimensions[1]}, imageZoom: 1}
 				s := &app{}
-				backgroundClicks, backgroundInput := 0, ""
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, false)
-					ui.Column(c).Fill().Background(p.surface).Children(func() {
-						if ui.Button(c, "打开测试图片").Clicked() {
+				backgroundClicks, backgroundInput := 0, ui.NewSignal("")
+				tester := ui.NewTester(func() {
+					p := setTheme(false)
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.surface)).Children(func() {
+						ui.Button("打开测试图片").OnClick(func() {
 							m.imageExpandedBitmap = bitmap
 							s.openNativeImageViewer(m)
-						}
-						if ui.Button(c, "背景操作").Clicked() {
+						})
+						ui.Button("背景操作").OnClick(func() {
 							backgroundClicks++
-						}
-						ui.TextInput(c, &backgroundInput).Label("背景输入")
+						})
+						ui.TextInput(backgroundInput).Label("背景输入")
 					})
-					s.renderNativeImageViewer(c, p, m)
-				}, window[0], window[1])
+					s.renderNativeImageViewer(p, m)
+				}, float32(window[0]), float32(window[1]))
 				if err := tester.Click("打开测试图片"); err != nil {
 					t.Fatal(err)
 				}
@@ -72,16 +73,16 @@ func TestNativeImageLightboxInteraction(t *testing.T) {
 					tester.Key(0, ui.KeyTab)
 				}
 				tester.Type("must not reach background")
-				if backgroundInput != "" || tester.Focused("背景输入") || tester.Focused("背景操作") {
+				if backgroundInput.Peek() != "" || tester.Focused("背景输入") || tester.Focused("背景操作") {
 					t.Fatal("keyboard focus escaped lightbox")
 				}
 				centerX, centerY := canvas.X+canvas.W/2, canvas.Y+canvas.H/2
-				tester.ClickAt(centerX, centerY)
+				tester.ClickAt(ui.Point{X: centerX, Y: centerY})
 				if !m.imageExpanded {
 					t.Fatal("clicking the image dismissed it")
 				}
 				// Zoom enough to exceed both canvas axes, then prove custom Draw is clipped.
-				m.imageZoom = 8
+				s.scaleNativeImageViewer(m, 8)
 				tester.Frame()
 				frame := tester.Image()
 				for y := 0; y < frame.Bounds().Dy(); y++ {
@@ -97,15 +98,15 @@ func TestNativeImageLightboxInteraction(t *testing.T) {
 				fit := nativeImageFitScale(float32(dimensions[0]), float32(dimensions[1]), canvas.W, canvas.H)
 				beforeX := (anchorX - canvas.W/2 - m.imageOffsetX) / (fit * m.imageZoom)
 				beforeY := (anchorY - canvas.H/2 - m.imageOffsetY) / (fit * m.imageZoom)
-				tester.Scroll(canvas.X+anchorX, canvas.Y+anchorY, 0, -120)
+				tester.Scroll(ui.Point{X: canvas.X + anchorX, Y: canvas.Y + anchorY}, 0, -120)
 				afterX := (anchorX - canvas.W/2 - m.imageOffsetX) / (fit * m.imageZoom)
 				afterY := (anchorY - canvas.H/2 - m.imageOffsetY) / (fit * m.imageZoom)
 				if math.Abs(float64(beforeX-afterX)) > .01 || math.Abs(float64(beforeY-afterY)) > .01 {
 					t.Fatal("wheel zoom lost the pointer anchor")
 				}
-				tester.Press(centerX, centerY)
-				tester.Move(canvas.X-10, canvas.Y-10)
-				tester.Release(canvas.X-10, canvas.Y-10)
+				tester.Press(ui.Point{X: centerX, Y: centerY}, 0)
+				tester.MoveTo(ui.Point{X: canvas.X - 10, Y: canvas.Y - 10})
+				tester.Release(ui.Point{X: canvas.X - 10, Y: canvas.Y - 10})
 				if !m.imageExpanded {
 					t.Fatal("drag release outside the image dismissed lightbox")
 				}
@@ -118,20 +119,20 @@ func TestNativeImageLightboxInteraction(t *testing.T) {
 				}
 				canvas, _ = tester.Find("图片画布")
 				// The corner is outside either portrait or landscape image at fitted size.
-				tester.Press(canvas.X+2, canvas.Y+2)
-				tester.Move(canvas.X+12, canvas.Y+12)
-				tester.Release(canvas.X+12, canvas.Y+12)
+				tester.Press(ui.Point{X: canvas.X + 2, Y: canvas.Y + 2}, 0)
+				tester.MoveTo(ui.Point{X: canvas.X + 12, Y: canvas.Y + 12})
+				tester.Release(ui.Point{X: canvas.X + 12, Y: canvas.Y + 12})
 				if !m.imageExpanded {
 					t.Fatal("dragging blank space was treated as a dismissal click")
 				}
-				tester.ClickAt(canvas.X+2, canvas.Y+2)
+				tester.ClickAt(ui.Point{X: canvas.X + 2, Y: canvas.Y + 2})
 				if m.imageExpanded || backgroundClicks != 0 {
 					t.Fatal("blank-space click failed to dismiss safely")
 				}
 				if err := tester.Click("打开测试图片"); err != nil {
 					t.Fatal(err)
 				}
-				tester.ClickAt(3, 3)
+				tester.ClickAt(ui.Point{X: 3, Y: 3})
 				if m.imageExpanded || backgroundClicks != 0 {
 					t.Fatal("outer backdrop padding did not dismiss safely")
 				}
@@ -139,6 +140,7 @@ func TestNativeImageLightboxInteraction(t *testing.T) {
 					t.Fatal(err)
 				}
 				m.imageExpandedBitmap, m.imageExpandedError = nil, "fixture decode error"
+				m.publish()
 				tester.Frame()
 				if err := tester.Click("重试读取"); err != nil {
 					t.Fatal(err)

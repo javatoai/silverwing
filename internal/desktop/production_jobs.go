@@ -14,6 +14,8 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/production"
+
+	"github.com/egoist/mygo/ui"
 )
 
 type productionWindow interface {
@@ -26,6 +28,7 @@ type productionView struct {
 	Selection                    production.Selection
 	BatchID                      string
 	Preview                      *production.Preview
+	ShortMainBranchTarget        *production.Target
 	Version, Branch, BranchQuery string
 	SuggestedBranch              string
 	Error, Message               string
@@ -38,6 +41,8 @@ type productionView struct {
 	BuildChecked                 bool
 	ActiveAction                 string
 	request                      *productionWorker
+	branchInput                  *ui.Signal[string]
+	versionInput                 *ui.Signal[string]
 }
 
 type productionWorker struct {
@@ -107,6 +112,7 @@ func (state *productionUIState) addHistoricalChoices(snapshot application.Snapsh
 type productionUIState struct {
 	selected             string
 	serviceListTab       int
+	presentation         *productionPresentation
 	views                map[string]*productionView
 	choices              []productionServiceChoice
 	batches              []production.Batch
@@ -170,6 +176,20 @@ func (s *app) observeProductionBuildNavigation() {
 	if state == nil {
 		return
 	}
+	changed := false
+	if d := state.diffDialog; d != nil && !s.productionDiffCurrent(d) {
+		s.closeProductionDiff()
+		changed = true
+	}
+	if d := state.historyDialog; d != nil && !s.productionHistoryCurrent(d) {
+		s.closeProductionHistory(d)
+		changed = true
+	}
+	if d := state.worktreesDialog; d != nil && !s.productionWorktreesCurrent(d) {
+		d.Open, state.worktreesDialog = false, nil
+		changed = true
+	}
+
 	s.observeProductionTagRuntimeNavigation(state)
 	visible := state.views[state.selected]
 	for _, view := range state.views {
@@ -178,9 +198,13 @@ func (s *app) observeProductionBuildNavigation() {
 			view.PreparationInvalid = true
 		}
 	}
+	if changed {
+		s.publishProductionPresentation()
+	}
 }
 
 func (s *app) enterProductionPage() {
+	defer s.publishProductionPresentation()
 	if !s.productionAvailable() {
 		return
 	}
@@ -201,7 +225,7 @@ func (s *app) enterProductionPage() {
 	}
 	if state.configScope != productionConfigScope(s.settingsUnit.state.configJSON) {
 		for _, view := range state.views {
-			view.Preview = nil
+			view.Preview, view.ShortMainBranchTarget = nil, nil
 			view.Steps = nil
 			view.PreparationInvalid = true
 			view.BuildChecked = false
@@ -336,6 +360,7 @@ func (s *app) productionRequestView(v *productionView, action application.Action
 // History reads and row deletion share the normal worker lifetime and busy gate,
 // but never replace the current operation's feedback or run a follow-up action.
 func (s *app) productionRequestViewFromHistory(v *productionView, action application.Action, follow string, history *productionHistoryDialog) {
+	defer s.publishProductionPresentation()
 	if !s.productionAvailable() || v == nil || v.Busy || s.backend == nil {
 		return
 	}
@@ -456,7 +481,8 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 		if window.IsDestroyed() || history != nil || entry {
 			return
 		}
-		window.Update(func() {
+		s.postDesktop(window, func() {
+			defer s.publishProductionPresentation()
 			if optionalCtx.Err() != nil || v.Steps == nil || !s.productionProgressCurrent(state, v, worker) || progress.Selection != selection {
 				return
 			}
@@ -498,7 +524,8 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 		if window.IsDestroyed() {
 			return
 		}
-		window.Update(func() {
+		s.postDesktop(window, func() {
+			defer s.publishProductionPresentation()
 			state.mu.Lock()
 			closed := state.closed
 			state.mu.Unlock()
@@ -647,8 +674,15 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 			}
 			if s.currentProductionScope() != scope {
 				v.Preview, v.Error = nil, "相关配置已变化，请重新检查生产发布目标。"
+				v.ShortMainBranchTarget = nil
 				v.Steps, v.PreparationInvalid = nil, true
 				return
+			}
+			if action.Kind == "production.inspect" || action.Kind == "production.release-branches" {
+				v.ShortMainBranchTarget = nil
+				if p := report.Preview; p != nil && p.Target.Selection == selection && p.SoleRemote != "" && p.SoleRemote == p.Target.Remote {
+					v.ShortMainBranchTarget = &p.Target
+				}
 			}
 			if action.Kind == "production.release-preview" {
 				version, _ := action.Payload["version"].(string)
@@ -691,6 +725,9 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 				}
 			} else {
 				v.Message = result.Message
+				if action.Kind == productionRebuildTagAction {
+					s.lastMessage = result.Message
+				}
 				if report.Batch != nil && report.Batch.Intent == nil {
 					applyProductionWritePreview(v, *report.Batch, completedAction)
 				}
@@ -753,7 +790,7 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 					(follow != "build-publish" || worker.buildContinuation) {
 					v.PreparationInvalid = false
 				}
-				if err == nil {
+				if err == nil || action.Kind == productionRebuildTagAction {
 					s.scheduleProductionProbe(v, *b, window)
 				}
 			}
@@ -833,7 +870,8 @@ func (s *app) scheduleProductionProbe(v *productionView, b production.Batch, win
 		if optionalCtx.Err() != nil || window.IsDestroyed() {
 			return
 		}
-		window.Update(func() {
+		s.postDesktop(window, func() {
+			defer s.publishProductionPresentation()
 			state.mu.Lock()
 			closed := state.closed
 			state.mu.Unlock()

@@ -28,6 +28,7 @@ func (s *app) dispatchTaskContextAction(action application.Action, scope *taskMe
 // The archive batch observes completion only after each ordinary delete has
 // reconciled its snapshot and released the document and terminal barriers.
 func (s *app) dispatchTaskContextActionWithCompletion(action application.Action, scope *taskMenuScope, complete func(application.ActionResult, error, error)) {
+	defer s.refreshDesktop()
 	started := false
 	if complete != nil {
 		defer func() {
@@ -105,16 +106,10 @@ func (s *app) dispatchTaskContextActionWithCompletion(action application.Action,
 	}
 	if s.busy {
 		s.lastError = "当前有操作正在执行，请等待完成或取消后重试。"
-		if s.win != nil {
-			s.win.Invalidate()
-		}
 		return
 	}
 	if s.backend == nil {
 		s.lastError = "应用后端不可用。"
-		if s.win != nil {
-			s.win.Invalidate()
-		}
 		return
 	}
 	var renamePlan *markdownAutosaveRenamePlan
@@ -145,9 +140,6 @@ func (s *app) dispatchTaskContextActionWithCompletion(action application.Action,
 	migrationPlan, captureErr := s.captureMarkdownTaskRootMigration(action)
 	if captureErr != nil {
 		s.lastError = captureErr.Error()
-		if s.win != nil {
-			s.win.Invalidate()
-		}
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -164,9 +156,6 @@ func (s *app) dispatchTaskContextActionWithCompletion(action application.Action,
 	var terminalDeleteBarrier func(context.Context) error
 	if action.Kind == "task.delete" {
 		terminalDeleteBarrier = s.prepareTaskTerminalDelete(action.TaskID)
-	}
-	if s.win != nil {
-		s.win.Invalidate()
 	}
 	migrationProgress, finishMigrationProgress := s.taskRootMigrationProgressUpdates(ctx, action)
 	taskCreationProgress := s.taskCreationProgressUpdates(ctx, action)
@@ -255,6 +244,11 @@ func (s *app) dispatchTaskContextActionWithCompletion(action application.Action,
 			return
 		}
 		s.win.Update(func() {
+			defer func() {
+				if s.win != nil && !s.win.IsDestroyed() {
+					s.refreshDesktop()
+				}
+			}()
 			if draftErr := documentsDraftPlan.finish(documentsDraftLease, action.Kind, result, err); draftErr != nil {
 				defer func() { s.lastError = "仓库已切换，原仓库草稿状态需要检查：" + draftErr.Error() }()
 			}

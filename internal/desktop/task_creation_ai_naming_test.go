@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -103,8 +104,8 @@ func TestTaskCreationOpensWithLongCachedNamingInFirstFrame(t *testing.T) {
 	if form.draft.TaskName != folder || form.draft.Branch != branch || form.aiPending || form.aiError != "" {
 		t.Fatalf("opening did not apply the cached suggestion synchronously: name=%q branch=%q pending=%t error=%q", form.draft.TaskName, form.draft.Branch, form.aiPending, form.aiError)
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.renderTaskCreationDialog(c, setTheme(c, false)) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderTaskCreationDialog(setTheme(false)) })
 	}, 960, 800)
 	nameInput, nameFound := tester.Find("任务名称")
 	branchInput, branchFound := tester.Find("任务分支输入")
@@ -140,6 +141,7 @@ func TestTaskCreationCandidateUsesNamingCacheInSelection(t *testing.T) {
 	compactCreationEdit(t, tester, "任务名称", "手工任务名")
 	compactCreationEdit(t, tester, "任务分支输入", "feature/manual")
 	s.selectTaskCreationRequirementCandidate(second)
+	tester.Publish()
 	tester.Frame()
 	if form.draft.TaskName != "手工任务名" || form.draft.Branch != "feature/manual" || tester.HasText("正在获取命名建议…") {
 		t.Fatalf("cache hit overwrote manual fields or showed a pending request: %+v", form.draft)

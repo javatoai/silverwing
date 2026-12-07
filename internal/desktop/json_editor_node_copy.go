@@ -1,21 +1,17 @@
 package desktop
 
-import (
-	"silverwing-go/internal/tools"
-
-	"github.com/egoist/mygo/ui"
-)
+import "silverwing-go/internal/tools"
 
 // Source coordinates and window services survive a native menu callback;
-// Elements belong to the frame and must never be queried from that callback.
+// The revision prevents a callback from copying a superseded node.
 type jsonNodeCopyRequest struct {
 	source   string
 	revision uint64
 	node     tools.JSONSourceNode
-	services ui.Services
+	services textClipboard
 }
 
-func jsonEditorNodeCopyAtCaret(state *toolPageState, caret int, services ui.Services) (jsonNodeCopyRequest, bool) {
+func jsonEditorNodeCopyAtCaret(state *toolPageState, caret int, services textClipboard) (jsonNodeCopyRequest, bool) {
 	if state == nil || !state.jsonValid || state.jsonPending || state.jsonEditor.sourceSnapshot != state.jsonSource {
 		return jsonNodeCopyRequest{}, false
 	}

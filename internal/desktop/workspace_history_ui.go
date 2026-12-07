@@ -10,6 +10,7 @@ import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -22,8 +23,7 @@ type workspaceHistoryState struct {
 	TaskSessionKey                    string
 	Mode                              string // review, history, or legacy manual-proof mode
 	Open                              bool
-	HistoryFocus                      ui.Handle
-	HasHistoryFocus                   bool
+	HistoryOpener                     string
 	ExpandedCommits                   map[string]bool
 	Error, SelectedPath               string
 	SelectedKind                      domain.WorkspaceGitFileChangeKind
@@ -44,7 +44,7 @@ type workspaceHistoryState struct {
 	IncludeWorkingTree              bool
 	SimulateOnMainline              bool
 	CommitPickerOpen                bool
-	CommitPickerScroll              ui.ScrollState
+	CommitPickerScroll              *ui.ScrollState
 	FileView                        string
 	FileNavigation                  *workspaceReviewFileNavigation
 	ExpandedDirectories             map[string]bool
@@ -79,7 +79,7 @@ type workspaceHistoryState struct {
 	HistoryHeadSHA, HistoryBaselineSHA, HistoryMessageSHA string
 	HistoryNextOffset                                     int
 	HistoryHasMore, HistorySummaries                      bool
-	HistoryList, CommitPickerList                         ui.ListState
+	HistoryList, CommitPickerList                         *ui.ListElement[domain.WorkspaceGitCommit, string]
 	HistoryMessages                                       map[string]workspace.WorkspaceGitCommitMessage
 	HistoryMessageErrors                                  map[string]string
 	HistoryMessageOrder                                   []string
@@ -92,6 +92,22 @@ type workspaceHistoryState struct {
 	PrefetchFrameVisible                                  []workspace.CompareChange
 	PrefetchViewport                                      ui.Rect
 	ContextLinesOnly                                      bool
+	viewChanges                                           *ui.Signal[uint64]
+}
+
+// historyChanges gives retained bindings a notification after a workspace
+// mutation. Each pane reads only the keys that can affect its own content.
+func (state *workspaceHistoryState) historyChanges() *ui.Signal[uint64] {
+	if state.viewChanges == nil {
+		state.viewChanges = ui.NewSignal(uint64(0))
+	}
+	return state.viewChanges
+}
+
+func (state *workspaceHistoryState) publishHistoryView() {
+	if state != nil && state.viewChanges != nil {
+		state.viewChanges.Set(state.viewChanges.Peek() + 1)
+	}
 }
 
 const (
@@ -100,7 +116,8 @@ const (
 	workspaceReviewUncommitted = "UNCOMMITTED"
 )
 
-func (s *app) openWorkspaceHistory(task task, item application.Workspace, focus ...*ui.Handle) {
+func (s *app) openWorkspaceHistory(task task, item application.Workspace, focus ...string) {
+	defer s.refreshDesktop()
 	s.dismissWorkspaceHistory()
 	displayRef, localRef := s.workspaceHistoryBaseline(task, item)
 	state := &workspaceHistoryState{
@@ -110,9 +127,8 @@ func (s *app) openWorkspaceHistory(task task, item application.Workspace, focus 
 		AllHistory: false, Loading: localRef != "", HistoryLoading: localRef != "",
 		ExpandedCommits: make(map[string]bool),
 	}
-	if len(focus) > 0 && focus[0] != nil {
-		state.HistoryFocus = *focus[0]
-		state.HasHistoryFocus = true
+	if len(focus) > 0 {
+		state.HistoryOpener = focus[0]
 	}
 	s.workspaceUnit.state.workspaceHistory = state
 	if localRef == "" {
@@ -138,7 +154,7 @@ func (s *app) workspaceHistoryBaseline(task task, item application.Workspace) (d
 		}
 		break
 	}
-	displayRef, localRef = sourceRef, sourceRef
+	displayRef, localRef = s.workspaceDisplayBranch(item, sourceRef), sourceRef
 	if sourceRef == "" || item.Record.Strategy != domain.WorkspaceIndependentClone {
 		return displayRef, localRef
 	}
@@ -150,9 +166,9 @@ func (s *app) workspaceHistoryBaseline(task task, item application.Workspace) (d
 	return displayRef, localRef
 }
 
-func (s *app) openWorkspaceDirtyFiles(task task, item application.Workspace, health domain.WorkspaceGitHealth, focus ...*ui.Handle) {
+func (s *app) openWorkspaceDirtyFiles(task task, item application.Workspace, health domain.WorkspaceGitHealth, focus ...string) {
 	var initial *domain.WorkspaceGitFileChange
-	var returnFocus *ui.Handle
+	var returnFocus string
 	if len(focus) > 0 {
 		returnFocus = focus[0]
 	}
@@ -163,11 +179,12 @@ func (s *app) openWorkspaceDirtyFiles(task task, item application.Workspace, hea
 	s.openWorkspaceReview(task, item, workspaceReviewUncommitted, initial, returnFocus)
 }
 
-func (s *app) openWorkspaceReview(task task, item application.Workspace, mode string, initial *domain.WorkspaceGitFileChange, focus *ui.Handle) {
+func (s *app) openWorkspaceReview(task task, item application.Workspace, mode string, initial *domain.WorkspaceGitFileChange, focus string) {
 	s.openWorkspaceReviewWithCommits(task, item, mode, initial, focus, nil, nil)
 }
 
-func (s *app) openWorkspaceReviewWithCommits(task task, item application.Workspace, mode string, initial *domain.WorkspaceGitFileChange, focus *ui.Handle, commits []domain.WorkspaceGitCommit, selectedHashes []string) {
+func (s *app) openWorkspaceReviewWithCommits(task task, item application.Workspace, mode string, initial *domain.WorkspaceGitFileChange, focus string, commits []domain.WorkspaceGitCommit, selectedHashes []string) {
+	defer s.refreshDesktop()
 	s.dismissWorkspaceHistory()
 	displayRef, localRef := s.workspaceHistoryBaseline(task, item)
 	jobs := s.ensureWorkspaceHistoryJobs()
@@ -193,10 +210,8 @@ func (s *app) openWorkspaceReviewWithCommits(task task, item application.Workspa
 		state.StartCommit, state.EndCommit = state.CommitHashes[0], state.CommitHashes[0]
 	}
 	s.workspaceUnit.state.workspaceHistory = state
-	if focus != nil {
-		s.workspaceUnit.state.workspaceReviewFocusReturn = &workspaceReviewFocusReturn{
-			Handle: *focus, TaskID: task.id, TaskPath: task.path, TaskCreatedAt: task.createdAt, Page: s.page,
-		}
+	if focus != "" {
+		s.workspaceUnit.state.workspaceReviewFocusReturn = &workspaceReviewFocusReturn{Key: focus, TaskID: task.id, TaskPath: task.path, TaskCreatedAt: task.createdAt, Page: s.page}
 	}
 	if mode == workspaceReviewCommits && len(state.CommitHashes) == 0 {
 		state.CommitPickerOpen = true
@@ -218,6 +233,7 @@ func (s *app) readWorkspaceReviewCommits(state *workspaceHistoryState) {
 	if state == nil || state.Mode != "review" || state.CompareMode != workspaceReviewCommits || s.workspaceUnit.state.workspaceHistory != state {
 		return
 	}
+	defer state.publishHistoryView()
 	if strings.TrimSpace(state.BaselineRef) == "" {
 		state.HistoryLoading = false
 		state.HistoryPageError = "请先在仓库配置中设置此模块的主分支。"
@@ -267,6 +283,7 @@ func (s *app) readWorkspaceReviewFiles(state *workspaceHistoryState) {
 	if state == nil || state.Mode != "review" || state.CompareMode == workspaceReviewCommits && len(state.CommitHashes) == 0 || s.workspaceUnit.state.workspaceHistory != state {
 		return
 	}
+	defer state.publishHistoryView()
 	s.cancelWorkspaceReviewDebounce(state)
 	s.cancelWorkspaceReviewPrefetch(state)
 	comparisonKey := workspaceReviewComparisonKey(state)
@@ -301,6 +318,7 @@ func (s *app) selectWorkspaceReviewFile(state *workspaceHistoryState, change wor
 	if state == nil || s.workspaceUnit.state.workspaceHistory != state || state.Mode != "review" || !state.Open {
 		return
 	}
+	defer state.publishHistoryView()
 	if state.SelectedPath == change.Path && state.SelectedOldPath == change.OldPath && string(state.SelectedKind) == change.Kind && state.PreviewLoading {
 		return
 	}
@@ -344,6 +362,7 @@ func (s *app) setWorkspaceReviewMode(state *workspaceHistoryState, mode string) 
 	if state == nil || state != s.workspaceUnit.state.workspaceHistory || !state.Open || state.Mode != "review" || state.CompareMode == mode {
 		return
 	}
+	defer state.publishHistoryView()
 	s.cancelWorkspaceReviewDebounce(state)
 	s.cancelWorkspaceHistoryRead()
 	s.saveWorkspaceReviewSelection(state)
@@ -372,6 +391,7 @@ func (s *app) selectWorkspaceReviewCommit(state *workspaceHistoryState, hash str
 	if state == nil || state != s.workspaceUnit.state.workspaceHistory || !state.Open || state.CompareMode != workspaceReviewCommits {
 		return
 	}
+	defer state.publishHistoryView()
 	start, end, hashes, err := workspaceReviewNextCommitRange(state.Commits, state.StartCommit, state.EndCommit, hash, state.CommitHashes)
 	if err != nil {
 		state.Error = err.Error()
@@ -396,11 +416,12 @@ func (s *app) selectWorkspaceReviewCommit(state *workspaceHistoryState, hash str
 	s.clearWorkspaceReviewResult(state)
 	state.ActiveComparisonKey = ""
 	state.FilesLoading = true
+	window := s.win
 	state.CommitDebounce = time.AfterFunc(250*time.Millisecond, func() {
-		if s.win == nil || s.win.IsDestroyed() {
+		if window == nil || window.IsDestroyed() {
 			return
 		}
-		s.win.Update(func() {
+		s.postDesktop(window, func() {
 			if s.workspaceUnit.state.workspaceHistory != state || state.ReviewGeneration != s.workspaceUnit.state.workspaceHistory.ReviewGeneration ||
 				!s.workspaceReviewPageVisible() || state.CommitSelectionGeneration != generation ||
 				state.CompareMode != workspaceReviewCommits || len(state.CommitHashes) == 0 {
@@ -467,14 +488,12 @@ func (s *app) backWorkspaceReview(state *workspaceHistoryState) {
 	if state == nil || s.workspaceUnit.state.workspaceHistory != state {
 		return
 	}
+	defer s.refreshDesktop()
 	s.cancelWorkspaceHistoryRead()
 	s.cancelWorkspaceReviewDebounce(state)
 	s.releaseWorkspaceReviewDiffSession(state)
 	state.Open = false
 	s.saveWorkspaceReviewSession(state)
-	if s.workspaceUnit.state.workspaceReviewFocusReturn != nil {
-		s.workspaceUnit.state.workspaceReviewFocusReturn.deferOneFrame = true
-	}
 	state.releaseWorkspaceReviewRenderData()
 	state.ReviewGeneration++
 	if s.taskUnit.currentTask().id == state.TaskID {
@@ -496,6 +515,7 @@ func (s *app) applyWorkspaceHistoryResult(action application.Action, result appl
 	if state == nil || !state.matches(action) {
 		return
 	}
+	defer state.publishHistoryView()
 	switch action.Kind {
 	case "workspace.history":
 		if workspacePayloadBool(action.Payload, "paged") {
@@ -670,6 +690,7 @@ func (s *app) applyWorkspaceHistoryFailure(action application.Action, err error)
 	if state == nil || !state.matches(action) {
 		return
 	}
+	defer state.publishHistoryView()
 	switch action.Kind {
 	case "workspace.history":
 		if errors.Is(err, workspace.ErrWorkspaceGitHistoryChanged) {
@@ -825,59 +846,65 @@ func nestedPayloadString(payload map[string]any, key, child string) string {
 	return text
 }
 
-func (s *app) renderWorkspaceFilePreview(c *ui.Context, p palette, state *workspaceHistoryState, preview *workspace.WorkspaceGitFilePreview) {
-	s.renderWorkspaceFilePreviewBody(c, p, state, preview, true)
+func (s *app) renderWorkspaceFilePreview(p palette, state *workspaceHistoryState, preview *workspace.WorkspaceGitFilePreview) {
+	s.renderWorkspaceFilePreviewBody(p, state, preview, true)
 }
 
-func (s *app) renderWorkspaceFilePreviewBody(c *ui.Context, p palette, state *workspaceHistoryState, preview *workspace.WorkspaceGitFilePreview, showChoices bool) {
+func (s *app) renderWorkspaceFilePreviewBody(p palette, state *workspaceHistoryState, preview *workspace.WorkspaceGitFilePreview, showChoices bool) {
 	if preview == nil {
 		return
 	}
 	if preview.UnavailableReason != "" {
-		label(c, preview.UnavailableReason, 11, p.amber).Wrap()
+		label(preview.UnavailableReason, 11, p.amber).Style(style.Wrap(true))
 	}
 	if preview.Notice != "" {
-		label(c, preview.Notice, 11, p.muted).Wrap()
+		label(preview.Notice, 11, p.muted).Style(style.Wrap(true))
 	}
+
 	comparison := preview.Comparison
-	hasComparison := comparison != nil && len(comparison.Rows) > 0
-	s.workspaceNativeDiffView(state, comparison)
-	hasContent := preview.Content != nil
-	// An actual added file has one meaningful source. Keep the user's normal
-	// comparison/content preference untouched while showing its full code.
+	hasComparison, hasContent := comparison != nil && len(comparison.Rows) > 0, preview.Content != nil
 	if state.SelectedKind == domain.WorkspaceGitAdded {
+		// Added files keep their one meaningful source without changing the
+		// comparison preference that applies to later files.
 		mode := workspace.PreviewContent
 		if hasComparison {
 			mode = workspace.PreviewComparison
 		}
 		if message := workspaceFilePreviewTruncationMessage(preview, mode); message != "" {
-			label(c, message, 11, p.amber).Wrap()
+			label(message, 11, p.amber).Style(style.Wrap(true))
 		}
 		if hasComparison {
-			s.renderWorkspaceComparison(c, p, state, comparison, false)
+			s.renderWorkspaceComparison(p, state, comparison, false)
 		} else if hasContent {
-			renderWorkspaceFileContentPreview(c, p, state, preview).Grow(1)
+			renderWorkspaceFileContentPreview(p, state, preview).Style(style.Grow(1))
 		}
 		return
 	}
 	prepareWorkspacePreviewMode(state, preview)
 	if showChoices {
-		s.renderWorkspacePreviewChoices(c, p, state, preview, false)
+		s.renderWorkspacePreviewChoices(p, state, preview, false)
 	}
-	if message := workspaceFilePreviewTruncationMessage(preview, state.PreviewMode); message != "" {
-		label(c, message, 11, p.amber).Wrap()
+	changes := state.historyChanges()
+	type selection struct {
+		mode workspace.WorkspaceFilePreviewMode
+		rows bool
 	}
-	if state.PreviewMode == workspace.PreviewComparison && hasComparison {
-		s.renderWorkspaceComparison(c, p, state, comparison, state.ChangedLinesOnly)
-		return
-	}
-	if state.PreviewMode == workspace.PreviewContent && hasContent {
-		renderWorkspaceFileContentPreview(c, p, state, preview).Grow(1)
-		return
-	}
-	if !hasComparison && !hasContent && preview.UnavailableReason != "" {
-		label(c, preview.UnavailableReason, 11, p.muted).Wrap()
-	}
+	// A new mode may change the renderer. A context projection uses the same
+	// viewer and its existing caret, wrap, and scroll state.
+	ui.DynamicOn(func() selection {
+		changes.Get()
+		return selection{mode: state.PreviewMode, rows: state.PreviewMode == workspace.PreviewComparison && state.ChangedLinesOnly}
+	}, func(current selection) {
+		if message := workspaceFilePreviewTruncationMessage(preview, current.mode); message != "" {
+			label(message, 11, p.amber).Style(style.Wrap(true))
+		}
+		switch {
+		case current.mode == workspace.PreviewComparison && hasComparison:
+			s.renderWorkspaceComparison(p, state, comparison, current.rows)
+		case current.mode == workspace.PreviewContent && hasContent:
+			renderWorkspaceFileContentPreview(p, state, preview).Style(style.Grow(1))
+		}
+	})
 }
 
 func prepareWorkspacePreviewMode(state *workspaceHistoryState, preview *workspace.WorkspaceGitFilePreview) {
@@ -887,58 +914,46 @@ func prepareWorkspacePreviewMode(state *workspaceHistoryState, preview *workspac
 	state.PreviewMode = workspacePreviewDisplayedMode(preview, state.PreviewMode)
 }
 
-// The same controls appear either beside the file identity or, on a narrow
-// preview, on their own wrapping row. State and native button keys are shared.
-func (s *app) renderWorkspacePreviewChoices(c *ui.Context, p palette, state *workspaceHistoryState, preview *workspace.WorkspaceGitFilePreview, inline bool) {
-	if preview == nil || state.SelectedKind == domain.WorkspaceGitAdded {
-		return
-	}
-	hasComparison := preview.Comparison != nil && len(preview.Comparison.Rows) > 0
-	hasContent := preview.Content != nil
-	if !hasComparison {
+// The same controls appear beside the file identity or on a narrow preview's
+// own wrapping row. Changing the toolbar's layout never remounts the editor.
+func (s *app) renderWorkspacePreviewChoices(p palette, state *workspaceHistoryState, preview *workspace.WorkspaceGitFilePreview, inline bool) {
+	if preview == nil || state.SelectedKind == domain.WorkspaceGitAdded || preview.Comparison == nil || len(preview.Comparison.Rows) == 0 {
 		return
 	}
 	prepareWorkspacePreviewMode(state, preview)
-	row := ui.Row(c.Key("workspace-file-preview-choices")).MinWidth(0).Gap(5).Wrap().AlignItems(ui.Center)
+	changes := state.historyChanges()
+	mode := func() workspace.WorkspaceFilePreviewMode { changes.Get(); return state.PreviewMode }
+	setMode := func(value workspace.WorkspaceFilePreviewMode) {
+		state.saveActiveWorkspaceDiffRenderer()
+		state.PreviewMode = value
+		s.saveWorkspaceReviewSelection(state)
+		state.publishHistoryView()
+	}
+	row := ui.Row().Key("workspace-file-preview-choices").Style(style.MinWidth(0), style.Gap(5), style.Wrap(true), style.Align(style.Center))
 	if inline {
-		row.Shrink(0)
+		row.Style(style.NoShrink(true))
 	} else {
-		row.FillWidth()
+		row.Style(style.Width(style.Fill))
 	}
 	row.Children(func() {
-		if hasComparison && hasContent {
-			ui.Row(c).Gap(5).Shrink(0).Children(func() {
-				if workspacePreviewChoice(c, "workspace-preview-comparison", "左右对比", state.PreviewMode == workspace.PreviewComparison, p).Clicked() {
-					state.PreviewMode = workspace.PreviewComparison
-				}
-				contentLabel := "文件内容"
-				switch preview.Content.Origin {
-				case workspace.PreviewOriginHead:
-					contentLabel = "HEAD 内容"
-				case workspace.PreviewOriginMainline, workspace.PreviewOriginBaseline:
-					contentLabel = "主分支基线"
-				case workspace.PreviewOriginSelectedCommits:
-					contentLabel = "选中提交内容"
-				}
-				if state.FileContentLabel != "" {
-					contentLabel = state.FileContentLabel
-					if preview.Content.Origin == workspace.PreviewOriginBaseline && state.DiffBaseLabel != "" {
-						contentLabel = state.DiffBaseLabel + "内容"
-					}
-				}
-				if workspacePreviewChoice(c, "workspace-preview-content", contentLabel, state.PreviewMode == workspace.PreviewContent, p).Clicked() {
-					state.PreviewMode = workspace.PreviewContent
-				}
+		if preview.Content != nil {
+			ui.Row().Style(style.Gap(5), style.NoShrink(true)).Children(func() {
+				workspacePreviewChoice("workspace-preview-comparison", "左右对比", func() bool { return mode() == workspace.PreviewComparison }, p).
+					OnClick(func() { setMode(workspace.PreviewComparison) })
+				workspacePreviewChoice("workspace-preview-content", workspacePreviewContentLabel(state, preview), func() bool { return mode() == workspace.PreviewContent }, p).
+					OnClick(func() { setMode(workspace.PreviewContent) })
 			})
 		}
 		if !inline {
-			ui.Spacer(c)
-		} else if hasContent && state.PreviewMode == workspace.PreviewComparison {
-			ui.Box(c).Width(1).Height(14).Margin(0, 3).Shrink(0).Background(p.line)
+			ui.Spacer()
+		} else if preview.Content != nil {
+			ui.Show(func() bool { return mode() == workspace.PreviewComparison }, func() {
+				ui.Box().Style(style.Width(1), style.Height(14), style.Margin(0, 3), style.NoShrink(true), style.Background(p.line))
+			})
 		}
-		if hasComparison && state.PreviewMode == workspace.PreviewComparison {
-			ui.Row(c).Gap(5).Shrink(0).Children(func() {
-				for _, mode := range []struct {
+		ui.Show(func() bool { return mode() == workspace.PreviewComparison }, func() {
+			ui.Row().Style(style.Gap(5), style.NoShrink(true)).Children(func() {
+				for _, option := range []struct {
 					key, title, tooltip string
 					context, changed    bool
 				}{
@@ -946,107 +961,136 @@ func (s *app) renderWorkspacePreviewChoices(c *ui.Context, p palette, state *wor
 					{"context", "改动上下文", "显示改动及附近 3 行，相同内容可展开", true, false},
 					{"changed", "仅看改动", "严格显示改动行，保留原始行号", false, true},
 				} {
-					selected := state.ChangedLinesOnly == mode.changed && state.ContextLinesOnly == mode.context
-					if workspacePreviewChoice(c, "workspace-preview-lines-"+mode.key, mode.title, selected, p).Tooltip(mode.tooltip).Clicked() {
+					workspacePreviewChoice("workspace-preview-lines-"+option.key, option.title, func() bool {
+						changes.Get()
+						return state.ChangedLinesOnly == option.changed && state.ContextLinesOnly == option.context
+					}, p).Tooltip(option.tooltip).OnClick(func() {
 						state.saveActiveWorkspaceDiffRenderer()
-						state.ContextLinesOnly, state.ChangedLinesOnly = mode.context, mode.changed
+						state.ContextLinesOnly, state.ChangedLinesOnly = option.context, option.changed
 						s.saveWorkspaceReviewSelection(state)
-					}
+						state.publishHistoryView()
+					})
 				}
 			})
-		}
+		})
 	})
 }
 
-func workspacePreviewChoice(c *ui.Context, key, title string, selected bool, p palette) ui.Element {
-	return workspaceHistoryChoice(c, key, title, selected, p).Height(24).MaxWidth(160).Padding(4, 10).Radius(5).Shrink(0).Clip().Tooltip(title)
+func workspacePreviewContentLabel(state *workspaceHistoryState, preview *workspace.WorkspaceGitFilePreview) string {
+	if state.FileContentLabel != "" {
+		if preview.Content.Origin == workspace.PreviewOriginBaseline && state.DiffBaseLabel != "" {
+			return state.DiffBaseLabel + "内容"
+		}
+		return state.FileContentLabel
+	}
+	switch preview.Content.Origin {
+	case workspace.PreviewOriginHead:
+		return "HEAD 内容"
+	case workspace.PreviewOriginMainline, workspace.PreviewOriginBaseline:
+		return "主分支基线"
+	case workspace.PreviewOriginSelectedCommits:
+		return "选中提交内容"
+	default:
+		return "文件内容"
+	}
+}
+
+func workspacePreviewChoice(key, title string, selected func() bool, p palette) ui.Element {
+	return workspaceHistoryChoice(key, title, selected, p).Style(style.Height(24), style.MaxWidth(160), style.Padding(4, 10), style.Radius(5), style.NoShrink(true), style.Overflow(style.Clip)).Tooltip(title)
 }
 
 // renderWorkspaceCommitHistory and renderWorkspaceDirtyFilePreview are retained
 // for the existing manual-proof harnesses. The normal UI now uses the full-page
 // review experience below.
-func (s *app) renderWorkspaceCommitHistory(c *ui.Context, p palette, state *workspaceHistoryState) {
+
+func (s *app) renderWorkspaceCommitHistory(p palette, state *workspaceHistoryState) {
 	if state == nil {
 		return
 	}
-	if state.Loading {
-		label(c, "正在读取提交历史…", 12, p.muted)
+	c := ui.Current()
+	changes := state.historyChanges()
+	ui.Show(func() bool { changes.Get(); return state.Loading }, func() {
+		label("正在读取提交历史…", 12, p.muted)
+	}, func() {
+		ui.Show(func() bool { changes.Get(); return len(state.Commits) == 0 }, func() {
+			label("相对服务基线没有新增提交。", 12, p.muted).Style(style.Wrap(true))
+		}, func() {
+			ui.List(func() []domain.WorkspaceGitCommit { changes.Get(); return state.Commits }, workspaceHistoryCommitKey, func(commit domain.WorkspaceGitCommit, _ ui.ListRow) {
+				ui.Column().Key("workspace-legacy-commit-"+commit.FullHash).Style(style.Width(style.Fill), style.Gap(5), style.Padding(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(9)).Children(func() {
+					label(commit.FullHash, 11, p.muted).Style(style.Wrap(true))
+					label(commit.Message, 13, p.text).Style(style.Wrap(true))
+					committerName := firstNonEmpty(strings.TrimSpace(commit.CommitterName), "未知提交人")
+					if strings.TrimSpace(commit.CommitterEmail) != "" {
+						label("提交者邮箱："+commit.CommitterEmail, 11, p.muted).Style(style.Wrap(true))
+					} else {
+						label(committerName, 11, p.muted).Style(style.Wrap(true))
+					}
+					authorName, authorEmail := firstNonEmpty(strings.TrimSpace(commit.AuthorName), "未知"), strings.TrimSpace(commit.AuthorEmail)
+					if authorName != strings.TrimSpace(commit.CommitterName) || authorEmail != strings.TrimSpace(commit.CommitterEmail) {
+						author := "作者：" + authorName
+						if authorEmail != "" {
+							author += " <" + authorEmail + ">"
+						}
+						label(author, 11, p.muted).Style(style.Wrap(true))
+					}
+					if commit.FullHash != "" {
+						action("workspace-legacy-commit-copy-"+commit.FullHash, "copy", "复制完整提交 SHA", p, false).OnClick(func() {
+							s.copyTextToClipboard(c, commit.FullHash, "提交 SHA 已复制")
+						})
+					}
+				})
+			}).Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(8))
+		})
+	})
+}
+
+func workspaceHistoryCommitKey(commit domain.WorkspaceGitCommit) string {
+	return commit.FullHash
+}
+
+func (s *app) renderWorkspaceDirtyFilePreview(p palette, state *workspaceHistoryState) {
+	c := ui.Current()
+	if state == nil {
 		return
 	}
-	if len(state.Commits) == 0 {
-		label(c, "相对服务基线没有新增提交。", 12, p.muted).Wrap()
-		return
-	}
-	state.HistoryList.Key = func(index int) any { return state.Commits[index].FullHash }
-	ui.List(c, &state.HistoryList, len(state.Commits)).Fill().Gap(8).Rows(func(row ui.ListRow) {
-		c := row.Context
-		commit := state.Commits[row.Index]
-		ui.Column(c.Key("workspace-legacy-commit-"+commit.FullHash)).FillWidth().Gap(5).Padding(10).Background(p.surface).Border(1, p.line).Radius(9).Children(func() {
-			label(c, commit.FullHash, 11, p.muted).Wrap()
-			label(c, commit.Message, 13, p.text).Wrap()
-			committerName := strings.TrimSpace(commit.CommitterName)
-			if committerName == "" {
-				committerName = "未知提交人"
-			}
-			if strings.TrimSpace(commit.CommitterEmail) != "" {
-				label(c, "提交者邮箱："+commit.CommitterEmail, 11, p.muted).Wrap()
-			} else {
-				label(c, committerName, 11, p.muted).Wrap()
-			}
-			authorName, authorEmail := strings.TrimSpace(commit.AuthorName), strings.TrimSpace(commit.AuthorEmail)
-			if authorName == "" {
-				authorName = "未知"
-			}
-			if authorName != strings.TrimSpace(commit.CommitterName) || authorEmail != strings.TrimSpace(commit.CommitterEmail) {
-				author := "作者：" + authorName
-				if authorEmail != "" {
-					author += " <" + authorEmail + ">"
-				}
-				label(c, author, 11, p.muted).Wrap()
-			}
-			if commit.FullHash != "" {
-				if action(c, "workspace-legacy-commit-copy-"+commit.FullHash, "copy", "复制完整提交 SHA", p, false) {
-					s.copyTextToClipboard(c.Services(), commit.FullHash, "提交 SHA 已复制")
-				}
+	changes := state.historyChanges()
+	path := func() string { changes.Get(); return strings.TrimSpace(state.SelectedPath) }
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Text(path).Style(style.FontSize(12), style.TextColor(p.text), style.Wrap(true), style.Grow(1))
+			ui.Show(func() bool { return path() != "" }, func() {
+				action("workspace-legacy-file-copy-path", "copy", "复制相对路径", p, false).OnClick(func() {
+					s.copyTextToClipboard(c, path(), "相对路径已复制")
+				})
+			})
+		})
+		type previewStatus struct {
+			loading bool
+			error   string
+			preview *workspace.WorkspaceGitFilePreview
+		}
+		ui.DynamicOn(func() previewStatus { changes.Get(); return previewStatus{state.Loading, state.Error, state.Preview} }, func(status previewStatus) {
+			switch {
+			case status.loading:
+				label("正在读取文件差异…", 12, p.muted)
+			case status.error != "":
+				label(status.error, 12, p.danger).Style(style.Wrap(true))
+			case status.preview != nil:
+				s.renderWorkspaceFilePreview(p, state, status.preview)
 			}
 		})
 	})
 }
 
-func (s *app) renderWorkspaceDirtyFilePreview(c *ui.Context, p palette, state *workspaceHistoryState) {
-	if state == nil {
-		return
-	}
-	ui.Column(c).Fill().MinWidth(0).Gap(8).Children(func() {
-		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			label(c, strings.TrimSpace(state.SelectedPath), 12, p.text).Wrap().Grow(1)
-			if state.SelectedPath != "" && action(c, "workspace-legacy-file-copy-path", "copy", "复制相对路径", p, false) {
-				s.copyTextToClipboard(c.Services(), state.SelectedPath, "相对路径已复制")
-			}
-		})
-		if state.Loading {
-			label(c, "正在读取文件差异…", 12, p.muted)
-			return
-		}
-		if state.Error != "" {
-			label(c, state.Error, 12, p.danger).Wrap()
-			return
-		}
-		if state.Preview != nil {
-			s.renderWorkspaceFilePreview(c, p, state, state.Preview)
-		}
-	})
-}
-
-func (s *app) renderWorkspaceComparison(c *ui.Context, p palette, state *workspaceHistoryState, comparison *workspace.WorkspaceFileComparison, changedOnly bool) {
+func (s *app) renderWorkspaceComparison(p palette, state *workspaceHistoryState, comparison *workspace.WorkspaceFileComparison, changedOnly bool) {
 	if state == nil || comparison == nil {
 		return
 	}
 	if native := s.workspaceNativeDiffView(state, comparison); native != nil {
-		s.renderWorkspaceNativeComparison(c, p, state, native)
+		s.renderWorkspaceNativeComparison(p, state, native)
 		return
 	}
-	renderWorkspaceDiffRows(c, p, state, comparison, changedOnly)
+	renderWorkspaceDiffRows(p, state, comparison, changedOnly)
 }
 
 func workspaceComparisonRowChanged(row workspace.WorkspaceFileComparisonRow) bool {
@@ -1054,14 +1098,12 @@ func workspaceComparisonRowChanged(row workspace.WorkspaceFileComparisonRow) boo
 		row.NewLine == nil || row.NewLine.Kind != workspace.PreviewContext
 }
 
-func workspaceHistoryChoice(c *ui.Context, key, text string, selected bool, p palette) ui.Element {
-	button := ui.ButtonBase(c.Key(key)).Row().Padding(7, 10).Gap(5).Radius(7).Label(text)
-	if selected {
-		button.Background(p.selected)
-	} else {
-		button.Background(p.surface)
-	}
-	button.Children(func() { label(c, text, 10, p.text).NoWrap() })
+func workspaceHistoryChoice(key, text string, selected func() bool, p palette) ui.Element {
+	button := ui.ButtonBase().Key(key).Style(
+		style.Direction(style.Horizontal), style.Padding(7, 10), style.Gap(5), style.Radius(7),
+		style.Background(p.surface), style.When(selected, style.Background(p.selected)),
+	).Label(text)
+	button.Children(func() { label(text, 10, p.text).Style(style.NoWrap(true)) })
 	return button
 }
 
@@ -1102,10 +1144,10 @@ func decodeWorkspaceSlice[T any](value any, target *[]T) error {
 
 // The review page is rendered by taskWorkspace; this global hook owns only the
 // commit-history modal so it cannot render the full review page twice.
-func (s *app) renderWorkspaceHistoryDialog(c *ui.Context, p palette) {
+func (s *app) renderWorkspaceHistoryDialog(p palette) {
 	state := s.workspaceUnit.state.workspaceHistory
 	if state == nil || state.Mode != "history" {
 		return
 	}
-	s.renderWorkspaceCommitHistoryDialog(c, p, state)
+	s.renderWorkspaceCommitHistoryDialog(p, state)
 }

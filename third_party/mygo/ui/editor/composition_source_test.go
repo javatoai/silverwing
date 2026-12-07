@@ -3,13 +3,14 @@ package editor
 import (
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestCompositionProjectsOrdinaryBufferSelection(t *testing.T) {
 	b := NewBuffer("az")
 	st := &State{Buffer: b}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 600, 400)
+	tt := ui.NewTester(func() { View(st).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus() }, 600, 400)
 	st.Select(1, 1)
 	tt.Frame()
 	tt.Compose("甲\r\n乙", 3)
@@ -32,7 +33,7 @@ func TestCompositionProjectsOrdinaryBufferSelection(t *testing.T) {
 func TestCompositionPreservesOutsideCR(t *testing.T) {
 	b := NewBufferPreservingLineEndings("a\r")
 	st := &State{Buffer: b}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 600, 400)
+	tt := ui.NewTester(func() { View(st).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus() }, 600, 400)
 	st.Select(2, 2)
 	tt.Frame()
 	for _, s := range []string{"\n甲", "\n乙"} {
@@ -64,7 +65,7 @@ func TestCompositionPreservesSourceBoundaries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			b := NewBufferPreservingLineEndings(tc.source)
 			st := &State{Buffer: b}
-			tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 600, 400)
+			tt := ui.NewTester(func() { View(st).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus() }, 600, 400)
 			st.Select(tc.at, tc.at)
 			tt.Frame()
 			for i, s := range []string{tc.first, tc.next} {
@@ -103,7 +104,7 @@ func TestCompositionPreservesSourceBoundaries(t *testing.T) {
 func TestCompositionSourceMultipleCaretsAndCancel(t *testing.T) {
 	b := NewBufferPreservingLineEndings("a\rX\nb\rY")
 	st := &State{Buffer: b}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 600, 400)
+	tt := ui.NewTester(func() { View(st).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus() }, 600, 400)
 	st.SetSelections(Selection{Anchor: 2, Head: 2}, Selection{Anchor: 6, Head: 6})
 	tt.Frame()
 	for _, s := range []string{"\n甲", "\n乙"} {

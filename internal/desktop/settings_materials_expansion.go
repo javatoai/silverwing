@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 func parseMaterialsExpansionDepth(text string) (int, error) {
@@ -44,18 +44,18 @@ func (s *app) saveMaterialsExpansionDepth(text string) {
 	state.value.MaterialsExpansionRevision = value.MaterialsExpansionRevision
 	s.initializeMaterialsTreeExpansion()
 	if s.win != nil {
-		s.win.Invalidate()
+		s.refreshDesktop()
 	}
 }
 
-func (s *app) settingsMaterialsExpansionDepth(c *ui.Context, p palette) {
+func (s *app) settingsMaterialsExpansionDepth(p palette) {
 	input := s.input("setting:materialsExpansionDepth", strconv.Itoa(s.materialsExpansionDepth()))
-	settingsAppearanceRow(c, p, "默认展开目录层级", "0 表示全部折叠；修改后重新应用，之后继续记住手工展开状态。", func(stacked bool) {
+	settingsAppearanceRow(p, "默认展开目录层级", "0 表示全部折叠；修改后重新应用，之后继续记住手工展开状态。", func(stacked bool) {
 		observe := func() { s.autosaveSettingsInput("materials-expansion-depth", input, s.saveMaterialsExpansionDepth) }
 		observe()
-		ui.TextInput(c.Key("settings-materials-expansion-depth"), input).Width(120).MinWidth(0).Height(36).Label("默认展开目录层级").OnChange(observe).OnSubmit(func() { s.flushSettingsAutosaves(true) })
+		s.settingsTextInput(input).OnSubmit(func() { s.flushSettingsAutosaves(true) }).Key("settings-materials-expansion-depth").Style(style.Width(120), style.MinWidth(0), style.Height(36)).Label("默认展开目录层级").OnChange(observe)
 	})
 	if _, err := parseMaterialsExpansionDepth(*input); err != nil {
-		label(c, err.Error(), 11, p.danger).Wrap()
+		label(err.Error(), 11, p.danger).Style(style.Wrap(true))
 	}
 }

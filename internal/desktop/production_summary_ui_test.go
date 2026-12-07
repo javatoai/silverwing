@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -57,13 +58,13 @@ func TestProductionCheckEntryBelongsToContent(t *testing.T) {
 						b.ProductionTag, b.MainSHA = v.Preview.ProductionTag, v.Preview.MainSHA
 						s.releaseUnit.state.production.batches[0] = b
 					}
-					tester := ui.NewTester(func(c *ui.Context) {
-						p := setTheme(c, dark)
-						ui.Row(c).Fill().Background(p.bg).AlignItems(ui.Stretch).Children(func() {
-							s.sidebar(c, p, true)
-							s.renderProductionPage(c, p)
+					tester := ui.NewTesterWith(func() {
+						p := setTheme(dark)
+						ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.bg), style.Align(style.Stretch)).Children(func() {
+							s.sidebar(p, true)
+							s.renderProductionPage(p)
 						})
-					}, width, 900)
+					}, float32(width), float32(900), ui.TesterOptions{Now: time.Now()})
 					check, found := tester.Find("重新检查")
 					section, hasSection := tester.Find("生产 Tag → 主分支")
 					if state == "completed" {
@@ -148,12 +149,12 @@ func TestProductionIncludedRelationsDisableMergeButtons(t *testing.T) {
 				if initial && !busy {
 					// Finish the keyboard probe before testing pointer hover. A focused
 					// tooltip can otherwise win when both events share a clock tick.
-					tester.ClickAt(1, 1)
+					tester.ClickAt(ui.Point{X: 1, Y: 1})
 					status, found := tester.Find("生产 Tag → 主分支状态")
 					if !found {
 						t.Fatal("missing inclusion status")
 					}
-					tester.Move(status.X+status.W/2, status.Y+status.H/2)
+					tester.MoveTo(ui.Point{X: status.X + status.W/2, Y: status.Y + status.H/2})
 					tester.Advance(650 * time.Millisecond)
 					if !tester.HasText("master 已包含生产 Tag " + v.Preview.ProductionTag + "。") {
 						t.Fatal("inclusion relation was lost from the status tooltip")
@@ -212,7 +213,7 @@ func TestProductionCreateConfirmationHasCollapsedTechnicalDetail(t *testing.T) {
 				if !ok || text.W <= 0 || text.H <= 0 {
 					t.Fatalf("expanded technical detail is not visible selectable text: %+v", text)
 				}
-				tester.ClickAt(text.X+12, text.Y+7)
+				tester.ClickAt(ui.Point{X: text.X + 12, Y: text.Y + 7})
 				tester.Key(ui.Cmd, ui.KeyA)
 				tester.Key(ui.Cmd, ui.KeyC)
 				if tester.Clipboard() != d.Detail {
@@ -223,6 +224,7 @@ func TestProductionCreateConfirmationHasCollapsedTechnicalDetail(t *testing.T) {
 					t.Fatal("Esc retained production confirmation")
 				}
 				s.confirmNative("Other confirmation", "Other action", "legacy immediately visible detail", nil)
+				s.publishProductionPresentation()
 				tester.Frame()
 				if !tester.HasText("legacy immediately visible detail") || tester.HasText("详细信息") {
 					t.Fatal("legacy confirmation presentation changed")

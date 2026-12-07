@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -24,6 +25,8 @@ type taskSelectionGitRead struct {
 	ctx    context.Context
 	reply  chan taskSelectionGitReply
 }
+
+const taskSelectionGitDetailTab = 2 // 需求详情
 
 type taskSelectionGitBackend struct {
 	reads chan taskSelectionGitRead
@@ -55,15 +58,15 @@ func taskSelectionGitFixture(t *testing.T) (*app, *taskSelectionGitBackend, *ui.
 	backend := &taskSelectionGitBackend{reads: make(chan taskSelectionGitRead, 16), done: make(chan struct{})}
 	t.Cleanup(func() { close(backend.done) })
 	s := newApp(backend, Options{CapturePath: "isolated-task-selection"})
-	s.win, s.loading, s.page, s.tab = &mygo.Window{}, false, "tasks", 3
+	s.win, s.loading, s.page, s.tab = &mygo.Window{}, false, "tasks", taskSelectionGitDetailTab
 	s.snapshot.Home = filepath.Join(t.TempDir(), "home")
 	s.settingsUnit.state.configJSON = `{}`
 	for _, id := range []string{"task-a", "task-b"} {
 		s.taskUnit.state.tasks = append(s.taskUnit.state.tasks, task{id: id, title: id, path: filepath.Join(t.TempDir(), id), createdAt: id + "-created",
 			workspaces: []application.Workspace{{ID: id + "-service", Path: filepath.Join(t.TempDir(), "workspace"), Branch: "feature/example"}}})
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.taskIndex(c, setTheme(c, s.dark)) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.taskIndex(setTheme(s.dark)) })
 	}, 340, 400)
 	return s, backend, tester
 }
@@ -91,7 +94,7 @@ func TestTaskSelectionGitRefreshKeepsCurrentReadingOnRepeatedRowClick(t *testing
 		t.Fatal(err)
 	}
 	read := taskSelectionGitWaitRead(t, backend)
-	if read.action.TaskID != "task-a" || s.tab != 3 || s.taskUnit.currentTask().id != "task-a" ||
+	if read.action.TaskID != "task-a" || s.tab != taskSelectionGitDetailTab || s.taskUnit.currentTask().id != "task-a" ||
 		s.materialsUnit.state.documentPath != "fixture.md" || s.materialsUnit.state.documentContent != "unsaved fixture" || !s.materialsUnit.state.documentDirty ||
 		s.materialsUnit.state.documentDrafts["fixture.md"] != "unsaved fixture" || !s.materialsUnit.state.documentDirtyMap["fixture.md"] ||
 		s.taskWorkspaceDetailScroll(s.taskUnit.currentTask()) != scroll {
@@ -126,9 +129,9 @@ func taskSelectionGitAssertHealth(t *testing.T, s *app, count int) {
 	if !ok || health.State != domain.WorkspaceGitReady || health.DirtyFileCount != count {
 		t.Fatalf("latest source observation not displayed: %+v / %t", health, ok)
 	}
-	card := ui.NewTester(func(c *ui.Context) {
+	card := ui.NewTester(func() {
 		current := s.taskUnit.currentTask()
-		ui.Column(c).Fill().Children(func() { s.workspaceCard(c, setTheme(c, s.dark), current, current.workspaces[0], 0) })
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.workspaceCard(setTheme(s.dark), current, current.workspaces[0], 0) })
 	}, 1200, 500)
 	if !card.HasText(fmt.Sprintf("本地未提交 %d", count)) {
 		t.Fatal("current task's native Git status card did not render the latest query result")
@@ -140,7 +143,8 @@ func TestTaskSelectionGitRefreshReadsAgainAfterCompletedObservation(t *testing.T
 		for _, width := range []int{340, 960} {
 			s, backend, tester := taskSelectionGitFixture(t)
 			s.dark, s.taskUnit.state.selected = dark, -1
-			tester.SetSize(width, 400)
+			s.refreshDesktop()
+			tester.Resize(float32(width), 400)
 			taskSelectionGitClick(t, tester, "task-a")
 			first := taskSelectionGitWaitRead(t, backend)
 			taskSelectionGitFinish(s, first, taskSelectionGitReply{result: taskSelectionGitResult(s, 1)})
@@ -194,7 +198,7 @@ func TestTaskSelectionGitRefreshSwitchRejectsSlowPreviousTask(t *testing.T) {
 	oldState, oldRequest := s.workspaceUnit.state.workspaceGit, s.workspaceUnit.state.workspaceGit.current
 	oldResult := taskSelectionGitResult(s, 99)
 	taskSelectionGitClick(t, tester, "task-b")
-	if first.ctx.Err() == nil || s.taskUnit.currentTask().id != "task-b" || s.tab != 3 {
+	if first.ctx.Err() == nil || s.taskUnit.currentTask().id != "task-b" || s.tab != taskSelectionGitDetailTab {
 		t.Fatal("task switch did not cancel the old read while retaining the detail tab")
 	}
 	taskSelectionGitFinish(s, first, taskSelectionGitReply{result: oldResult})
@@ -396,10 +400,44 @@ func TestTaskSelectionGitRefreshQueuedForSameTaskUsesOnlyCurrentScope(t *testing
 func TestTaskSelectionGitRefreshToolbarShowsBusySpinner(t *testing.T) {
 	s, _, _ := taskSelectionGitFixture(t)
 	s.workspaceUnit.state.workspaceGit = &workspaceGitState{loading: true, health: map[string]domain.WorkspaceGitHealth{}}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.taskDetails(c, setTheme(c, false)) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.taskDetails(setTheme(false)) })
 	}, 1100, 700)
 	if !tester.HasText("刷新中") {
 		t.Fatal("the task toolbar did not show the Git refresh busy indicator")
+	}
+}
+
+func TestWorkspaceGitRefreshCompletionUpdatesMountedDetails(t *testing.T) {
+	s, backend, _ := taskSelectionGitFixture(t)
+	s.tab = 0
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.taskDetails(setTheme(false)) })
+		ui.Watch(s.desktopState().changes.Get, func(_, _ uint64) { s.renderOperationNotifications() })
+	}, 1100, 700)
+	const failure = "刷新失败，1 个工作区未更新；当前显示上次结果。\nsynthetic inspection failure"
+	for _, step := range []struct {
+		count int
+		err   error
+	}{
+		{count: 3},
+		{count: 3, err: errors.New("synthetic inspection failure")},
+		{count: 5},
+	} {
+		if err := tester.Click("刷新 Git 状态"); err != nil {
+			t.Fatal(err)
+		}
+		read := taskSelectionGitWaitRead(t, backend)
+		if !tester.HasText("刷新中") {
+			t.Fatal("the mounted toolbar did not show a running refresh")
+		}
+		taskSelectionGitFinish(s, read, taskSelectionGitReply{result: taskSelectionGitResult(s, step.count), err: step.err})
+		tester.Frame()
+		if tester.HasText("刷新中") || !tester.HasText(fmt.Sprintf("本地未提交 %d", step.count)) {
+			t.Fatalf("Git refresh completion did not update the mounted toolbar and card (count=%d, error=%v)", step.count, step.err)
+		}
+		if tester.HasText(failure) != (step.err != nil) {
+			t.Fatalf("Git refresh completion did not update the failure notification (error=%v)", step.err)
+		}
 	}
 }

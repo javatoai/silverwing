@@ -3,6 +3,7 @@ package desktop
 import (
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/domain"
 )
@@ -40,16 +41,16 @@ func requirementRoleBadges(developers, testers, products []domain.RequirementPer
 
 // Both requirement headers share the existing task-detail badge presentation.
 // Roles wrap as units; a single long badge stays within the reading column.
-func renderRequirementRoleBadges(c *ui.Context, p palette, developers, testers, products []domain.RequirementPerson) {
+func renderRequirementRoleBadges(p palette, developers, testers, products []domain.RequirementPerson) {
 	badges := requirementRoleBadges(developers, testers, products)
 	if len(badges) == 0 {
 		return
 	}
-	ui.Row(c.Key("requirement-role-badges")).FillWidth().MinWidth(0).Gap(6).Wrap().Children(func() {
+	ui.Row().Key("requirement-role-badges").Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(6), s.Wrap(true)).Children(func() {
 		for _, badge := range badges {
-			ui.Box(c.Key(badge.role)).MinWidth(0).MaxWidthPercent(100).Padding(3, 7).Radius(6).Background(p.soft).
+			ui.Box().Key(badge.role).Style(s.MinWidth(0), s.MaxWidth(s.Percent(100)), s.Padding(3, 7), s.Radius(6), s.Background(p.soft)).
 				Tooltip(badge.fullText).Children(func() {
-				label(c, badge.summary, 11, p.muted).Description(badge.fullText).MinWidth(0).SingleLine()
+				label(badge.summary, 11, p.muted).Description(badge.fullText).Style(s.MinWidth(0), s.SingleLine(true))
 			})
 		}
 	})

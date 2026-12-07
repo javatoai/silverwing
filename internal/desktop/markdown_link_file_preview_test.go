@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/documents"
@@ -20,7 +21,7 @@ func TestMarkdownLinkFilePreviewIsIndependentReadOnlyAndRejectsStaleOwner(t *tes
 	defer cancel()
 	viewer := &markdownLinkFilePreview{open: true, home: "home", owner: owner, ownerVersion: owner.doc.Snapshot().Version, ctx: ctx, cancel: cancel, target: markdownui.LinkTarget{Path: "D:/external/Test.java", Line: 2}, content: documents.Content{Path: "D:/external/Test.java", Kind: "text", Text: "first\n第二行\nthird", ReadOnly: true}}
 	s := &app{snapshot: application.Snapshot{Home: "home"}, materialsUnit: materialsController{state: materialsState{markdownLinkFile: viewer, documentPath: "unchanged.md", documentContent: "draft"}}}
-	view := ui.NewTester(func(c *ui.Context) { s.renderMarkdownLinkFile(c, setTheme(c, false)) }, 900, 650)
+	view := ui.NewTester(func() { s.renderMarkdownLinkFile(setTheme(false)) }, 900, 650)
 	if !view.HasText("Test.java · 只读") || viewer.code.view == nil || viewer.code.view.Buffer.OriginalText() != viewer.content.Text {
 		t.Fatalf("preview: %v", view.Texts())
 	}
@@ -31,6 +32,7 @@ func TestMarkdownLinkFilePreviewIsIndependentReadOnlyAndRejectsStaleOwner(t *tes
 		t.Fatal("external preview replaced original editor")
 	}
 	owner.doc.SyncExternal("# 新原文")
+	s.refreshDesktop()
 	view.Frame()
 	if s.materialsUnit.state.markdownLinkFile != nil || ctx.Err() == nil {
 		t.Fatal("stale owner preview survived")
@@ -64,10 +66,12 @@ func TestMarkdownNestedFilePreviewClickKeepsReplacementAndOriginalEditor(t *test
 		reader: markdownui.NewReaderState(markdownui.Document{ID: "nested-old", Path: path, Source: text})}
 	s.materialsUnit.state.markdownLinkFile = old
 	t.Cleanup(s.closeMarkdownLinkFile)
-	view := ui.NewTester(func(c *ui.Context) { s.renderMarkdownLinkFile(c, setTheme(c, false)) }, 900, 650)
-	if err := view.Click("Nested file"); err != nil {
-		t.Fatal(err)
+	view := ui.NewTester(func() { s.renderMarkdownLinkFile(setTheme(false)) }, 900, 650)
+	link, ok := view.Find("Nested file")
+	if !ok {
+		t.Fatal("nested link missing")
 	}
+	view.ClickAt(ui.Point{X: link.X + 12, Y: link.Y + link.H/2})
 	next := s.materialsUnit.state.markdownLinkFile
 	if next == nil || next == old || !next.open || next.ctx.Err() != nil || next.target.Path != filepath.Join(filepath.Dir(path), "next.md") {
 		t.Fatalf("old viewer cleanup cancelled its replacement: %+v", next)
@@ -133,8 +137,8 @@ func TestWritableMarkdownHeadingNavigationConsumesOnceAndKeepsDraftHistory(t *te
 				if !otherFile {
 					s.openMarkdownLink(state, "#api-v2--notes")
 				}
-				view := ui.NewTester(func(c *ui.Context) {
-					ui.Column(c).Fill().Children(func() { s.renderMaterialsMarkdownEditor(c, setTheme(c, false)) })
+				view := ui.NewTester(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderMaterialsMarkdownEditor(setTheme(false)) })
 				}, 700, 360)
 				want := strings.Index(buffer.Snapshot().String(), "# API")
 				if a, z := state.live.Selection(); a != want || z != want {

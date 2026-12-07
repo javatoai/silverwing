@@ -14,6 +14,7 @@ import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/storage"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -24,6 +25,7 @@ func markdownLiveAcceptanceFixture(t *testing.T, source string, dark bool, width
 	t.Helper()
 	s, backend, files := materialTextEditorFixture(t, map[string]string{"验收.md": source})
 	s.readingSession = newMemoryReadingSession(s.snapshot.Home)
+	s.dark = dark
 	content := files["验收.md"]
 	content.ReadOnly = false
 	content.MarkdownEditContext = taskMaterialsMarkdownEditContext
@@ -35,12 +37,10 @@ func markdownLiveAcceptanceFixture(t *testing.T, source string, dark bool, width
 		"desktopRenameTaskCreatedAt": "",
 	}}
 	s.applyMaterialsActionResult(action, application.ActionResult{Path: content.Path, Text: content.Text, Data: content})
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, dark)
-		s.beginOverflowMenuFrame()
-		ui.Column(c).Fill().Children(func() { s.materials(c, p) })
-		s.endOverflowMenuFrame()
-	}, width, 850)
+	tester := ui.NewTester(func() {
+		p := setTheme(dark)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.materials(p) })
+	}, float32(width), 850)
 	tester.SetLocale("zh-Hans")
 	t.Cleanup(s.closeMarkdownEditor)
 	return s, backend, content, tester
@@ -345,7 +345,7 @@ func TestMarkdownLivePreviewAcceptanceOtherReadersRemainReadonly(t *testing.T) {
 			source := body
 			s := &app{page: "requirements"}
 			var state *markdownEditorState
-			var render func(*ui.Context, palette)
+			var render func(palette)
 			switch route {
 			case "requirement-body", "requirement-comment":
 				reader := s.requirementReader("", "https://project.feishu.cn/acceptance/story/detail/123")
@@ -362,21 +362,19 @@ func TestMarkdownLivePreviewAcceptanceOtherReadersRemainReadonly(t *testing.T) {
 				if state == nil {
 					state = reader.bodyMarkdown
 				}
-				render = func(c *ui.Context, p palette) { s.renderRequirementReadonlyMarkdownReader(c, p, reader) }
+				render = func(p palette) { s.renderRequirementReadonlyMarkdownReader(p, reader) }
 			case "skill-preview":
 				source = "---\nname: silverwing-tag\ndescription: " + skillDescription + "\n---\n\n" + source
 				state = newReadonlyMarkdownState("acceptance-skill", source, nil)
 				browser := &skillsBrowserState{app: s, selectedDirectory: "acceptance-skill", selectedPath: "SKILL.md", preview: source, previewLoaded: true, previewMarkdown: true, markdown: state}
-				render = func(c *ui.Context, p palette) { s.renderSkillsBrowserPreview(c, p, browser) }
+				render = func(p palette) { s.renderSkillsBrowserPreview(p, browser) }
 			default:
 				state = newReadonlyMarkdownState("acceptance-generic-reader", source, nil)
-				render = func(c *ui.Context, p palette) { s.renderReadonlyMarkdownReader(c, p, state) }
+				render = func(p palette) { s.renderReadonlyMarkdownReader(p, state) }
 			}
 			t.Cleanup(func() { closeMarkdownPreviewState(state) })
-			tester := ui.NewTester(func(c *ui.Context) {
-				s.beginOverflowMenuFrame()
-				ui.Column(c).Fill().Children(func() { render(c, setTheme(c, false)) })
-				s.endOverflowMenuFrame()
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { render(setTheme(false)) })
 			}, 800, 500)
 			if route == "skill-preview" {
 				tester.Frame()
@@ -388,7 +386,7 @@ func TestMarkdownLivePreviewAcceptanceOtherReadersRemainReadonly(t *testing.T) {
 				if tester.HasText("更多属性") {
 					t.Error("skill preview still has additional properties toggle")
 				}
-				if maxX := state.readonlyReader.previewScroll.MaxX; maxX > 1 {
+				if maxX := state.readonlyReader.previewScroll.MaxX(); maxX > 1 {
 					t.Errorf("skill properties overflow the preview by %.1f points", maxX)
 				}
 				captureDesktopTestFrame(t, tester, "markdown-other-reader-readonly-skill-preview")
@@ -409,12 +407,12 @@ func TestMarkdownLivePreviewAcceptanceOtherReadersRemainReadonly(t *testing.T) {
 				captureDesktopTestFrame(t, tester, "markdown-other-reader-readonly-"+route)
 				return
 			}
-			tester.SetSize(360, 500)
+			tester.Resize(360, 500)
 			tester.Frame()
 			tester.Frame()
 			label, labelFound := tester.Find("description")
 			value, valueFound := tester.Find(skillDescription)
-			if !labelFound || !valueFound || value.Y < label.Y+label.H || state.readonlyReader.previewScroll.MaxX > 1 {
+			if !labelFound || !valueFound || value.Y < label.Y+label.H || state.readonlyReader.previewScroll.MaxX() > 1 {
 				t.Fatal("skill properties did not stack and wrap in the narrow preview", label, value)
 			}
 			captureDesktopTestFrame(t, tester, "markdown-other-reader-readonly-skill-preview-narrow")
@@ -438,10 +436,8 @@ func TestMarkdownReadingReadonlyPreviewWrapsWhileSourceScrolls(t *testing.T) {
 	s := &app{}
 	state := newReadonlyMarkdownState("reading-layout", source, nil)
 	t.Cleanup(func() { closeMarkdownPreviewState(state) })
-	tester := ui.NewTester(func(c *ui.Context) {
-		s.beginOverflowMenuFrame()
-		ui.Column(c).Fill().Children(func() { s.renderReadonlyMarkdownReader(c, setTheme(c, false), state) })
-		s.endOverflowMenuFrame()
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderReadonlyMarkdownReader(setTheme(false), state) })
 	}, 1440, 680)
 	tester.SetLocale("zh-Hans")
 	tester.Frame()
@@ -451,17 +447,17 @@ func TestMarkdownReadingReadonlyPreviewWrapsWhileSourceScrolls(t *testing.T) {
 	}
 	captureDesktopTestFrame(t, tester, "markdown-reading-wide")
 
-	tester.SetSize(420, 680)
+	tester.Resize(420, 680)
 	tester.Frame()
 	narrow, ok := tester.Find(paragraph)
-	if !ok || narrow.X+narrow.W > 420 || narrow.H <= wide.H || state.readonlyReader.previewScroll.MaxX > 1 {
-		t.Fatalf("narrow preview did not wrap immediately: %+v, found=%t, horizontal overflow=%v", narrow, ok, state.readonlyReader.previewScroll.MaxX)
+	if !ok || narrow.X+narrow.W > 420 || narrow.H <= wide.H || state.readonlyReader.previewScroll.MaxX() > 1 {
+		t.Fatalf("narrow preview did not wrap immediately: %+v, found=%t, horizontal overflow=%v", narrow, ok, state.readonlyReader.previewScroll.MaxX())
 	}
 	captureDesktopTestFrame(t, tester, "markdown-reading-narrow")
 
 	setReadonlyMarkdownSourceMode(state, true)
 	tester.Frame()
-	if state.readonlyReader.sourceScroll.MaxX <= 1 || state.doc.Source() != source {
+	if state.readonlyReader.sourceScroll.MaxX() <= 1 || state.doc.Source() != source {
 		t.Fatal("source view lost horizontal scrolling or changed the document")
 	}
 }
@@ -486,7 +482,13 @@ func TestPrepareMarkdownLivePreviewNativeSmokeHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths := storage.NewPaths(home)
-	taskRoot := filepath.Join(home, "tasks")
+	taskRoot := filepath.Join(filepath.Dir(home), "native-smoke-tasks")
+	if err := os.MkdirAll(filepath.Dir(taskRoot), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(taskRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
 	taskPath := filepath.Join(taskRoot, "markdown-native-smoke")
 	if err := os.MkdirAll(taskPath, 0700); err != nil {
 		t.Fatal(err)

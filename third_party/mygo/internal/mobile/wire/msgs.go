@@ -81,14 +81,18 @@ const (
 	CallAccessibilityChanged   = 75
 	CallAnnounce               = 76
 	CallShowMenu               = 77
-	CallSetBackAvailable       = 78
-	CallShowMagnifier          = 79
-	CallHideMagnifier          = 80
-	CallTextMetrics            = 81
-	CallMeasureText            = 82
-	CallTextAdvances           = 83
-	CallDrawText               = 84
-	CallRegisterFont           = 85
+	CallHideMenu               = 78
+	CallSetBackAvailable       = 79
+	CallShowMagnifier          = 80
+	CallHideMagnifier          = 81
+	CallTextMetrics            = 82
+	CallMeasureText            = 83
+	CallTextAdvances           = 84
+	CallMeasureTextRun         = 85
+	CallDrawText               = 86
+	CallRegisterFont           = 87
+	CallSetFrameRate           = 88
+	CallSetTabTitle            = 89
 )
 
 // Numbers of events.
@@ -309,23 +313,24 @@ func (*Log) Wait() bool { return false }
 
 // CreateWindow is the screen's content: a web view, or a surface for native UI.
 type CreateWindow struct {
-	ID              int
-	Surface         bool
-	OwnScene        bool
-	Background      int
-	HasBackground   bool
-	Schemes         []string
-	Scripts         []string
-	ScriptFlags     []string
-	UserAgent       string
-	UserAgentSuffix string
-	Inspectable     bool
-	Autoplay        bool
-	SwipeNavigation bool
-	PinchZoom       bool
-	Parent          int
-	ViewType        string
-	ViewArgs        string
+	ID                     int
+	Surface                bool
+	OwnScene               bool
+	Background             int
+	HasBackground          bool
+	Schemes                []string
+	Scripts                []string
+	ScriptFlags            []string
+	UserAgent              string
+	UserAgentSuffix        string
+	Inspectable            bool
+	Autoplay               bool
+	SwipeNavigation        bool
+	PinchZoom              bool
+	NoBackgroundThrottling bool
+	Parent                 int
+	ViewType               string
+	ViewArgs               string
 }
 
 func (m *CreateWindow) Encode(w *Writer) {
@@ -344,6 +349,7 @@ func (m *CreateWindow) Encode(w *Writer) {
 	w.Bool(m.Autoplay)
 	w.Bool(m.SwipeNavigation)
 	w.Bool(m.PinchZoom)
+	w.Bool(m.NoBackgroundThrottling)
 	w.Int(m.Parent)
 	w.String(m.ViewType)
 	w.String(m.ViewArgs)
@@ -560,6 +566,7 @@ type PushWindow struct {
 	Child    int
 	Title    string
 	Animated bool
+	HideTabs bool
 }
 
 func (m *PushWindow) Encode(w *Writer) {
@@ -568,6 +575,7 @@ func (m *PushWindow) Encode(w *Writer) {
 	w.Int(m.Child)
 	w.String(m.Title)
 	w.Bool(m.Animated)
+	w.Bool(m.HideTabs)
 }
 
 // Wait reports whether the caller waits for the host to run it.
@@ -587,11 +595,12 @@ func (m *PopWindow) Encode(w *Writer) {
 // Wait reports whether the caller waits for the host to run it.
 func (*PopWindow) Wait() bool { return false }
 
-// SetStack is a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming.
+// SetStack is a router's pages as the window's stack of screens, its first page and those deeper (Titles, told apart by Keys): the screens of the keys the stack shows stay, the others are pushed, popped or replaced; none take the stack away. HideTabs tells, per screen, that the bar of tabs hides while it shows. Answered once the screen going out of sight holds what the surface shows, as the surface is about to show the page coming.
 type SetStack struct {
-	ID     int
-	Titles []string
-	Keys   []string
+	ID       int
+	Titles   []string
+	Keys     []string
+	HideTabs []bool
 }
 
 func (m *SetStack) Encode(w *Writer) {
@@ -599,6 +608,7 @@ func (m *SetStack) Encode(w *Writer) {
 	w.Int(m.ID)
 	w.Strings(m.Titles)
 	w.Strings(m.Keys)
+	w.Bools(m.HideTabs)
 }
 
 // Wait reports whether the caller waits for the host to run it.
@@ -1528,6 +1538,19 @@ func (m *ShowMenu) Encode(w *Writer) {
 // Wait reports whether the caller waits for the host to run it.
 func (*ShowMenu) Wait() bool { return false }
 
+// HideMenu is takes the edit menu of ShowMenu away.
+type HideMenu struct {
+	ID int
+}
+
+func (m *HideMenu) Encode(w *Writer) {
+	w.Uvarint(CallHideMenu)
+	w.Int(m.ID)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*HideMenu) Wait() bool { return false }
+
 // SetBackAvailable is whether the content takes the system's back.
 type SetBackAvailable struct {
 	ID int
@@ -1673,7 +1696,44 @@ func (m *TextAdvancesReply) Decode(r *Reader) {
 	m.Advances = r.Floats()
 }
 
-// DrawText is draws Text in white at Scale pixels per DIP, its pen DX pixels right of a pixel's edge: its ink's box from the pen and its pixels, a byte of coverage each, or premultiplied RGBA when Color.
+// MeasureTextRun is how wide Text's UTF-16 units [Start, End) are laid out within the whole of Text, right to left if RTL, as a TextView measures a span (getRunAdvance).
+type MeasureTextRun struct {
+	Family string
+	Size   float64
+	Weight int
+	Italic bool
+	NoKern bool
+	Text   string
+	Start  int
+	End    int
+	RTL    bool
+}
+
+func (m *MeasureTextRun) Encode(w *Writer) {
+	w.Uvarint(CallMeasureTextRun)
+	w.String(m.Family)
+	w.Float(m.Size)
+	w.Int(m.Weight)
+	w.Bool(m.Italic)
+	w.Bool(m.NoKern)
+	w.String(m.Text)
+	w.Int(m.Start)
+	w.Int(m.End)
+	w.Bool(m.RTL)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*MeasureTextRun) Wait() bool { return true }
+
+type MeasureTextRunReply struct {
+	Width float64
+}
+
+func (m *MeasureTextRunReply) Decode(r *Reader) {
+	m.Width = r.Float()
+}
+
+// DrawText is draws Text in white at Scale pixels per DIP, its pen DX pixels right of a pixel's edge: its ink's box from the pen and its pixels, a byte of coverage each, or premultiplied RGBA when Color. When End > 0, only its UTF-16 units [Start, End), laid out within the whole, right to left if RTL (drawTextRun), from the pen at their left.
 type DrawText struct {
 	Family string
 	Size   float64
@@ -1682,6 +1742,9 @@ type DrawText struct {
 	Text   string
 	Scale  float64
 	DX     float64
+	Start  int
+	End    int
+	RTL    bool
 }
 
 func (m *DrawText) Encode(w *Writer) {
@@ -1693,6 +1756,9 @@ func (m *DrawText) Encode(w *Writer) {
 	w.String(m.Text)
 	w.Float(m.Scale)
 	w.Float(m.DX)
+	w.Int(m.Start)
+	w.Int(m.End)
+	w.Bool(m.RTL)
 }
 
 // Wait reports whether the caller waits for the host to run it.
@@ -1740,6 +1806,38 @@ func (m *RegisterFontReply) Decode(r *Reader) {
 	m.Family = r.String()
 	m.Error = r.String()
 }
+
+// SetFrameRate is how many Frames a second come from now on while they follow each other, a whole fraction of the display's rate, or 0 for the display's own (platform.FrameRateSurface).
+type SetFrameRate struct {
+	ID  int
+	FPS float64
+}
+
+func (m *SetFrameRate) Encode(w *Writer) {
+	w.Uvarint(CallSetFrameRate)
+	w.Int(m.ID)
+	w.Float(m.FPS)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*SetFrameRate) Wait() bool { return false }
+
+// SetTabTitle is a tab's title, which the bar shows.
+type SetTabTitle struct {
+	ID    int
+	Index int
+	Title string
+}
+
+func (m *SetTabTitle) Encode(w *Writer) {
+	w.Uvarint(CallSetTabTitle)
+	w.Int(m.ID)
+	w.Int(m.Index)
+	w.String(m.Title)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*SetTabTitle) Wait() bool { return false }
 
 // ReadyEvent is the app finished launching.
 type ReadyEvent struct {

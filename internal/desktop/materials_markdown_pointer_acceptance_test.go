@@ -2,13 +2,8 @@ package desktop
 
 import (
 	"fmt"
-	"image"
 	"strings"
 	"testing"
-
-	"silverwing-go/internal/editor"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // Exercise the production Options.Code Mermaid renderer through the complete
@@ -26,28 +21,7 @@ func TestMaterialsMarkdownPointerMermaidRevealsWholeSource(t *testing.T) {
 					source := "# 点击图表验收\n\n" + fence + ending.text
 					s, _, _, tester := markdownLiveAcceptanceFixture(t, source, width == 620, width)
 					state := focusMarkdownLiveAcceptance(t, s, tester)
-					var part editor.Part
-					for _, candidate := range state.doc.Parts() {
-						if candidate.Kind == editor.PartMermaid {
-							part = candidate
-							break
-						}
-					}
-					if part.ID == 0 {
-						t.Fatal("fixture did not parse the Mermaid fence")
-					}
-					if previous := state.diagrams[part.ID]; previous != nil && previous.cancel != nil {
-						previous.cancel()
-					}
-					code := editor.FindFence(part.Source).Code(part.Source)
-					key := code
-					if s.dark {
-						key += "\x00dark"
-					}
-					state.diagrams[part.ID] = &markdownDiagramState{
-						key: key, source: code,
-						bitmap: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 240, 72))),
-					}
+					markdownStabilityAcceptanceDiagram(t, s, state, 240, 72)
 					state.live.SetSelection(2, 2)
 					tester.Frame()
 					live, buffer, version := state.live, state.live.Buffer(), state.live.Buffer().Version()
@@ -55,13 +29,12 @@ func TestMaterialsMarkdownPointerMermaidRevealsWholeSource(t *testing.T) {
 					if !ok || bounds.W <= 0 || bounds.H <= 0 {
 						t.Fatalf("production Mermaid target missing: %+v texts=%q", bounds, tester.Texts())
 					}
-					x, y := bounds.X+bounds.W/2, bounds.Y+bounds.H/2
-					tester.Press(x, y)
-					tester.Release(x, y)
+					pointer := bounds.Center()
+					tester.ClickAt(pointer)
 					a, z := live.Selection()
 					start := strings.Index(source, fence)
 					end := start + len(fence)
-					t.Logf("production pointer target=%q position=(%.1f,%.1f) selection=[%d,%d] fence=[%d,%d)", target, x, y, a, z, start, end)
+					t.Logf("production pointer target=%q position=(%.1f,%.1f) selection=[%d,%d] fence=[%d,%d)", target, pointer.X, pointer.Y, a, z, start, end)
 					if a != z || a < start || a >= end {
 						t.Fatalf("Mermaid pointer selected outside fence: [%d,%d], fence [%d,%d)", a, z, start, end)
 					}

@@ -2,12 +2,14 @@ package desktop
 
 import (
 	_ "embed"
+	"reflect"
 	"strings"
 	"sync"
 
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -19,72 +21,105 @@ var dragonQAIconBitmap = sync.OnceValue(func() *ui.Bitmap {
 	return bitmap
 })
 
-func dragonQAIconButton(c *ui.Context, p palette) ui.Element {
-	button := ui.ButtonBase(c.Key("task-dragon-qa")).Width(34).Height(34).Radius(20).Center().Label("青龙提测").Tooltip("青龙提测")
-	if button.Hovered() {
-		button.Background(p.soft)
-	}
+func dragonQAIconButton(p palette) ui.Element {
+	button := ui.ButtonBase().Key("task-dragon-qa").Style(
+		style.Width(34), style.Height(34), style.Radius(20), style.Align(style.Center), style.Justify(style.Center),
+		style.Hover(style.Background(p.soft)),
+	).Label("青龙提测").Tooltip("青龙提测")
 	if bitmap := dragonQAIconBitmap(); bitmap != nil {
 		button.Children(func() {
-			ui.Image(c, bitmap).Size(28, 28).Fit(ui.Contain)
+			ui.Image(bitmap).Fit(ui.Contain).Style(style.Width(28), style.Height(28))
 		})
 	}
 	return button
 }
 
-func (s *app) renderDragonQADialog(c *ui.Context, p palette) {
+func (s *app) renderDragonQADialog(p palette) {
 	state := s.taskUnit.state.dragonQA
 	if !s.dragonQACurrent(state) {
 		s.taskUnit.state.dragonQA = nil
 		return
 	}
-	running := s.taskUnit.state.dragonQAJobs[state.scope]
-	ui.DialogBase(c.Key("dragon-qa-dialog"), &state.open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.34))
-		w, h := c.Size()
-		panel.Width(min(560, w-32)).MaxHeight(h-32).Padding(18).Gap(14).
-			Background(p.surface).Border(1, p.line).Radius(14)
-		panel.Children(func() {
-			label(c, "青龙提测", 18, p.text).FontWeight(600)
-			ui.Scroll(c).FillWidth().MinHeight(0).MaxHeight(max(96, h-156)).Gap(12).Children(func() {
-				s.renderDragonQAContent(c, p, state, running)
-				if running != nil {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Spinner(c).Size(16, 16).TextColor(p.blue)
-						label(c, dragonQAProgressLabel(running.kind, state.result.Phase), 13, p.muted).Wrap()
+	c := ui.Current()
+	size := c.Size()
+	changes := s.desktopState().changes
+	open := ui.NewSignal(true)
+	ui.Watch(func() bool {
+		changes.Get()
+		return open.Get() && s.dragonQACurrent(state)
+	}, func(visible, _ bool) {
+		if !visible && s.taskUnit.state.dragonQA == state {
+			open.Set(false)
+			state.open = false
+			s.taskUnit.state.dragonQA = nil
+			s.refreshDesktop()
+		}
+	})
+	job := func() *dragonQARunningJob {
+		changes.Get()
+		return s.taskUnit.state.dragonQAJobs[state.scope]
+	}
+	type contentKey struct {
+		loaded  bool
+		running *dragonQARunningJob
+		result  application.DragonQAState
+	}
+	content := ui.NewMemoFunc(func() contentKey {
+		return contentKey{loaded: state.loaded, running: job(), result: state.result}
+	}, func(a, b contentKey) bool { return reflect.DeepEqual(a, b) })
+	failure := func() string {
+		changes.Get()
+		if !state.loaded || state.err != state.result.Message && state.err != state.result.CommentError {
+			return state.err
+		}
+		return ""
+	}
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.34)))
+		panel.Key("dragon-qa-dialog").Style(
+			style.Width(func() float32 { return max(1, min(560, size.Get().Width-32)) }),
+			style.MaxHeight(func() float32 { return max(1, size.Get().Height-32) }),
+			style.Padding(18), style.Gap(14), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(14),
+		).Children(func() {
+			label("青龙提测", 18, p.text).Style(style.FontWeight(600))
+			ui.ScrollView().Style(style.Width(style.Fill), style.MinHeight(0), style.Gap(12),
+				style.MaxHeight(func() float32 { return max(96, size.Get().Height-156) }),
+			).Children(func() {
+				ui.Dynamic(func() { s.renderDragonQAContent(p, state, content.Get().running) })
+				ui.Show(func() bool { return job() != nil }, func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						ui.Spinner().Style(style.Width(16), style.Height(16), style.TextColor(p.blue))
+						ui.Text(func() string {
+							if running := job(); running != nil {
+								return dragonQAProgressLabel(running.kind, state.result.Phase)
+							}
+							return ""
+						}).Style(style.FontSize(13), style.TextColor(p.muted), style.Wrap(true))
 					})
-				}
-				if state.err != "" && (!state.loaded || state.err != state.result.Message && state.err != state.result.CommentError) {
-					label(c, state.err, 13, p.danger).Wrap()
-				}
+				})
+				ui.Show(func() bool { return failure() != "" }, func() {
+					ui.Text(failure).Style(style.FontSize(13), style.TextColor(p.danger), style.Wrap(true))
+				})
 			})
-			ui.Row(c).FillWidth().Shrink(0).Gap(8).Justify(ui.End).Children(func() {
-				if toolButtonWithEnabled(c, "dragon-qa-close", "关闭", p, false, true) {
-					state.open = false
-				}
-				if running != nil {
-					return
-				}
-				switch {
-				case !state.loaded && state.err != "":
-					if toolButtonWithEnabled(c, "dragon-qa-load", "重新读取状态", p, true, true) {
-						s.requestDragonQAJob(state, dragonQALoad, "")
-					}
-				case state.canEdit():
-					if toolButtonWithEnabled(c, "dragon-qa-submit", "提交提测", p, true, state.canSubmit()) {
-						s.requestDragonQAJob(state, dragonQASubmit, "")
-					}
-				case state.canCheckApproval():
-					if toolButtonWithEnabled(c, "dragon-qa-check", "核查审批", p, true, true) {
-						s.requestDragonQAJob(state, dragonQACheck, "")
-					}
-				}
+			ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(8), style.Justify(style.End)).Children(func() {
+				toolButton("dragon-qa-close", "关闭", p, false).OnClick(func() { open.Set(false) })
+				ui.Show(func() bool { return job() == nil }, func() {
+					ui.Show(func() bool { changes.Get(); return !state.loaded && state.err != "" }, func() {
+						toolButton("dragon-qa-load", "重新读取状态", p, true).OnClick(func() { s.requestDragonQAJob(state, dragonQALoad, "") })
+					})
+					ui.Show(func() bool { changes.Get(); return state.canEdit() }, func() {
+						reactiveToolButton("dragon-qa-submit", "提交提测", p, true, func() bool {
+							changes.Get()
+							return state.canSubmit()
+						}).OnClick(func() { s.requestDragonQAJob(state, dragonQASubmit, "") })
+					})
+					ui.Show(func() bool { changes.Get(); return state.canCheckApproval() }, func() {
+						toolButton("dragon-qa-check", "核查审批", p, true).OnClick(func() { s.requestDragonQAJob(state, dragonQACheck, "") })
+					})
+				})
 			})
 		})
 	})
-	if !state.open {
-		s.taskUnit.state.dragonQA = nil
-	}
 }
 
 func dragonQAProgressLabel(job dragonQAJob, phase string) string {
@@ -101,13 +136,13 @@ func dragonQAProgressLabel(job dragonQAJob, phase string) string {
 	}
 }
 
-func (s *app) renderDragonQAContent(c *ui.Context, p palette, state *dragonQAViewState, running *dragonQARunningJob) {
+func (s *app) renderDragonQAContent(p palette, state *dragonQAViewState, running *dragonQARunningJob) {
 	if !state.loaded {
 		return
 	}
 	switch {
 	case state.result.Phase == application.DragonQAApproved:
-		s.renderDragonQAReceipt(c, p, state, running != nil)
+		s.renderDragonQAReceipt(p, state, running != nil)
 	case running != nil && running.kind == dragonQASubmit:
 		return
 	case state.canCheckApproval():
@@ -115,98 +150,103 @@ func (s *app) renderDragonQAContent(c *ui.Context, p palette, state *dragonQAVie
 		if state.result.Phase == application.DragonQASubmitting {
 			title = "审批正在提交"
 		}
-		label(c, title, 15, p.amber).FontWeight(600)
+		label(title, 15, p.amber).Style(style.FontWeight(600))
 		if state.result.Message != "" {
-			label(c, state.result.Message, 13, p.muted).Wrap()
+			label(state.result.Message, 13, p.muted).Style(style.Wrap(true))
 		}
-		s.renderDragonQACandidates(c, p, state, running != nil)
+		s.renderDragonQACandidates(p, state, running != nil)
 	case state.canEdit():
-		renderDragonQAForm(c, p, state)
+		s.renderDragonQAForm(p, state)
 	default:
-		label(c, "当前提测状态无法识别，请关闭后重新读取。", 13, p.danger).Wrap()
+		label("当前提测状态无法识别，请关闭后重新读取。", 13, p.danger).Style(style.Wrap(true))
 	}
 }
 
-func renderDragonQAForm(c *ui.Context, p palette, state *dragonQAViewState) {
+func (s *app) renderDragonQAForm(p palette, state *dragonQAViewState) {
 	if state.result.Phase == application.DragonQAFailed && state.result.Message != "" {
-		label(c, state.result.Message, 13, p.danger).Wrap()
+		label(state.result.Message, 13, p.danger).Style(style.Wrap(true))
 	}
-	ui.Column(c).FillWidth().Gap(5).Children(func() {
-		label(c, "Meego 需求链接", 13, p.text).FontWeight(500)
-		ui.TextInput(c.Key("dragon-qa-requirement"), &state.result.RequirementURL).ReadOnly(true).
-			FillWidth().Height(34).Padding(0, 10).Background(p.soft).Border(1, p.line).Radius(7).Label("Meego 需求链接")
+	ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+		label("Meego 需求链接", 13, p.text).Style(style.FontWeight(500))
+		ui.TextInput(ui.NewSignal(state.result.RequirementURL)).ReadOnly(true).Key("dragon-qa-requirement").
+			Style(style.Width(style.Fill), style.Height(34), style.Padding(0, 10), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(7)).Label("Meego 需求链接")
 		if domain.ParseFeishuWorkItemLink(state.result.RequirementURL) == nil {
-			label(c, "请先在任务中关联有效的 Meego 需求链接。", 12, p.amber).Wrap()
+			label("请先在任务中关联有效的 Meego 需求链接。", 12, p.amber).Style(style.Wrap(true))
 		}
 	})
-	ui.Column(c).FillWidth().Gap(5).Children(func() {
-		label(c, "提测服务", 13, p.text).FontWeight(500)
+	ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+		label("提测服务", 13, p.text).Style(style.FontWeight(500))
 		if len(state.choices) == 0 {
-			label(c, "请先为任务添加服务。", 12, p.amber).Wrap()
+			label("请先为任务添加服务。", 12, p.amber).Style(style.Wrap(true))
 		}
 		for i := range state.choices {
 			choice := &state.choices[i]
-			ui.Checkbox(c.Key("dragon-qa-service-"+choice.service.ID), &choice.selected, "").
-				FillWidth().Padding(6, 8).Gap(8).AlignItems(ui.Center).
-				Background(p.soft).Radius(7).Label("提测服务 " + choice.service.Name).
-				Children(func() { label(c, choice.service.Name, 13, p.text).Wrap() })
+			checked := ui.NewSignal(choice.selected)
+			ui.Checkbox(checked, "").Key("dragon-qa-service-"+choice.service.ID).OnChange(func() {
+				choice.selected = checked.Peek()
+				s.refreshDesktop()
+			}).
+				Style(style.Width(style.Fill), style.Padding(6, 8), style.Gap(8), style.Align(style.Center), style.Background(p.soft), style.Radius(7)).Label("提测服务 " + choice.service.Name).
+				Children(func() { label(choice.service.Name, 13, p.text).Style(style.Wrap(true)) })
 		}
 	})
-	ui.Column(c).FillWidth().Gap(5).Children(func() {
-		label(c, "备注（可选）", 13, p.text).FontWeight(500)
-		ui.TextArea(c.Key("dragon-qa-remark"), &state.remark).FillWidth().Height(70).Padding(8, 10).
-			Background(p.surface).Border(1, p.line).Radius(7).Label("提测备注")
+	ui.Column().Style(style.Width(style.Fill), style.Gap(5)).Children(func() {
+		label("备注（可选）", 13, p.text).Style(style.FontWeight(500))
+		remark := ui.NewSignal(state.remark)
+		ui.TextArea(remark).OnChange(func() { state.remark = remark.Peek() }).Key("dragon-qa-remark").Style(style.Width(style.Fill), style.Height(70), style.Padding(8, 10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(7)).Label("提测备注")
 	})
-	ui.Checkbox(c.Key("dragon-qa-sync-comment"), &state.syncComment, "同步审批链接到 Meego 需求评论").
-		FillWidth().Padding(4, 0).Gap(8).AlignItems(ui.Center)
+	syncComment := ui.NewSignal(state.syncComment)
+	ui.Checkbox(syncComment, "同步审批链接到 Meego 需求评论").OnChange(func() { state.syncComment = syncComment.Peek() }).Key("dragon-qa-sync-comment").
+		Style(style.Width(style.Fill), style.Padding(4, 0), style.Gap(8), style.Align(style.Center))
 }
 
-func (s *app) renderDragonQACandidates(c *ui.Context, p palette, state *dragonQAViewState, busy bool) {
+func (s *app) renderDragonQACandidates(p palette, state *dragonQAViewState, busy bool) {
 	if len(state.result.Candidates) == 0 {
 		return
 	}
 	if state.result.Message == "" {
-		label(c, "请查看候选审批，确认它是否由本次提测创建。", 13, p.text).Wrap()
+		label("请查看候选审批，确认它是否由本次提测创建。", 13, p.text).Style(style.Wrap(true))
 	}
 	for _, item := range state.result.Candidates {
-		ui.Column(c.Key("dragon-qa-candidate-" + item.ApprovalID)).FillWidth().Gap(5).Padding(9).
-			Background(p.soft).Radius(7).Children(func() {
-			label(c, "审批 "+item.ApprovalID, 13, p.text).FontWeight(500)
+		ui.Column().Key("dragon-qa-candidate-"+item.ApprovalID).Style(style.Width(style.Fill), style.Gap(5), style.Padding(9), style.Background(p.soft), style.Radius(7)).Children(func() {
+			label("审批 "+item.ApprovalID, 13, p.text).Style(style.FontWeight(500))
 			if item.CreatedAt != "" {
-				label(c, "提交于 "+item.CreatedAt, 12, p.muted).Wrap()
+				label("提交于 "+item.CreatedAt, 12, p.muted).Style(style.Wrap(true))
 			}
 			if len(item.Apps) > 0 {
-				label(c, "应用 "+strings.Join(item.Apps, "、"), 12, p.muted).Wrap()
+				label("应用 "+strings.Join(item.Apps, "、"), 12, p.muted).Style(style.Wrap(true))
 			}
-			ui.Row(c).Gap(8).Wrap().Children(func() {
+			ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
 				openable := dragonQACanOpenURL(item.ApprovalURL)
-				if toolButtonWithEnabled(c, "dragon-qa-candidate-open", "打开候选审批", p, false, openable) {
-					s.openDragonQALink(c, state, item.ApprovalURL)
-				}
-				if toolButtonWithEnabled(c, "dragon-qa-candidate-confirm", "确认为本次审批", p, false, !busy && openable) {
+				toolButtonWithEnabled("dragon-qa-candidate-open", "打开候选审批", p, false, openable).OnClick(func() {
+					s.openDragonQALink(state, item.ApprovalURL)
+				})
+				toolButtonWithEnabled("dragon-qa-candidate-confirm", "确认为本次审批", p, false, !busy && openable).OnClick(func() {
 					s.requestDragonQAJob(state, dragonQACheck, item.ApprovalID)
-				}
+				})
 			})
 		})
 	}
 }
 
-func (s *app) renderDragonQAReceipt(c *ui.Context, p palette, state *dragonQAViewState, busy bool) {
-	label(c, "提测审批已创建", 15, p.green).FontWeight(600)
-	ui.Column(c).FillWidth().Gap(7).Padding(11).Background(p.soft).Radius(8).Children(func() {
+func (s *app) renderDragonQAReceipt(p palette, state *dragonQAViewState, busy bool) {
+	c := ui.Current()
+	label("提测审批已创建", 15, p.green).Style(style.FontWeight(600))
+	ui.Column().Style(style.Width(style.Fill), style.Gap(7), style.Padding(11), style.Background(p.soft), style.Radius(8)).Children(func() {
 		link := state.result.ApprovalURL
 		if link == "" {
-			label(c, "暂未读取到审批链接。", 13, p.muted).Wrap()
+			label("暂未读取到审批链接。", 13, p.muted).Style(style.Wrap(true))
 			return
 		}
-		label(c, link, 13, p.text).Wrap()
-		ui.Row(c).Gap(8).Wrap().Children(func() {
-			if toolButtonWithEnabled(c, "dragon-qa-open-link", "打开审批", p, false, dragonQACanOpenURL(link)) {
-				s.openDragonQALink(c, state, link)
-			}
-			if toolButtonWithEnabled(c, "dragon-qa-copy-link", "复制链接", p, false, true) {
-				s.copyTextToClipboard(c.Services(), link, "已复制提测审批链接")
-			}
+		label(link, 13, p.text).Style(style.Wrap(true))
+		ui.Row().Style(style.Gap(8), style.Wrap(true)).Children(func() {
+			toolButtonWithEnabled("dragon-qa-open-link", "打开审批", p, false, dragonQACanOpenURL(link)).OnClick(func() {
+				s.openDragonQALink(state, link)
+			})
+			toolButtonWithEnabled("dragon-qa-copy-link", "复制链接", p, false, true).OnClick(func() {
+				s.copyTextToClipboard(c, link, "已复制提测审批链接")
+				s.refreshDesktop()
+			})
 		})
 	})
 	status, color := "未同步", p.muted
@@ -220,21 +260,21 @@ func (s *app) renderDragonQAReceipt(c *ui.Context, p palette, state *dragonQAVie
 	case application.DragonQACommentUnknown:
 		status, color = "发送结果待核对", p.amber
 	}
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Wrap().Children(func() {
-		label(c, "Meego 评论", 13, p.text).FontWeight(500)
-		label(c, status, 13, color)
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(8), style.Wrap(true)).Children(func() {
+		label("Meego 评论", 13, p.text).Style(style.FontWeight(500))
+		label(status, 13, color)
 		if state.canRetryComment() {
 			actionLabel := "补发评论"
 			if state.result.CommentStatus == application.DragonQACommentUnknown {
 				actionLabel = "核对评论"
 			}
-			if toolButtonWithEnabled(c, "dragon-qa-retry-comment", actionLabel, p, false, !busy) {
+			toolButtonWithEnabled("dragon-qa-retry-comment", actionLabel, p, false, !busy).OnClick(func() {
 				s.requestDragonQAJob(state, dragonQAComment, "")
-			}
+			})
 		}
 	})
 	if state.result.CommentError != "" {
-		label(c, state.result.CommentError, 13, color).Wrap()
+		label(state.result.CommentError, 13, color).Style(style.Wrap(true))
 	}
 }
 
@@ -242,10 +282,12 @@ func dragonQACanOpenURL(link string) bool {
 	return ui.SafeToOpen(link) && domain.IsHTTPURL(link)
 }
 
-func (s *app) openDragonQALink(c *ui.Context, state *dragonQAViewState, link string) {
+func (s *app) openDragonQALink(state *dragonQAViewState, link string) {
+	c := ui.Current()
 	c.OpenURLThen(link, func(err error) {
 		if err != nil && s.dragonQACurrent(state) {
 			state.err = "浏览器未能打开审批链接。"
+			s.refreshDesktop()
 		}
 	})
 }

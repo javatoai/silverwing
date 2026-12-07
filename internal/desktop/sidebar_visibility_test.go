@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/domain"
 )
@@ -52,8 +53,8 @@ func TestSidebarVisibilityCombinationsAndBottomGrouping(t *testing.T) {
 					if s.page != "requirements" {
 						t.Fatal("hiding a navigation entry disabled an existing view")
 					}
-					tester := ui.NewTester(func(c *ui.Context) {
-						ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() { s.sidebar(c, setTheme(c, false), compact) })
+					tester := ui.NewTester(func() {
+						ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() { s.sidebar(setTheme(false), compact) })
 					}, 220, 760)
 					previousBottom := ui.Rect{}
 					for _, item := range items {
@@ -79,20 +80,34 @@ func TestSidebarSettingsLayoutAndSaveFailure(t *testing.T) {
 	for _, width := range []int{960, 1440} {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d-dark-%t", width, dark), func(t *testing.T) {
-				s := newApp(nil, Options{Page: "settings", CapturePath: "isolated-sidebar-settings"})
-				s.loading, s.dark = false, dark
 				config := domain.DefaultAppConfig()
 				genbuEnabled := true
 				config.OptionalCLIs.Genbu = &genbuEnabled
 				encoded, _ := json.Marshal(config)
-				s.settingsUnit.state.configJSON = string(encoded)
-				seedPlatformConnectionsForDesktopTest(s, true, false)
-				s.settingsUnit.state.settingsTab, s.settingsUnit.state.settingsPage = "外观与交互", "tool-visibility"
-				tester := ui.NewTester(func(c *ui.Context) {
-					ui.Column(c).Fill().Padding(24).Gap(16).Children(func() { s.settingsNavigation(c, setTheme(c, dark)) })
-				}, width, 900)
-				for _, name := range []string{"侧边栏展示", "需求", "研发工具", "生产发布", "服务"} {
+				settingsApp := func() *app {
+					s := newApp(nil, Options{Page: "settings", CapturePath: "isolated-sidebar-settings"})
+					s.loading, s.dark = false, dark
+					s.settingsUnit.state.configJSON = string(encoded)
+					seedPlatformConnectionsForDesktopTest(s, true, false)
+					s.settingsUnit.state.settingsTab, s.settingsUnit.state.settingsPage = "外观与导航", "tool-visibility"
+					return s
+				}
+				s := settingsApp()
+				tester := ui.NewTester(func() {
+					s.desktopState()
+					s.mountSettingsView()
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(24), style.Gap(16)).Children(func() { s.settingsNavigation(setTheme(dark)) })
+				}, float32(width), 900)
+				for _, name := range []string{"侧边栏展示", "需求", "研发工具", "生产发布", "服务", "Codex 代理启动"} {
 					assertSettingsVisibleBounds(t, tester, name, width, 900)
+				}
+				services, _ := tester.Find("服务")
+				codex, _ := tester.Find("Codex 代理启动")
+				if codex.Y < services.Y+services.H || codex.X != services.X {
+					t.Fatal("Codex visibility switch is not below Services")
+				}
+				if codex, ok := tester.AccessByRole(ui.RoleSwitch, "Codex 代理启动"); !ok || !codex.Checked {
+					t.Fatal("Codex visibility switch is disabled by default")
 				}
 				if tester.HasText("任务和设置始终显示") {
 					t.Fatal("the sidebar explanation should be in its help tooltip")
@@ -114,13 +129,14 @@ func TestSidebarSettingsLayoutAndSaveFailure(t *testing.T) {
 				}
 				captureDesktopTestFrame(t, tester, fmt.Sprintf("sidebar-settings-%d-dark-%t", width, dark))
 				for _, compact := range []bool{false, true} {
-					shell := ui.NewTester(func(c *ui.Context) {
-						p := setTheme(c, dark)
-						ui.Row(c).Fill().AlignItems(ui.Stretch).Background(p.bg).Children(func() {
-							s.sidebar(c, p, compact)
-							ui.Column(c).Grow(1).MinWidth(0).Children(func() { s.settingsScreen(c, p) })
+					s := settingsApp()
+					shell := ui.NewTester(func() {
+						p := setTheme(dark)
+						ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch), style.Background(p.bg)).Children(func() {
+							s.sidebar(p, compact)
+							ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() { s.settingsScreen(p) })
 						})
-					}, width, 900)
+					}, float32(width), 900)
 					assertSettingsVisibleBounds(t, shell, "侧边栏展示", width, 900)
 					captureDesktopTestFrame(t, shell, fmt.Sprintf("sidebar-shell-%d-dark-%t-compact-%t", width, dark, compact))
 				}
@@ -137,7 +153,7 @@ func TestSidebarSettingsLayoutAndSaveFailure(t *testing.T) {
 					t.Fatal("failed save changed applied visibility")
 				}
 				tester.Frame()
-				if !*s.settingsUnit.state.settingsBoolInputs["sidebar-visibility-requirements"] {
+				if requirements, ok := tester.AccessByRole(ui.RoleSwitch, "需求"); !ok || !requirements.Checked {
 					t.Fatal("failed switch did not restore its applied value")
 				}
 				before := s.settingsUnit.state.configJSON
@@ -145,8 +161,9 @@ func TestSidebarSettingsLayoutAndSaveFailure(t *testing.T) {
 				next, _ := json.Marshal(config)
 				s.syncSettingsConfigInputs(before, string(next))
 				s.settingsUnit.state.configJSON = string(next)
+				s.publishSettingsView()
 				tester.Frame()
-				if *s.settingsUnit.state.settingsBoolInputs["sidebar-visibility-requirements"] {
+				if requirements, ok := tester.AccessByRole(ui.RoleSwitch, "需求"); !ok || requirements.Checked {
 					t.Fatal("successful configuration update did not refresh switch")
 				}
 			})

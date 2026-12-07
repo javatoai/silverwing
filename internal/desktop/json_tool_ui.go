@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -9,189 +10,351 @@ import (
 
 	"silverwing-go/internal/tools"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	codeeditor "github.com/egoist/mygo/ui/editor"
 )
 
-func (s *app) renderJSONTool(c *ui.Context, p palette, state *toolPageState) {
+type jsonToolPresentation struct {
+	status, tooltip                                string
+	chars, lines, matches                          int
+	projection                                     uint64
+	canAct, canFormat, canUndo, canRedo, canLocate bool
+}
+
+func (s *app) renderJSONTool(p palette, state *toolPageState) {
+	c := ui.Current()
+	e := &state.jsonEditor
 	s.pullJSONNativeInput(state)
 	state.syncJSONEditor()
-	c.OnShortcut(ui.Cmd, ui.KeyF, func() {
-		state.jsonEditor.finding = true
-		state.jsonEditor.findChanged = true
+	e.syncNative()
+	focusEditor := e.pendingSelection && e.pendingFocus
+	if e.pendingSelection {
+		e.selectNative(e.selectionStart, e.selectionEnd)
+		s.rememberJSONEditorSelection(state)
+		e.pendingSelection, e.pendingFocus = false, false
+	}
+	open, query, index := ui.NewSignal(e.finding), ui.NewSignal(e.findQuery), ui.NewSignal(e.findIndex)
+	var editor ui.Element
+	presentation := ui.NewSignal(s.currentJSONToolPresentation(state))
+	publishingFind := false
+	state.mountToolProjection(func() {
+		publishingFind = true
+		defer func() { publishingFind = false }()
+		if editor.Valid() {
+			s.updateJSONToolProjection(state, editor)
+		}
+		presentation.Set(s.currentJSONToolPresentation(state))
+		query.Set(e.findQuery)
+		index.Set(e.findIndex)
+		open.Set(e.finding)
 	})
-	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Gap(8).Children(func() {
-		ui.Row(c).Height(32).Shrink(0).Gap(6).Children(func() {
+	ui.Shortcut(ui.Cmd, ui.KeyF, func() {
+		e.finding, e.findChanged = true, true
+		s.publishDeveloperToolChange()
+	})
+	ui.Watch(func() struct {
+		open  bool
+		query string
+		index int
+	} {
+		return struct {
+			open  bool
+			query string
+			index int
+		}{open.Get(), query.Get(), index.Get()}
+	}, func(values, _ struct {
+		open  bool
+		query string
+		index int
+	}) {
+		if publishingFind || e.finding == values.open && e.findQuery == values.query && e.findIndex == values.index {
+			return
+		}
+		e.finding, e.findQuery, e.findIndex = values.open, values.query, values.index
+		e.findChanged = true
+		s.publishDeveloperToolChange()
+	})
+	e.native.OnInput = s.jsonNativeInput(state, c)
+	e.native.OnLimitExceeded = func() {
+		s.rejectJSONToolInput(state)
+		s.publishDeveloperToolChange()
+	}
+	e.native.OnCompositionChanged = func(active bool) {
+		if !active {
+			c.Post(s.publishDeveloperToolChange)
+		}
+	}
+	s.bindJSONEditorCommands(state, c)
+	ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Height(32), style.NoShrink(true), style.Gap(6)).Children(func() {
 			for _, operation := range []struct{ id, label string }{
 				{"format", "格式化"}, {"compact", "压缩"}, {"escape", "转义"}, {"unescape", "反转义"},
 			} {
-				if operation.id == "format" {
-					enabled := s.toolPrimaryActionEnabled(state, "JSON")
-					if toolButtonWithEnabled(c, "json-op-"+operation.id, operation.label, p, true, enabled) {
+				primary := operation.id == "format"
+				reactiveToolButton("json-op-"+operation.id, operation.label, p, primary, func() bool {
+					view := presentation.Get()
+					if primary {
+						return view.canFormat
+					}
+					return view.canAct
+				}).OnClick(func() {
+					s.pullJSONNativeInput(state)
+					if primary {
 						s.runDeveloperToolPrimaryAction(state, "JSON")
+					} else {
+						s.dispatchJSON(operation.id)
 					}
-				} else if toolButtonWithEnabled(c, "json-op-"+operation.id, operation.label, p, false, s.toolOperationEnabled(state, "tool.json")) {
-					s.dispatchJSON(operation.id)
-				}
+					s.publishDeveloperToolChange()
+				})
 			}
-			ui.Spacer(c)
+			ui.Spacer()
 		})
-		if state.jsonEditor.findQuery != state.jsonEditor.lastFindQuery {
-			state.jsonEditor.lastFindQuery = state.jsonEditor.findQuery
-			state.jsonEditor.findIndex = 0
-			state.jsonEditor.findChanged = true
-		}
-		matches := state.jsonEditor.sourceMatches.get(state.jsonSource, state.jsonEditor.findQuery)
-		if len(matches) == 0 {
-			state.jsonEditor.findIndex = 0
-		} else {
-			state.jsonEditor.findIndex = bounded(state.jsonEditor.findIndex, 0, len(matches)-1)
-		}
-		renderEditor := func() {
-			if state.jsonEditor.findChanged {
-				matches = state.jsonEditor.sourceMatches.get(state.jsonSource, state.jsonEditor.findQuery)
-				if len(matches) == 0 {
-					state.jsonEditor.findIndex = 0
-				} else if state.jsonEditor.finding {
-					state.jsonEditor.findIndex = bounded(state.jsonEditor.findIndex, 0, len(matches)-1)
-					match := matches[state.jsonEditor.findIndex]
-					revealJSONProjectionRange(state, match.start, match.end)
-					state.jsonEditor.setPendingSelectionWithoutFocus(projectedOffset(state.jsonEditor.projection, match.start), projectedOffset(state.jsonEditor.projection, match.end))
+		ui.Column().Key("json-tool-editor").Style(
+			style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Background(p.surface),
+			style.BorderWidth(1), style.BorderColor(p.line), style.Radius(12), style.Overflow(style.Clip),
+		).Children(func() {
+			s.renderJSONEditorToolbar(p, state, presentation, open, c.Size())
+			ui.FindBar(open, query, func() int { return presentation.Get().matches }, index)
+			ui.Divider()
+			ui.Row().Key("json-tool-editor-body").Style(style.Grow(1), style.MinHeight(0), style.Align(style.Stretch)).Children(func() {
+				s.renderJSONToolGutter(p, state, presentation)
+				editor = TextEditor(p, &e.native).Key("json-source-editor").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
+				if focusEditor {
+					editor.AutoFocus()
 				}
-				state.jsonEditor.findChanged = false
-			}
-			if state.jsonErrorLocatePending && !state.jsonValid {
-				start := state.jsonEditor.sourceIndex.errorRuneOffset(state.jsonErrorLine, state.jsonErrorColumn)
-				revealJSONProjectionRange(state, start, start+1)
-				state.jsonEditor.setPendingSourceSelection(start, min(start+1, state.jsonEditor.sourceIndex.runeCount()))
-				state.jsonErrorLocatePending = false
-			}
-			ui.Column(c.Key("json-tool-editor")).Grow(1).MinWidth(0).MinHeight(0).Background(p.surface).Border(1, p.line).Radius(12).Clip().Children(func() {
-				lineCount := state.jsonEditor.sourceIndex.lineCount()
-				ui.Row(c).Height(32).Shrink(0).Padding(0, 8).Gap(0).Background(p.soft).Children(func() {
-					label(c, "JSON", 12, p.text).FontWeight(500).Padding(0, 12, 0, 4)
-					width, _ := c.Size()
-					if width >= 560 {
-						label(c, fmt.Sprintf("%d 字符 · %d 行", state.jsonEditor.sourceIndex.utf16Length(), lineCount), 11, p.muted).FontWeight(500).Margin(0, 12, 0, 0)
-					}
-					status, color := "", p.muted
-					if state.jsonPending && strings.TrimSpace(state.jsonSource) != "" {
-						status = "校验中…"
-					} else if state.jsonError != "" {
-						status, color = "输入有误", p.amber
-						if state.jsonErrorLine > 0 {
-							status = fmt.Sprintf("第 %d 行有误", state.jsonErrorLine)
-						}
-					} else if state.jsonValid {
-						status = "格式正确"
-					}
-					label(c, status, 11, color).Grow(1).MinWidth(0).SingleLine().Tooltip(state.jsonError)
-					ui.Row(c.Key("json-error-locate-slot")).Width(28).Height(28).Shrink(0).Children(func() {
-						if state.jsonError != "" && state.jsonErrorLine > 0 && !state.jsonPending {
-							if jsonEditorIconButton(c, "json-locate-error", "定位错误", "search", p, true, false) {
-								state.jsonErrorLocatePending = true
-							}
-						}
-					})
-					if jsonEditorIconButton(c, "json-editor-undo", "撤销", "undo", p, state.jsonEditor.historyIndex > 0, false) {
-						s.moveJSONEditorHistory(state, false)
-					}
-					if jsonEditorIconButton(c, "json-editor-redo", "重做", "redo", p, state.jsonEditor.historyIndex+1 < len(state.jsonEditor.history), false) {
-						s.moveJSONEditorHistory(state, true)
-					}
-					if jsonEditorIconButton(c, "json-editor-find", "查找", "search", p, true, state.jsonEditor.finding) {
-						state.jsonEditor.finding = !state.jsonEditor.finding
-						state.jsonEditor.findChanged = state.jsonEditor.finding
+				ui.Watch(e.native.Version, func(version, _ uint64) {
+					if e.nativeVersion != version {
+						s.publishDeveloperToolChange()
 					}
 				})
-				if state.jsonEditor.finding {
-					findBar := ui.FindBar(c, &state.jsonEditor.finding, &state.jsonEditor.findQuery, len(matches), &state.jsonEditor.findIndex)
-					if findBar.Changed() {
-						state.jsonEditor.findChanged = true
-					}
-				}
-				ui.Divider(c)
-				ui.Row(c.Key("json-tool-editor-body")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-					state.jsonEditor.syncNative()
-					gutterWidth := float32(max(72, len(strconv.Itoa(max(1, lineCount)))*9+34))
-					gutter := ui.Box(c.Key("tool-json-gutter")).Width(gutterWidth).FillHeight().Background(p.soft.Mix(p.surface, 0.55))
-					lineNumbers := jsonEditorGutterLines(state)
-					gutter.Draw(func(painter *ui.Painter, r ui.Rect) {
-						const topPadding = float32(0)
-						top := r.Y + topPadding - state.jsonEditor.scroll.Y
-						painter.Clip(r, 0, func() {
-							first := state.jsonEditor.lines.At(state.jsonEditor.scroll.Y)
-							for i := first; i < state.jsonEditor.lines.Count() && top+state.jsonEditor.lines.Top(i) < r.Y+r.H; i++ {
-								line := i + 1
-								if i < len(lineNumbers) {
-									line = lineNumbers[i]
-								}
-								color := state.jsonEditor.native.Theme.LineNumber
-								if i == state.jsonEditor.native.CursorPos().Line {
-									color = state.jsonEditor.native.Theme.ActiveLineNumber
-								}
-								span := ui.Span{Text: strconv.Itoa(line), Font: "monospace", Size: textEditorFontSize, Color: color}
-								width, _ := painter.MeasureText(0, span)
-								painter.RichText(r.X+r.W-8-width, top+state.jsonEditor.lines.Top(i), 0, span)
-							}
-						})
-					})
-					foldsByLine := jsonFoldNodesByVisibleLine(state)
-					gutter.Children(func() {
-						bounds := gutter.Bounds()
-						if bounds.H <= 0 || state.jsonEditor.lines.Count() == 0 {
-							return
-						}
-						first := state.jsonEditor.lines.At(state.jsonEditor.scroll.Y)
-						last := state.jsonEditor.lines.At(state.jsonEditor.scroll.Y + bounds.H)
-						for line := first; line <= last; line++ {
-							node, ok := foldsByLine[line]
-							if !ok {
-								continue
-							}
-							y := state.jsonEditor.lines.Top(line) - state.jsonEditor.scroll.Y
-							if y < -18 || y > bounds.H {
-								continue
-							}
-							mark := "⌄"
-							if state.jsonEditor.folded[node.Pointer] {
-								mark = "›"
-							}
-							button := ui.ButtonBase(c.Key("json-gutter-fold-" + node.Pointer)).Absolute().Top(y).Left(4).Width(18).Height(18).Center().Label(mark)
-							button.Background(p.soft).Children(func() { label(c, mark, 11, p.muted) })
-							if button.Clicked() {
-								s.toggleJSONFold(state, node.Pointer)
-							}
-						}
-					})
-					state.jsonEditor.native.OnInput = s.jsonNativeInput(c, state)
-					state.jsonEditor.native.OnLimitExceeded = func() { s.rejectJSONToolInput(state) }
-					state.jsonEditor.syncNativeFindHighlights(state, matches)
-					s.bindJSONEditorCommands(c, state)
-					editor := TextEditor(c.Key("tool-json-source"), p, &state.jsonEditor.native).Grow(1).FillWidth().MinHeight(0)
-					if editor.Focused() && !state.jsonEditor.pendingSelection {
-						start, end := state.jsonEditor.nativeSelection()
-						state.jsonEditor.lastSelection = jsonEditorSnapshot{
-							text: state.jsonSource, selectionStart: originalOffset(state.jsonEditor.projection, start), selectionEnd: originalOffset(state.jsonEditor.projection, end),
-						}
-					}
-					if state.jsonEditor.pendingSelection {
-						if state.jsonEditor.pendingFocus {
-							editor.Focus()
-						}
-						state.jsonEditor.selectNative(state.jsonEditor.selectionStart, state.jsonEditor.selectionEnd)
-						state.jsonEditor.lastSelection = jsonEditorSnapshot{
-							text:           state.jsonSource,
-							selectionStart: originalOffset(state.jsonEditor.projection, state.jsonEditor.selectionStart),
-							selectionEnd:   originalOffset(state.jsonEditor.projection, state.jsonEditor.selectionEnd),
-						}
-						state.jsonEditor.pendingSelection = false
-						state.jsonEditor.pendingFocus = false
+				ui.Watch(e.native.Selection, func(_ codeeditor.Selection, _ codeeditor.Selection) {
+					if e.native.Focused() && !e.pendingSelection && !e.native.Composing() && e.nativeVersion == e.native.Buffer.Version() {
+						s.rememberJSONEditorSelection(state)
 					}
 				})
 			})
-		}
-		renderEditor()
+		})
 	})
+}
+
+func (s *app) currentJSONToolPresentation(state *toolPageState) jsonToolPresentation {
+	e := &state.jsonEditor
+	view := jsonToolPresentation{
+		tooltip: state.jsonError, chars: e.sourceIndex.utf16Length(), lines: e.sourceIndex.lineCount(),
+		matches: len(e.sourceMatches.get(state.jsonSource, e.findQuery)), projection: e.projectionRevision,
+		canAct: s.toolOperationEnabled(state, "tool.json"), canFormat: s.toolPrimaryActionEnabled(state, "JSON"),
+		canUndo: e.historyIndex > 0, canRedo: e.historyIndex+1 < len(e.history),
+		canLocate: state.jsonError != "" && state.jsonErrorLine > 0 && !state.jsonPending,
+	}
+	switch {
+	case state.jsonPending && strings.TrimSpace(state.jsonSource) != "":
+		view.status = "校验中…"
+	case state.jsonError != "":
+		view.status = "输入有误"
+		if state.jsonErrorLine > 0 {
+			view.status = fmt.Sprintf("第 %d 行有误", state.jsonErrorLine)
+		}
+	case state.jsonValid:
+		view.status = "格式正确"
+	}
+	return view
+}
+
+func (s *app) renderJSONEditorToolbar(p palette, state *toolPageState, view *ui.Signal[jsonToolPresentation], open *ui.Signal[bool], windowSize ui.Reader[ui.Size]) {
+	ui.Row().Style(style.Height(32), style.NoShrink(true), style.Padding(0, 8), style.Gap(0), style.Background(p.soft)).Children(func() {
+		label("JSON", 12, p.text).Style(style.FontWeight(500), style.Padding(0, 12, 0, 4))
+		ui.Show(func() bool { return windowSize.Get().Width >= 560 }, func() {
+			ui.Text(func() string {
+				data := view.Get()
+				return fmt.Sprintf("%d 字符 · %d 行", data.chars, data.lines)
+			}).Style(style.FontSize(11), style.TextColor(p.muted), style.FontWeight(500), style.Margin(0, 12, 0, 0))
+		})
+		ui.Text(func() string { return view.Get().status }).Style(
+			style.FontSize(11), style.Grow(1), style.MinWidth(0), style.SingleLine(true),
+			style.TextColor(func() style.Color {
+				if view.Get().tooltip != "" {
+					return p.amber
+				}
+				return p.muted
+			}),
+		).Tooltip(func() string { return view.Get().tooltip })
+		ui.Row().Key("json-error-locate-slot").Style(style.Width(28), style.Height(28), style.NoShrink(true)).Children(func() {
+			ui.Show(func() bool { return view.Get().canLocate }, func() {
+				jsonEditorIconButton("json-locate-error", "定位错误", "search", p, true, false).OnClick(func() {
+					state.jsonErrorLocatePending = true
+					s.publishDeveloperToolChange()
+				})
+			})
+		})
+		reactiveJSONEditorIconButton("json-editor-undo", "撤销", "undo", p, func() bool { return view.Get().canUndo }, func() bool { return false }).OnClick(func() {
+			s.moveJSONEditorHistory(state, false)
+			s.publishDeveloperToolChange()
+		})
+		reactiveJSONEditorIconButton("json-editor-redo", "重做", "redo", p, func() bool { return view.Get().canRedo }, func() bool { return false }).OnClick(func() {
+			s.moveJSONEditorHistory(state, true)
+			s.publishDeveloperToolChange()
+		})
+		reactiveJSONEditorIconButton("json-editor-find", "查找", "search", p, func() bool { return true }, open.Get).OnClick(func() {
+			open.Set(!open.Peek())
+		})
+	})
+}
+
+func (s *app) updateJSONToolProjection(state *toolPageState, editor ui.Element) {
+	e := &state.jsonEditor
+	if e.native.Composing() {
+		return
+	}
+	s.pullJSONNativeInput(state)
+	state.syncJSONEditor()
+	if e.findQuery != e.lastFindQuery {
+		e.lastFindQuery, e.findIndex, e.findChanged = e.findQuery, 0, true
+	}
+	matches := e.sourceMatches.get(state.jsonSource, e.findQuery)
+	e.findIndex = bounded(e.findIndex, 0, max(0, len(matches)-1))
+	if e.findChanged && e.finding && len(matches) != 0 {
+		match := matches[e.findIndex]
+		revealJSONProjectionRange(state, match.start, match.end)
+		e.setPendingSelectionWithoutFocus(projectedOffset(e.projection, match.start), projectedOffset(e.projection, match.end))
+	}
+	e.findChanged = false
+	if state.jsonErrorLocatePending && !state.jsonValid {
+		start := e.sourceIndex.errorRuneOffset(state.jsonErrorLine, state.jsonErrorColumn)
+		revealJSONProjectionRange(state, start, start+1)
+		e.setPendingSourceSelection(start, min(start+1, e.sourceIndex.runeCount()))
+		state.jsonErrorLocatePending = false
+	}
+	e.syncNative()
+	e.syncNativeFindHighlights(state, matches)
+	e.native.Refresh()
+	if e.pendingSelection {
+		if e.pendingFocus {
+			editor.Focus()
+		}
+		e.selectNative(e.selectionStart, e.selectionEnd)
+		s.rememberJSONEditorSelection(state)
+		e.pendingSelection, e.pendingFocus = false, false
+	}
+}
+
+func (s *app) rememberJSONEditorSelection(state *toolPageState) {
+	e := &state.jsonEditor
+	start, end := e.nativeSelection()
+	e.lastSelection = jsonEditorSnapshot{
+		text: state.jsonSource, selectionStart: originalOffset(e.projection, start), selectionEnd: originalOffset(e.projection, end),
+	}
+}
+
+type jsonGutterLine struct {
+	n            int
+	y            float32
+	active       bool
+	fold, folded bool
+	pointer      string
+}
+
+func (s *app) renderJSONToolGutter(p palette, state *toolPageState, view *ui.Signal[jsonToolPresentation]) {
+	e := &state.jsonEditor
+	gutter := ui.Box().Key("tool-json-gutter").Style(
+		style.Width(func() style.Length {
+			return style.Px(float32(max(72, len(strconv.Itoa(max(1, view.Get().lines)))*9+34)))
+		}),
+		style.Height(style.Fill), style.Background(p.soft.Mix(p.surface, .55)), style.Overflow(style.Clip),
+	)
+	rows := ui.NewSignalFunc([]jsonGutterLine(nil), slices.Equal)
+	viewportSize := gutter.Size()
+	ui.Watch(func() struct {
+		viewport   codeeditor.Viewport
+		size       ui.Size
+		active     codeeditor.Selection
+		projection uint64
+	} {
+		return struct {
+			viewport   codeeditor.Viewport
+			size       ui.Size
+			active     codeeditor.Selection
+			projection uint64
+		}{e.native.Viewport(), viewportSize.Get(), e.native.Selection(), view.Get().projection}
+	}, func(snapshot, _ struct {
+		viewport   codeeditor.Viewport
+		size       ui.Size
+		active     codeeditor.Selection
+		projection uint64
+	}) {
+		position := snapshot.viewport.Position
+		e.scroll.X, e.scroll.Y = position.X, float32(position.Y)
+		rows.Set(jsonVisibleGutterLines(state, snapshot.size.Height))
+		gutter.Repaint()
+	})
+	gutter.Draw(func(painter *ui.Painter, bounds ui.Rect) {
+		painter.Clip(bounds, 0, func() {
+			for _, row := range rows.Peek() {
+				color := p.muted
+				if e.native.Theme != nil {
+					color = e.native.Theme.LineNumber
+					if row.active {
+						color = e.native.Theme.ActiveLineNumber
+					}
+				}
+				layout := painter.ShapeText(strconv.Itoa(row.n), style.Of(style.Font("monospace"), style.FontSize(textEditorFontSize)), 0)
+				painter.Text(layout, bounds.X+bounds.W-8-layout.Width, bounds.Y+row.y, color)
+			}
+		})
+	})
+	gutter.Children(func() {
+		ui.For(func() []jsonGutterLine {
+			var folds []jsonGutterLine
+			for _, row := range rows.Get() {
+				if row.fold {
+					folds = append(folds, row)
+				}
+			}
+			return folds
+		}, func(row jsonGutterLine) string { return row.pointer }, func(row jsonGutterLine) {
+			mark := "⌄"
+			if row.folded {
+				mark = "›"
+			}
+			button := ui.ButtonBase().Key("json-gutter-fold-"+row.pointer).Label(mark).Style(
+				style.Position(style.Absolute), style.Top(row.y), style.Left(4), style.Width(18), style.Height(18),
+				style.Align(style.Center), style.Justify(style.Center), style.Background(p.soft),
+			)
+			button.Children(func() { label(mark, 11, p.muted) })
+			button.OnClick(func() {
+				s.toggleJSONFold(state, row.pointer)
+				s.publishDeveloperToolChange()
+			})
+		})
+	})
+}
+
+func jsonVisibleGutterLines(state *toolPageState, height float32) []jsonGutterLine {
+	e := &state.jsonEditor
+	count := e.lines.Count()
+	if height <= 0 || count == 0 {
+		return nil
+	}
+	numbers := jsonEditorGutterLines(state)
+	folds := jsonFoldNodesByVisibleLine(state)
+	first := e.lines.At(e.scroll.Y)
+	active := e.native.CursorPos().Line
+	result := make([]jsonGutterLine, 0, 32)
+	for line := first; line < count; line++ {
+		y := e.lines.Top(line) - e.scroll.Y
+		if y >= height {
+			break
+		}
+		number := line + 1
+		if line < len(numbers) {
+			number = numbers[line]
+		}
+		node, fold := folds[line]
+		result = append(result, jsonGutterLine{
+			n: number, y: y, active: line == active, fold: fold, folded: fold && e.folded[node.Pointer], pointer: node.Pointer,
+		})
+	}
+	return result
 }
 
 func jsonNodeByPointer(nodes []tools.JSONSourceNode, pointer string) (tools.JSONSourceNode, bool) {

@@ -17,7 +17,7 @@ func TestReviewCodeLanguageKeepsScrolledViewportAndOtherFences(t *testing.T) {
 			s, v := liveTester(source, at, EditorOptions{InPlaceCode: true})
 			s.anchor, s.caret, s.reveal = 0, 0, false
 			v.Frame()
-			before := s.scroll.Y
+			before := s.scroll.Y()
 			if before < 100 {
 				t.Fatalf("fixture did not scroll to code: %g", before)
 			}
@@ -27,8 +27,8 @@ func TestReviewCodeLanguageKeepsScrolledViewportAndOtherFences(t *testing.T) {
 				if got := s.Buffer().OriginalText(); got != want {
 					t.Fatal("language changed another fence, metadata, BOM or EOL")
 				}
-				if s.anchor != 0 || s.caret != 0 || math.Abs(float64(s.scroll.Y-before)) > 2 {
-					t.Fatalf("language moved old caret/viewport: anchor=%d caret=%d scroll=%g -> %g", s.anchor, s.caret, before, s.scroll.Y)
+				if s.anchor != 0 || s.caret != 0 || math.Abs(float64(s.scroll.Y()-before)) > 2 {
+					t.Fatalf("language moved old caret/viewport: anchor=%d caret=%d scroll=%g -> %g", s.anchor, s.caret, before, s.scroll.Y())
 				}
 			}
 			v.Command("undo")
@@ -61,7 +61,7 @@ func TestReviewOmittedTableNavigationIsNotAnEdit(t *testing.T) {
 					found := false
 					for _, hit := range s.tableCells {
 						if hit.cell.row == 1 && hit.cell.column == 2 {
-							v.ClickAt(hit.rect.X+hit.rect.W/2, hit.rect.Y+hit.rect.H/2)
+							v.ClickAt(ui.Point{X: hit.rect.X + hit.rect.W/2, Y: hit.rect.Y + hit.rect.H/2})
 							found = true
 							break
 						}

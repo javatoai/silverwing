@@ -71,6 +71,7 @@ func (s *app) taskIsPinned(t task) bool {
 }
 
 func (s *app) setTaskPinned(t task, pinned bool) {
+	defer s.refreshDesktop()
 	key := taskNavigationKey(t)
 	if key == "" {
 		return
@@ -92,6 +93,7 @@ func (s *app) setTaskPinned(t task, pinned bool) {
 
 // Opening a row selects the task without changing persisted navigation data.
 func (s *app) openTaskIndex(index int) {
+	defer s.refreshDesktop()
 	if index < 0 || index >= len(s.taskUnit.state.tasks) {
 		return
 	}
@@ -102,6 +104,7 @@ func (s *app) openTaskIndex(index int) {
 }
 
 func (s *app) switchTaskIndexCategory(archived bool) {
+	defer s.refreshDesktop()
 	previous := s.taskUnit.currentTask()
 	destination := s.taskIndexBrowsingFor(archived)
 	index := -1
@@ -157,6 +160,5 @@ func (s *app) taskIndexRowsFor(tasks []task, archived bool) []int {
 func (s *app) revealTaskInIndex(t task) {
 	state := s.taskIndexBrowsingFor(t.archived)
 	state.search = ""
-	state.scroll.X, state.scroll.Y = 0, 0
 	state.revealTaskKey = taskNavigationKey(t)
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
@@ -18,7 +19,9 @@ func TestDailyRichPasteAndResourcesMaterializeWritingGaps(t *testing.T) {
 			o := EditorOptions{ReadClipboard: func(context.Context) (ClipboardContent, error) {
 				return ClipboardContent{Text: "middle", HTML: "<b>middle</b>"}, nil
 			}}
-			v := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { MarkdownEditor(c, s, o).Fill() }) }, 900, 600)
+			v := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { MarkdownEditor(s, o).Style(style.Width(style.Fill), style.Height(style.Fill)) })
+			}, 900, 600)
 			if err := v.Click("在代码块之间插入内容"); err != nil {
 				t.Fatal(err)
 			}
@@ -231,7 +234,7 @@ func TestDailyBlockHTMLPasteKeepsStructureInsideProse(t *testing.T) {
 			o := EditorOptions{ReadClipboard: func(context.Context) (ClipboardContent, error) {
 				return ClipboardContent{Text: "fallback", HTML: fragment}, nil
 			}}
-			v := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, s, o).Fill() }, 800, 500)
+			v := ui.NewTester(func() { MarkdownEditor(s, o).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 800, 500)
 			s.native.SetSelection(6, 6)
 			s.native.Focus()
 			v.Frame()
@@ -292,7 +295,7 @@ func TestDailyImagePickerPreservesEnteredDescription(t *testing.T) {
 	o := EditorOptions{OnImportResources: func(_ context.Context, _ ImportRequest, done func(ImportResult, error)) {
 		done(ImportResult{Resources: []ImportedResource{{Target: "doc.assets/file.png", Text: "file", Image: true}}}, nil)
 	}}
-	v := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, s, o).Fill() }, 800, 500)
+	v := ui.NewTester(func() { MarkdownEditor(s, o).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 800, 500)
 	if err := s.Execute(EditorCommand{Kind: InsertImage}); err != nil {
 		t.Fatal(err)
 	}

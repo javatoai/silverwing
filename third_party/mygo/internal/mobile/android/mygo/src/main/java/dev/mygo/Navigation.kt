@@ -23,7 +23,25 @@ import com.google.android.material.color.DynamicColors
 
 object Navigation {
     /** A window's page in a stack: its toolbar, when it has one, over it. */
-    class Page(val window: HostWindow, var toolbar: MaterialToolbar?, val view: LinearLayout)
+    class Page(val window: HostWindow, var toolbar: Bar?, val view: LinearLayout, var hideTabsWhenPushed: Boolean = false)
+
+    /**
+     * A page's toolbar. It reaches under the status bar, and under the
+     * navigation bar or a cutout at a side (in landscape), padded by their
+     * room, and keeps its own height (Material's 64dp) below the status
+     * bar. A toolbar's least height counts its padding, and only that least
+     * height makes room for its title's margins: a padding eating it cut the
+     * title. (The least height stays: the toolbar aligns its buttons to it.)
+     */
+    class Bar(context: Context) : MaterialToolbar(context) {
+        fun inset(b: androidx.core.graphics.Insets) = setPadding(b.left, b.top, b.right, 0)
+
+        override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+            super.onMeasure(widthSpec, heightSpec)
+            val least = minimumHeight + paddingTop + paddingBottom
+            if (measuredHeight in 1 until least) setMeasuredDimension(measuredWidth, resolveSize(least, heightSpec))
+        }
+    }
 
     /** A stack of pages: the first is the window it shows, the others pushed over it. */
     class Stack(context: Context) : FrameLayout(context) {
@@ -61,6 +79,8 @@ object Navigation {
             for ((k, s) in stacks.withIndex()) s.visibility = if (k == i) View.VISIBLE else View.GONE
             if (bar.selectedItemId != i) bar.selectedItemId = i
             for (p in stacks[i].pages) p.window.reportSize()
+            updateTabsVisibility(this)
+            HostImpl.updateBack() // the stack in front changed
         }
     }
 
@@ -68,12 +88,37 @@ object Navigation {
     val tabs = HashMap<Long, Tabs>()
     private val root get() = HostImpl.root
 
+    /**
+     * The bar of tabs hides while a window in the stack in front asked it to
+     * when pushed: as UIKit's hidesBottomBarWhenPushed, until that window
+     * goes off the stack, whatever is pushed over it. A page of a router
+     * asks for it too: the bar hides while any page of the router's stack
+     * in front asked for it.
+     */
+    private fun updateTabsVisibility(t: Tabs) {
+        val hide = t.stacks.getOrNull(t.selected)?.pages?.any { hidesTabs(it) } == true
+        val visibility = if (hide) View.GONE else View.VISIBLE
+        if (t.bar.visibility != visibility) {
+            t.bar.visibility = visibility
+            insetsChanged()
+        }
+    }
+
+    /**
+     * Whether a page hides the bar of tabs: a window pushed with the option,
+     * or a page of a router that asked for it.
+     */
+    private fun hidesTabs(p: Page): Boolean {
+        if (p.hideTabsWhenPushed) return true
+        return routed[p.window.id]?.hideTabs?.any { it } == true
+    }
+
     /** A context with Material 3's theme, and the wallpaper's colors where the system has them. */
     fun material(context: Context): Context =
         DynamicColors.wrapContextIfAvailable(ContextThemeWrapper(context, com.google.android.material.R.style.Theme_Material3_DayNight_NoActionBar))
 
-    private fun toolbar(w: HostWindow, title: String): MaterialToolbar {
-        val t = MaterialToolbar(material(w.context))
+    private fun toolbar(w: HostWindow, title: String): Bar {
+        val t = Bar(material(w.context))
         t.title = title
         t.setBackgroundColor(if (w.fill != 0) w.fill else HostImpl.themeColor(android.R.attr.colorBackground))
         return t
@@ -94,7 +139,7 @@ object Navigation {
     private fun page(w: HostWindow, title: String?, back: Boolean): Page {
         (w.view.parent as? ViewGroup)?.removeView(w.view)
         val v = LinearLayout(w.context).apply { orientation = LinearLayout.VERTICAL }
-        var toolbar: MaterialToolbar? = null
+        var toolbar: Bar? = null
         if (title != null) {
             val t = toolbar(w, title)
             if (back) back(t) { pop(w, true) }
@@ -170,11 +215,12 @@ object Navigation {
 
     fun forget(w: HostWindow) {
         routed.remove(w.id)
+        barItems.remove(w.id)
         val s = stacks.remove(w.id) ?: return
         s.pages.removeAll { it.window === w }
     }
 
-    fun push(w: HostWindow, parent: HostWindow, title: String, animated: Boolean) {
+    fun push(w: HostWindow, parent: HostWindow, title: String, animated: Boolean, hideTabs: Boolean) {
         val s = stacks[parent.id] ?: run {
             show(parent)
             stacks[parent.id]!!
@@ -182,10 +228,11 @@ object Navigation {
         val at = s.pages.indexOfFirst { it.window === parent }
         if (at >= 0 && at < s.pages.size - 1) truncate(s, at + 1, false)
         val below = s.pages.lastOrNull()
-        val p = page(w, title, true)
+        val p = page(w, title, true).apply { hideTabsWhenPushed = hideTabs }
         s.pages.add(p)
         stacks[w.id] = s
         s.addView(p.view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        s.tabs?.let { updateTabsVisibility(it) }
         insetsChanged()
         tint(w)
         if (animated && s.width > 0) {
@@ -211,6 +258,7 @@ object Navigation {
         below?.view?.visibility = View.VISIBLE
         below?.view?.translationX = 0f
         below?.window?.let { tint(it) }
+        s.tabs?.let { updateTabsVisibility(it) }
         for ((k, p) in gone.withIndex()) {
             stacks.remove(p.window.id)
             val last = k == gone.size - 1
@@ -260,15 +308,16 @@ object Navigation {
     // The pages of routers.
 
     /** A window's router showing its pages in its stack: how deep, the window's title, and whether the toolbar is the router's. */
-    private class Routed(var depth: Int, val title: String, val added: Boolean)
+    private class Routed(var depth: Int, val title: String, val added: Boolean, var hideTabs: BooleanArray)
     private val routed = HashMap<Long, Routed>()
 
     /**
      * setStack shows the pages of w's router as a stack: the toolbar shows the
      * title of the page shown, with a back arrow past the first, which takes
-     * the router back. No titles take it away.
+     * the router back. No titles take it away. hideTabs tells, per page, that
+     * the bar of tabs hides while it shows.
      */
-    fun setStack(w: HostWindow, titles: List<String>) {
+    fun setStack(w: HostWindow, titles: List<String>, hideTabs: BooleanArray) {
         val s = stacks[w.id] ?: return
         val i = s.pages.indexOfFirst { it.window === w }
         if (i < 0) return
@@ -277,13 +326,14 @@ object Navigation {
         if (titles.isEmpty()) {
             if (r == null) return
             routed.remove(w.id)
+            s.tabs?.let { updateTabsVisibility(it) }
             val t = p.toolbar ?: return
             if (r.added) {
                 p.view.removeView(t)
                 p.toolbar = null
             } else {
                 t.title = r.title
-                back(t, if (i > 0) ({ pop(w, true) }) else null)
+                arrow(t, w, i)
             }
             return
         }
@@ -296,18 +346,47 @@ object Navigation {
                 p.toolbar = t
                 insetsChanged()
             }
-            routed[w.id] = Routed(titles.size, t.title?.toString() ?: "", added)
+            routed[w.id] = Routed(titles.size, t.title?.toString() ?: "", added, hideTabs)
         }
         routed[w.id]?.depth = titles.size
+        routed[w.id]?.hideTabs = hideTabs
         t!!.title = titles.last()
+        arrow(t, w, i)
+        s.tabs?.let { updateTabsVisibility(it) }
+    }
+
+    /**
+     * arrow gives the toolbar of w, the i-th page of its stack, the back arrow
+     * it has: the router's, past its first page, or the stack's, past the first.
+     */
+    private fun arrow(t: MaterialToolbar, w: HostWindow, i: Int) {
         when {
-            titles.size > 1 -> back(t) {
+            (routed[w.id]?.depth ?: 0) > 1 -> back(t) {
                 val d = routed[w.id]?.depth ?: 1
                 if (d > 1) Go.send(Event.stackPopped(w.id, (d - 1).toLong()))
             }
             i > 0 -> back(t) { pop(w, true) }
             else -> back(t, null)
         }
+    }
+
+    /**
+     * The system's theme or size of text changed. A toolbar takes its colors
+     * and the size of its title from the theme when it is made, so each is
+     * made again, in the theme of now, with what the old one showed.
+     */
+    fun themeChanged() {
+        for (s in stacks.values.toSet()) for ((i, p) in s.pages.withIndex()) {
+            val old = p.toolbar ?: continue
+            val t = toolbar(p.window, old.title?.toString() ?: "")
+            arrow(t, p.window, i)
+            val at = p.view.indexOfChild(old)
+            p.view.removeView(old)
+            p.view.addView(t, at, old.layoutParams)
+            p.toolbar = t
+            barItems[p.window.id]?.let { setBarItems(p.window, it) }
+        }
+        insetsChanged()
     }
 
     // Tabs.
@@ -356,6 +435,35 @@ object Navigation {
         badge.toIntOrNull()?.let { b.number = it } ?: run { b.text = badge }
     }
 
+    /**
+     * setTabTitle changes what tab i's item reads, and the toolbar the tab's
+     * stack shows while its window is at the root.
+     */
+    fun setTabTitle(id: Long, i: Int, title: String) {
+        val t = tabs[id] ?: return
+        t.bar.menu.findItem(i)?.title = title
+        val s = t.stacks.getOrNull(i) ?: return
+        val p = s.pages.firstOrNull() ?: return
+        if (p.window.id in routed) return // the router's page has the toolbar's title
+        val tb = p.toolbar
+        if (title.isEmpty()) {
+            if (tb != null) {
+                p.view.removeView(tb)
+                p.toolbar = null
+                insetsChanged()
+            }
+            return
+        }
+        if (tb != null) {
+            tb.title = title
+            return
+        }
+        val nt = toolbar(p.window, title)
+        p.view.addView(nt, 0, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        p.toolbar = nt
+        insetsChanged()
+    }
+
     fun closeTabs(id: Long) {
         val t = tabs.remove(id) ?: return
         root.removeView(t)
@@ -379,8 +487,11 @@ object Navigation {
         s.tabs?.bar?.setBackgroundColor(w.fill)
     }
 
+    private val barItems = HashMap<Long, SetBarItemsCall>() // by window, for toolbars made again
+
     /** Buttons at the end of the window's toolbar. */
     fun setBarItems(w: HostWindow, c: SetBarItemsCall) {
+        barItems[w.id] = c
         val t = stacks[w.id]?.pages?.firstOrNull { it.window === w }?.toolbar ?: return
         t.menu.clear()
         c.titles.forEachIndexed { i, title ->
@@ -402,10 +513,14 @@ object Navigation {
         stacks[w.id]?.pages?.firstOrNull { it.window === w }?.toolbar?.title = title
     }
 
-    /** The toolbars at the top of the screen take the status bar's room. */
+    /**
+     * The toolbars at the top of the screen take the status bar's room, and
+     * the room of what covers the screen's sides: the navigation bar of three
+     * buttons in landscape, a cutout.
+     */
     fun insetsChanged() {
-        val top = HostImpl.bars.top
-        for (s in stacks.values.toSet()) for (p in s.pages) p.toolbar?.setPadding(0, top, 0, 0)
+        val b = HostImpl.bars
+        for (s in stacks.values.toSet()) for (p in s.pages) p.toolbar?.inset(b)
         for (w in HostImpl.windows.values) w.insetsChanged()
     }
 }

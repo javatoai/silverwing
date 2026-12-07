@@ -56,41 +56,60 @@ func (s *app) restoreDesktopPreferences(home string) {
 }
 
 func settingsPreferenceKey(name string) string {
+	for _, section := range settingsSections {
+		if name == section.name {
+			return section.key
+		}
+	}
 	switch name {
-	case "外观与交互", "基础", "快捷工具":
-		return "basic"
-	case "任务与工作区", "任务":
+	case "任务":
 		return "tasks"
-	case "资料与说明", "存储", "AGENTS.md":
+	case "存储", "AGENTS.md":
 		return "storage"
-	case "Git 与发布", "Git":
+	case "Git":
 		return "git"
 	case "AI 与扩展", "Codex", "skill":
 		return "codex"
-	case "工具与连接", "开发工具", "CLI", "代理":
+	case "工具与连接", "开发工具":
 		return "commands"
-	case "数据与维护", "系统", "日志":
+	case "CLI":
+		return "cli-tools"
+	case "平台与网络":
+		return "connections"
+	case "代理":
+		return "proxy"
+	case "数据与维护", "系统":
 		return "system"
+	case "日志", "诊断与关于":
+		return "diagnostics"
 	}
-	return "basic"
+	return settingsSections[0].key
 }
 
 func settingsPreferenceName(key string) string {
+	for _, section := range settingsSections {
+		if key == section.key {
+			return section.name
+		}
+	}
+	if section, ok := settingsSectionForPage(key); ok {
+		return section.name
+	}
 	switch key {
-	case "task-creation", "codex-task-creation", "tasks", "branch-naming":
+	case "codex-task-creation":
 		return "任务与工作区"
-	case "paths", "storage", "agents", "instruction-templates":
+	case "instruction-templates":
 		return "资料与说明"
-	case "git", "tag":
-		return "Git 与发布"
-	case "codex", "codex-plugins", "codex-mcp", "skill-local", "skill-sources":
-		return "AI 与扩展"
-	case "groups", "development", "feishu", "lark", "genbu", "cli", "advanced", "commands", "network-proxy", "proxy":
-		return "工具与连接"
-	case "config-backup", "logs", "about", "updates", "app-data", "system":
-		return "数据与维护"
+	case "groups", "development", "advanced":
+		return ideSettingsSection
+	case "feishu", "lark", "cli":
+		return cliSettingsSection
+	case "genbu":
+		return platformSettingsSection
+	case "network-proxy":
+		return proxySettingsSection
 	default:
-		return "外观与交互"
+		return settingsSections[0].name
 	}
 }
 

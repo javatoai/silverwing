@@ -6,17 +6,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
 func alignedTableTester(source string) (*EditorState, *ui.Tester) {
 	s := NewEditorState(editor.NewBufferPreservingLineEndings(source))
-	view := ui.NewTester(func(c *ui.Context) {
+	view := ui.NewTester(func() {
+		c := ui.Current()
 		theme := ui.LightTheme()
-		theme.Accent = ui.Hex("#ff00ff")
+		theme.Accent = style.Hex("#ff00ff")
 		c.SetTheme(theme)
-		Editor(c, s, EditorOptions{InPlaceTables: true, RenderedLinks: true, Options: &Options{Theme: &Theme{FontSize: 15, LineHeight: 1.6}}}).Fill()
+		Editor(s, EditorOptions{InPlaceTables: true, RenderedLinks: true, Options: &Options{Theme: &Theme{FontSize: 15, LineHeight: 1.6}}}).Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 800, 420)
 	s.Focus()
 	view.Frame()
@@ -76,7 +78,7 @@ func TestLiveTableAlignedCaretHitAndSelectionMatchVisibleGlyphs(t *testing.T) {
 		if minX == pixels.Bounds().Max.X || maxY < minY {
 			t.Fatal("right-aligned actual glyph pixels missing")
 		}
-		view.ClickAt(float32(minX+1), float32(minY+maxY)/2)
+		view.ClickAt(ui.Point{X: float32(minX + 1), Y: float32(minY+maxY) / 2})
 		if a, z := s.Selection(); a != z || z < at || z > at+1 {
 			t.Fatalf("clicking actual first right-aligned digit lands elsewhere: %d:%d want%d..%d", a, z, at, at+1)
 		}

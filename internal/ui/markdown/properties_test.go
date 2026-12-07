@@ -1,6 +1,7 @@
 package markdownui
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/markdowntext"
 	"strings"
@@ -14,14 +15,15 @@ func TestPublicPropertiesSharedReadingEditingAndUndo(t *testing.T) {
 		for _, dark := range []bool{false, true} {
 			source := strings.ReplaceAll(propertyFixture, "\n", "\r\n")
 			state := NewEditorState(Document{ID: "properties", Source: source})
-			v := ui.NewTester(func(c *ui.Context) {
+			v := ui.NewTester(func() {
+				c := ui.Current()
 				theme := ui.LightTheme()
 				if dark {
 					theme = ui.DarkTheme()
 				}
 				c.SetTheme(theme)
-				MarkdownEditor(c, state, EditorOptions{}).Fill()
-			}, width, 650)
+				MarkdownEditor(state, EditorOptions{}).Style(style.Width(style.Fill), style.Height(style.Fill))
+			}, float32(width), 650)
 			for _, label := range []string{"文档属性", "业务 / 订单支付", "创建时间", "2026-08-28 11:30:39", "AI 会话 ID", "01a03b2-long-identifier"} {
 				if !v.HasText(label) {
 					t.Errorf("initial properties missing %q at width=%d dark=%t", label, width, dark)
@@ -135,8 +137,8 @@ func TestPropertiesReviewCodeFenceAndCRLFAddMissing(t *testing.T) {
 func TestPropertiesReviewReaderSourceWidthAndInteraction(t *testing.T) {
 	const source = "---\ntags: &tags [a]\ncreated_at: 'unchanged'\n---\n# body\n"
 	reader := NewReaderState(Document{ID: "embedded", Source: source})
-	v := ui.NewTester(func(c *ui.Context) {
-		ui.Scroll(c).Fill().Children(func() { MarkdownReader(c, reader, ReaderOptions{ContentOnly: true}) })
+	v := ui.NewTester(func() {
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { MarkdownReader(reader, ReaderOptions{ContentOnly: true}) })
 	}, 300, 450)
 	if err := v.Click("查看属性源码"); err != nil {
 		t.Fatal(err)
@@ -145,17 +147,19 @@ func TestPropertiesReviewReaderSourceWidthAndInteraction(t *testing.T) {
 		t.Fatal("ContentOnly source entry did not show raw metadata")
 	}
 	reader = NewReaderState(Document{ID: "readonly-nav", Source: propertyFixture})
-	v = ui.NewTester(func(c *ui.Context) { MarkdownReader(c, reader, ReaderOptions{}).Fill() }, 300, 450)
+	v = ui.NewTester(func() {
+		MarkdownReader(reader, ReaderOptions{}).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 300, 450)
 	reader.RevealLocation(3, "")
 	v.Frame()
 	if reader.Mode() != Source || reader.revealLine != 0 {
 		t.Fatal("reader metadata navigation not revealed")
 	}
 	reader = NewReaderState(Document{ID: "width", Source: strings.Replace(propertyFixture, "环境/prod", "环境/一个非常长的多级路径/abcdefghijklmnopqrstuvwxyz0123456789", 1)})
-	v = ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			MarkdownReader(c, reader, ReaderOptions{}).Grow(1).MinWidth(0)
-			ui.Column(c).Width(300).Children(func() { ui.Text(c, "right") })
+	v = ui.NewTester(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			MarkdownReader(reader, ReaderOptions{}).Style(style.Grow(1), style.MinWidth(0))
+			ui.Column().Style(style.Width(300)).Children(func() { ui.Text("right") })
 		})
 	}, 600, 600)
 	v.Frame()
@@ -201,8 +205,8 @@ func TestPropertiesReviewInitialPairsLineEndingsAndBareCR(t *testing.T) {
 func TestPropertiesReviewSourceReturnPreviewOwnerFragmentAndKeyboard(t *testing.T) {
 	const source = "---\ntags: &tags [a]\n---\n# body\n"
 	reader := NewReaderState(Document{ID: "source-return", Source: source})
-	v := ui.NewTester(func(c *ui.Context) {
-		ui.Scroll(c).Fill().Children(func() { MarkdownReader(c, reader, ReaderOptions{ContentOnly: true}) })
+	v := ui.NewTester(func() {
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { MarkdownReader(reader, ReaderOptions{ContentOnly: true}) })
 	}, 400, 450)
 	if err := v.Click("查看属性源码"); err != nil {
 		t.Fatal(err)
@@ -252,15 +256,15 @@ func TestPropertiesEmbeddedSourceExplicitLineWinsOverFragment(t *testing.T) {
 	source := "---\ntags: &tags [a]\n---\n" + strings.Repeat("body\n", 50) + "# L2\n"
 	reader := NewReaderState(Document{ID: "line-priority", Source: source})
 	reader.SetMode(Source)
-	var scroll ui.ScrollState
-	view := ui.NewTester(func(c *ui.Context) {
-		ui.Scroll(c).TrackScroll(&scroll).Fill().Children(func() { MarkdownReader(c, reader, ReaderOptions{ContentOnly: true}) })
+	scroll := ui.NewScrollState()
+	view := ui.NewTester(func() {
+		ui.ScrollView().TrackScroll(scroll).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { MarkdownReader(reader, ReaderOptions{ContentOnly: true}) })
 	}, 400, 120)
 	reader.RevealLocation(2, "L2")
 	view.Frame()
 	view.Frame()
-	if scroll.Y > 80 {
-		t.Fatal("fragment scrolled past explicit metadata line", scroll.Y)
+	if scroll.Y() > 80 {
+		t.Fatal("fragment scrolled past explicit metadata line", scroll.Y())
 	}
 	if rect, ok := view.Find("tags: &tags [a]"); !ok || rect.Y < 0 || rect.Y+rect.H > 120 {
 		t.Fatal("fragment overrode explicit metadata line", rect)
@@ -269,14 +273,14 @@ func TestPropertiesEmbeddedSourceExplicitLineWinsOverFragment(t *testing.T) {
 
 func TestPropertiesReaderStaysBelowHostHeader(t *testing.T) {
 	reader := NewReaderState(Document{ID: "host-header", Source: propertyFixture + strings.Repeat("正文段落。\n\n", 50)})
-	view := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			ui.Text(c, "Host header").Height(100)
-			ui.Row(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-				ui.Column(c).Grow(1).MinHeight(0).MinWidth(0).AlignSelf(ui.Stretch).Children(func() {
-					MarkdownReader(c, reader, ReaderOptions{}).Grow(1).MinWidth(0)
+	view := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Text("Host header").Style(style.Height(100))
+			ui.Row().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinHeight(0), style.MinWidth(0), style.AlignSelf(style.Stretch)).Children(func() {
+					MarkdownReader(reader, ReaderOptions{}).Style(style.Grow(1), style.MinWidth(0))
 				})
-				ui.Text(c, "Other pane").Width(300)
+				ui.Text("Other pane").Style(style.Width(300))
 			})
 		})
 	}, 900, 600)
@@ -316,7 +320,9 @@ func TestPropertiesTagRemoveIsIndependentAndUndoable(t *testing.T) {
 	}
 	view.Key(0, ui.KeyEscape)
 	reader := NewReaderState(Document{ID: "read-only-pills", Source: propertyFixture})
-	readView := ui.NewTester(func(c *ui.Context) { MarkdownReader(c, reader, ReaderOptions{}).Fill() }, 320, 400)
+	readView := ui.NewTester(func() {
+		MarkdownReader(reader, ReaderOptions{}).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 320, 400)
 	if readView.HasText("删除标签：") || readView.HasText("添加标签") || !readView.HasText("业务 / 订单支付") {
 		t.Fatal("readonly pills expose mutation or lack text")
 	}
@@ -350,7 +356,9 @@ func TestPropertiesPopoverAndReadOnly(t *testing.T) {
 		t.Fatal("stale owner accepted")
 	}
 	reader := NewReaderState(Document{ID: "reader", Source: propertyFixture})
-	r := ui.NewTester(func(c *ui.Context) { MarkdownReader(c, reader, ReaderOptions{}).Fill() }, 300, 600)
+	r := ui.NewTester(func() {
+		MarkdownReader(reader, ReaderOptions{}).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 300, 600)
 	if !r.HasText("业务 / 订单支付") || r.HasText("添加标签") {
 		t.Fatal("reader differs or exposes write actions")
 	}

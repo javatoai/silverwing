@@ -7,16 +7,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestNativeCurrentLineGuidesRoundedAndInactiveSelectionPixels(t *testing.T) {
-	theme := &Theme{Background: ui.Hex("#fcfcfd"), Text: ui.Hex("#2a2a33"), ActiveLine: ui.Hex("#eeeeF2"), Selection: ui.Hex("#80a8f0"), InactiveSelection: ui.Hex("#c8d8ee"), IndentGuide: ui.Hex("#dddde4"), ActiveIndentGuide: ui.Hex("#aaaab8")}
-	state := &State{Buffer: NewBuffer("\t    word\n\t    second\n\t    third"), Font: ui.Font{Family: "monospace", Size: 13}, LineHeight: 20.0 / 13, Theme: theme}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { View(c, state).Grow(1).FillWidth().AutoFocus(); ui.Button(c, "outside") })
+	theme := &Theme{Background: style.Hex("#fcfcfd"), Text: style.Hex("#2a2a33"), ActiveLine: style.Hex("#eeeeF2"), Selection: style.Hex("#80a8f0"), InactiveSelection: style.Hex("#c8d8ee"), IndentGuide: style.Hex("#dddde4"), ActiveIndentGuide: style.Hex("#aaaab8")}
+	state := &State{Buffer: NewBuffer("\t    word\n\t    second\n\t    third"), Font: Font{Family: "monospace", Size: 13}, LineHeight: 20.0 / 13, Theme: theme}
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { View(state).Style(style.Grow(1), style.Width(style.Fill)).AutoFocus(); ui.Button("outside") })
 	}, 500, 240)
-	rgba := func(c ui.Color) color.RGBA { return color.RGBA{R: c.R, G: c.G, B: c.B, A: c.A} }
+	rgba := func(c style.Color) color.RGBA { return color.RGBA{R: c.R, G: c.G, B: c.B, A: c.A} }
 	if got := tester.Image().RGBAAt(440, 10); got != rgba(theme.ActiveLine) {
 		t.Fatalf("current line pixel=%v, want %v", got, rgba(theme.ActiveLine))
 	}
@@ -52,11 +53,11 @@ func TestSourcePreservingGeneratedNewlineAndMixedSource(t *testing.T) {
 		t.Run(strings.ReplaceAll(strings.ReplaceAll(source, "\r", "CR"), "\n", "LF"), func(t *testing.T) {
 			buffer := NewBufferPreservingLineEndings(source)
 			state := &State{Buffer: buffer, NoAutoClose: true}
-			tester := ui.NewTester(func(c *ui.Context) { View(c, state).Fill().AutoFocus() }, 600, 300)
+			tester := ui.NewTester(func() { View(state).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus() }, 600, 300)
 			state.Select(buffer.Len(), buffer.Len())
 			tester.Frame()
 			tester.Key(0, ui.KeyEnter)
-			want := source + firstSourceLineEnding(source)
+			want := source + ending(buffer.Snapshot().ends.at(0))
 			if got := buffer.OriginalText(); got != want {
 				t.Fatalf("Enter source=%q, want %q", got, want)
 			}
@@ -81,7 +82,7 @@ func TestSourcePreservingGeneratedNewlineAndMixedSource(t *testing.T) {
 func TestPreservingEditorKeepsNativeTextAndWholeLineClipboardBytes(t *testing.T) {
 	b := NewBufferPreservingLineEndings("a\rb")
 	st := &State{Buffer: b}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 600, 300)
+	tt := ui.NewTester(func() { View(st).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus() }, 600, 300)
 	tt.Frame()
 	tt.Key(ui.Cmd, ui.KeyC)
 	if got := tt.Clipboard(); got != "a\r" {
@@ -105,7 +106,7 @@ func TestSourceLimitRejectsAtomicMulticaretAndComposition(t *testing.T) {
 	var composition []bool
 	rejected := 0
 	state := &State{Buffer: buffer, OnLimitExceeded: func() { rejected++ }, OnCompositionChanged: func(active bool) { composition = append(composition, active) }}
-	tester := ui.NewTester(func(c *ui.Context) { View(c, state).Fill().AutoFocus() }, 600, 300)
+	tester := ui.NewTester(func() { View(state).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus() }, 600, 300)
 	state.SetSelections(Selection{Anchor: 0, Head: 0}, Selection{Anchor: buffer.Len(), Head: buffer.Len()})
 	tester.Frame()
 	before := state.Selections()
@@ -143,9 +144,9 @@ func TestSourceLimitRejectsAtomicMulticaretAndComposition(t *testing.T) {
 func TestNativeIndentAndSelectionGeometryAtScales(t *testing.T) {
 	for _, scale := range []float32{1, 1.5, 2} {
 		t.Run(strings.ReplaceAll(fmtScale(scale), ".", "_"), func(t *testing.T) {
-			state := &State{Buffer: NewBuffer("\t  \t中文😀" + strings.Repeat("长行x", 350) + "\n\n\t\tend"), Font: ui.Font{Family: "monospace", Size: 13}, LineHeight: 20.0 / 13, SoftWrap: true}
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() { View(c, state).Grow(1).FillWidth().AutoFocus(); ui.Button(c, "outside") })
+			state := &State{Buffer: NewBuffer("\t  \t中文😀" + strings.Repeat("长行x", 350) + "\n\n\t\tend"), Font: Font{Family: "monospace", Size: 13}, LineHeight: 20.0 / 13, SoftWrap: true}
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { View(state).Style(style.Grow(1), style.Width(style.Fill)).AutoFocus(); ui.Button("outside") })
 			}, 560, 360)
 			tester.SetScale(scale)
 			ed := &state.ed
@@ -182,9 +183,7 @@ func TestNativeIndentAndSelectionGeometryAtScales(t *testing.T) {
 			if !ok {
 				t.Fatal("editor missing")
 			}
-			tester.Press(bounds.X+ed.textX+2, bounds.Y+5)
-			tester.Move(bounds.X+ed.textX+100, bounds.Y+5)
-			tester.Release(bounds.X+ed.textX+100, bounds.Y+5)
+			tester.Drag(ui.Point{X: bounds.X + ed.textX + 2, Y: bounds.Y + 5}, ui.Point{X: bounds.X + ed.textX + 100, Y: bounds.Y + 5})
 			if state.Selection().Anchor == state.Selection().Head {
 				t.Fatal("native drag did not select text")
 			}
@@ -200,5 +199,74 @@ func fmtScale(scale float32) string {
 		return "2"
 	default:
 		return "1"
+	}
+}
+
+func TestEditorViewportObservesScrollAndResize(t *testing.T) {
+	var observed Viewport
+	userMoves := 0
+	state := &State{
+		Buffer:       NewBuffer(strings.Repeat("line with a fixed width\n", 100)),
+		OnUserScroll: func(_, _ ScrollPosition) { userMoves++ },
+	}
+	tester := ui.NewTester(func() {
+		View(state).Style(style.Width(style.Fill), style.Height(style.Fill))
+		ui.Watch(state.Viewport, func(value, _ Viewport) { observed = value })
+	}, 500, 200)
+	if observed.Height != 200 || observed.FirstLine != 0 {
+		t.Fatalf("first layout: %+v", observed)
+	}
+	state.SetScrollPosition(ScrollPosition{Y: 240})
+	tester.Frame()
+	if observed.Position.Y != 240 || observed.FirstLine <= 0 || userMoves != 0 {
+		t.Fatalf("restored position: %+v with %d user moves", observed, userMoves)
+	}
+	tester.Scroll(ui.Point{X: 180, Y: 100}, 0, -48)
+	if observed.Position.Y >= 240 || userMoves != 1 {
+		t.Fatalf("wheel position: %+v with %d user moves", observed, userMoves)
+	}
+	tester.Resize(400, 260)
+	if observed.Width != 400 || observed.Height != 260 || userMoves != 1 {
+		t.Fatalf("resized viewport: %+v with %d user moves", observed, userMoves)
+	}
+}
+
+func TestNativeCutLeavesSourceAndSelectionWhenClipboardFails(t *testing.T) {
+	const source = "首行\r\n次行\r末行"
+	state := &State{Buffer: NewBufferPreservingLineEndings(source)}
+	var delivered string
+	succeed := false
+	state.ClipboardWrite = func(text string) bool {
+		delivered = text
+		return succeed
+	}
+	tester := ui.NewTester(func() {
+		View(state).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus()
+	}, 500, 240)
+	state.Select(0, len("首行\n"))
+	before := state.Selection()
+	tester.Frame()
+	tester.Key(ui.Cmd, ui.KeyX)
+	if delivered != "首行\r\n" || state.Buffer.OriginalText() != source || state.Buffer.CanUndo() || state.Selection() != before {
+		t.Fatalf("failed cut delivered %q and left source %q and selection %+v", delivered, state.Buffer.OriginalText(), state.Selection())
+	}
+	succeed = true
+	tester.Key(ui.Cmd, ui.KeyX)
+	if state.Buffer.OriginalText() != "次行\r末行" || !state.Buffer.CanUndo() {
+		t.Fatalf("successful cut source = %q", state.Buffer.OriginalText())
+	}
+}
+
+func TestOpenFindSelectsTheExistingQueryForTyping(t *testing.T) {
+	state := &State{Buffer: NewBuffer("已有关键词\nreplacement target\n"), ReadOnly: true}
+	tester := ui.NewTester(func() {
+		View(state).Style(style.Width(style.Fill), style.Height(style.Fill)).AutoFocus()
+	}, 600, 300)
+	state.SetFindQuery(FindQuery{Text: "已有关键词"})
+	state.Run(Find)
+	tester.Frame()
+	tester.Type("replacement")
+	if got := state.FindQuery().Text; got != "replacement" {
+		t.Fatalf("typing should replace the selected query, got %q", got)
 	}
 }

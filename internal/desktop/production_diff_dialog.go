@@ -11,6 +11,7 @@ import (
 	"silverwing-go/internal/production"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -84,6 +85,7 @@ func (s *app) selectProductionDiffFile(d *productionDiffDialog, file workspace.C
 // Diff reads have their own cancellation/generation and never enter the task
 // request router or mutate the production view's current write operation.
 func (s *app) requestProductionDiff(d *productionDiffDialog, file *workspace.CompareChange) {
+	defer s.publishProductionPresentation()
 	if !s.productionDiffCurrent(d) || s.backend == nil {
 		return
 	}
@@ -149,7 +151,8 @@ func (s *app) requestProductionDiff(d *productionDiffDialog, file *workspace.Com
 			}
 			return
 		}
-		window.Update(func() {
+		s.postDesktop(window, func() {
+			defer s.publishProductionPresentation()
 			state.mu.Lock()
 			closed := state.closed
 			state.mu.Unlock()
@@ -201,74 +204,88 @@ func (s *app) requestProductionDiff(d *productionDiffDialog, file *workspace.Com
 	}()
 }
 
-func (s *app) renderProductionDiffDialog(c *ui.Context, p palette) {
-	if s.releaseUnit.state.production == nil || s.releaseUnit.state.production.diffDialog == nil {
-		return
-	}
-	d := s.releaseUnit.state.production.diffDialog
-	if !s.productionDiffCurrent(d) {
-		s.closeProductionDiff()
-		return
-	}
-	r := &d.Review
-	const margin, padding = 12, 8
-	width, height := c.Size()
-	dialog := ui.DialogBase(c.Key("production-diff-dialog"), &d.Open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .38))
-		panel.Label("Git 差异").Width(max(1, width-2*margin)).Height(max(1, height-2*margin)).
-			MinWidth(0).MinHeight(0).Padding(padding).Gap(8).Background(p.surface).Border(1, p.line).Radius(12)
-		panel.OnShortcut(0, ui.KeyEscape, func() { s.closeProductionDiff() })
-		panel.Children(func() {
-			refs := "源：" + d.SourceRef + "　→　目标：" + d.TargetRef
-			refsTooltip := "源：" + d.SourceRef + "  " + d.SourceSHA + "\n目标：" + d.TargetRef + "  " + d.TargetSHA
-			if d.Incoming {
-				refsTooltip += "\n文件差异按合并基点计算待合入变更。"
+func (s *app) renderProductionDiffDialog(p palette) {
+	c := ui.Current()
+	state := s.ensureProduction()
+	changed := s.productionPresentationState().changed
+	ui.DynamicOn(func() *productionDiffDialog {
+		changed.Get()
+		if d := state.diffDialog; s.productionDiffCurrent(d) {
+			return d
+		}
+		return nil
+	}, func(d *productionDiffDialog) {
+		if d == nil {
+			return
+		}
+		const margin, padding = 12, 8
+		r := &d.Review
+		open := ui.NewSignal(true)
+		closeDialog := s.productionAction(s.closeProductionDiff)
+		ui.Watch(open.Get, func(open, wasOpen bool) {
+			if !open && wasOpen {
+				closeDialog()
 			}
-			ui.Row(c).FillWidth().Height(44).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-				workspaceReviewHeading(c, p, d.Title, refs, refsTooltip)
-				workspaceReviewModeButton(c, "production-diff-files", "文件差异", d.Tab != "commits", p, func() { d.Tab = "files" })
-				workspaceReviewModeButton(c, "production-diff-commits", "提交记录", d.Tab == "commits", p, func() { d.Tab = "commits" })
-				if d.Tab != "commits" && len(r.Files) > 0 {
-					s.overflowMenu(c, p, "production-diff-more", "更多审阅操作", false, func(menu *overflowMenuBuilder) {
-						workspaceReviewFileViewMenuItem(menu, r)
-					})
-				}
-				if productionButton(c, "production-diff-close", "关闭", p, false, false) {
-					s.closeProductionDiff()
-				}
-			})
-			if !d.Open {
-				return
-			}
-			if r.Error != "" {
-				ui.Row(c).FillWidth().Shrink(0).Gap(8).Padding(8, 10).Radius(8).Background(p.amberBg).AlignItems(ui.Center).Children(func() {
-					label(c, r.Error, 12, p.danger).Grow(1).MinWidth(0).Wrap()
-					if productionButton(c, "production-diff-retry", "重试", p, false, r.FilesLoading || r.PreviewLoading) {
-						if r.SelectedPath == "" {
-							s.requestProductionDiff(d, nil)
-						} else {
-							f := workspace.CompareChange{Path: r.SelectedPath, OldPath: r.SelectedOldPath, Kind: string(r.SelectedKind)}
-							s.requestProductionDiff(d, &f)
+		})
+		ui.DialogBase(open, func(backdrop, panel ui.Element) {
+			backdrop.Style(style.Background(style.RGBA(0, 0, 0, .38)))
+			panel.Key("production-diff-dialog").Label("Git 差异").Style(
+				style.Width(func() style.Length { return style.Px(max(1, c.Size().Get().Width-2*margin)) }),
+				style.Height(func() style.Length { return style.Px(max(1, c.Size().Get().Height-2*margin)) }),
+				style.MinWidth(0), style.MinHeight(0), style.Padding(padding), style.Gap(8), style.Background(p.surface),
+				style.BorderWidth(1), style.BorderColor(p.line), style.Radius(12)).
+				Children(func() {
+					ui.Dynamic(func() {
+						changed.Get()
+						refs := "源：" + d.SourceRef + "　→　目标：" + d.TargetRef
+						refsTooltip := "源：" + d.SourceRef + "  " + d.SourceSHA + "\n目标：" + d.TargetRef + "  " + d.TargetSHA
+						if d.Incoming {
+							refsTooltip += "\n文件差异按合并基点计算待合入变更。"
 						}
-					}
+						ui.Row().Style(style.Width(style.Fill), style.Height(44), style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+							workspaceReviewHeading(p, d.Title, refs, refsTooltip)
+							workspaceReviewModeButton("production-diff-files", "文件差异", d.Tab != "commits", p, s.productionAction(func() { d.Tab = "files" }))
+							workspaceReviewModeButton("production-diff-commits", "提交记录", d.Tab == "commits", p, s.productionAction(func() { d.Tab = "commits" }))
+							if d.Tab != "commits" && len(r.Files) > 0 {
+								s.overflowMenu(p, "production-diff-more", "更多审阅操作", false, func(menu *overflowMenuBuilder) {
+									workspaceReviewFileViewMenuItem(menu, r)
+								})
+							}
+							productionButton("production-diff-close", "关闭", p, false, false).OnClick(s.productionAction(func() {
+								s.closeProductionDiff()
+							}))
+						})
+
+						if r.Error != "" {
+							ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(8), style.Padding(8, 10), style.Radius(8), style.Background(p.amberBg), style.Align(style.Center)).Children(func() {
+								label(r.Error, 12, p.danger).Style(style.Grow(1), style.MinWidth(0), style.Wrap(true))
+								productionButton("production-diff-retry", "重试", p, false, r.FilesLoading || r.PreviewLoading).OnClick(s.productionAction(func() {
+									if r.SelectedPath == "" {
+										s.requestProductionDiff(d, nil)
+									} else {
+										f := workspace.CompareChange{Path: r.SelectedPath, OldPath: r.SelectedOldPath, Kind: string(r.SelectedKind)}
+										s.requestProductionDiff(d, &f)
+									}
+								}))
+							})
+						}
+						if d.Tab == "commits" {
+							ui.Divider()
+							if d.Incoming {
+								label("< 目标独有 · > 来源独有", 11, p.muted).Style(style.Wrap(true))
+							}
+							ui.ScrollView().Key("production-diff-log").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).Children(func() {
+								label(firstNonEmpty(d.Commits, "没有独有提交。"), 12, p.text).Style(style.Wrap(true)).Selectable()
+							})
+							return
+						}
+						if !r.FilesLoading && r.Error == "" && r.TargetCommit != "" && len(r.Files) == 0 {
+							ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() { label("无差异", 12, p.muted) })
+							return
+						}
+						s.renderWorkspaceReviewFiles(p, r, "production-diff", c.Size().Get().Width-2*(margin+padding))
+					})
 				})
-			}
-			if d.Tab == "commits" {
-				ui.Divider(c)
-				if d.Incoming {
-					label(c, "< 目标独有 · > 来源独有", 11, p.muted).Wrap()
-				}
-				ui.Scroll(c.Key("production-diff-log")).Grow(1).FillWidth().MinHeight(0).Children(func() { label(c, firstNonEmpty(d.Commits, "没有独有提交。"), 12, p.text).Wrap().Selectable() })
-				return
-			}
-			if !r.FilesLoading && r.Error == "" && r.TargetCommit != "" && len(r.Files) == 0 {
-				ui.Column(c).Grow(1).FillWidth().Center().Children(func() { label(c, "无差异", 12, p.muted) })
-				return
-			}
-			s.renderWorkspaceReviewFiles(c, p, r, "production-diff", width-2*(margin+padding))
 		})
 	})
-	if dialog.Dismissed() || !d.Open {
-		s.closeProductionDiff()
-	}
 }

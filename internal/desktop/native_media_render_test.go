@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/media"
 )
@@ -93,9 +94,9 @@ func TestNativeImageZoomControlsReuseOriginal(t *testing.T) {
 	s := &app{
 		materialsUnit: materialsController{state: materialsState{nativeMedia: m}},
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).FillWidth().Height(42).Children(func() {
-			s.renderImageControls(c, setTheme(c, false), m)
+	tester := ui.NewTester(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(42)).Children(func() {
+			s.renderImageControls(setTheme(false), m)
 		})
 	}, 1000, 120)
 	for _, step := range []struct {
@@ -125,6 +126,7 @@ func TestNativeImageZoomControlsReuseOriginal(t *testing.T) {
 		button string
 	}{{10, "缩小"}, {400, "放大"}} {
 		m.zoom = limit.zoom
+		m.publish()
 		tester.Frame()
 		if err := tester.Click(limit.button); err != nil {
 			t.Fatal(err)
@@ -164,29 +166,29 @@ func TestNativeImageCanvasZoomKeepsBitmap(t *testing.T) {
 	s := &app{
 		materialsUnit: materialsController{state: materialsState{nativeMedia: m}},
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			s.renderNativeMedia(c, setTheme(c, false), ui.Rect{W: 1000, H: 700})
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			s.renderNativeMedia(setTheme(false), ui.Rect{W: 1000, H: 700})
 		})
 	}, 1000, 700)
 	// Tester.Scroll does not forward modifiers. Exercise the same input
 	// handler directly, then let the real canvas reconcile its render state.
-	s.handleNativeImageCanvasInput(m, ui.InputEvent{Kind: ui.InputScroll, Mods: ui.Cmd, DY: -1})
+	s.handleNativeImageCanvasWheel(m, ui.ScrollEvent{Mods: ui.Cmd, DY: -1})
 	tester.Frame()
 	if m.zoom != 110 {
 		t.Fatalf("modified wheel zoom = %d, want 110", m.zoom)
 	}
-	s.handleNativeImageCanvasInput(m, ui.InputEvent{Kind: ui.InputKeyDown, Mods: ui.Cmd, Key: ui.KeyEqual})
+	s.handleNativeImageCanvasKey(m, ui.KeyEvent{Mods: ui.Cmd, Key: ui.KeyEqual})
 	tester.Frame()
 	if m.zoom != 120 {
 		t.Fatalf("keyboard zoom = %d, want 120", m.zoom)
 	}
-	s.handleNativeImageCanvasInput(m, ui.InputEvent{Kind: ui.InputKeyDown, Mods: ui.Cmd, Key: ui.KeyMinus})
+	s.handleNativeImageCanvasKey(m, ui.KeyEvent{Mods: ui.Cmd, Key: ui.KeyMinus})
 	tester.Frame()
 	if m.zoom != 110 {
 		t.Fatalf("keyboard zoom out = %d, want 110", m.zoom)
 	}
-	s.handleNativeImageCanvasInput(m, ui.InputEvent{Kind: ui.InputKeyDown, Mods: ui.Cmd, Key: ui.Key0})
+	s.handleNativeImageCanvasKey(m, ui.KeyEvent{Mods: ui.Cmd, Key: ui.Key0})
 	tester.Frame()
 	if !m.fit || m.bitmap != bitmap || m.bitmapKey != "image:0" || m.wantedRenderKey != "image:0" || m.renderLoading || tester.HasText("正在生成页面图像") {
 		t.Fatal("canvas zoom or fit discarded the image or left the preview loading")
@@ -202,60 +204,64 @@ func TestNativeImageInlineWheelWithoutModifier(t *testing.T) {
 				s := &app{
 					materialsUnit: materialsController{state: materialsState{nativeMedia: m}},
 				}
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Row(c).Fill().Children(func() {
-						ui.Scroll(c).Width(220).FillHeight().Label("测试资料树").Children(func() {
+				tester := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+						ui.ScrollView().Style(style.Width(220), style.Height(style.Fill)).Label("测试资料树").Children(func() {
 							for i := 0; i < 60; i++ {
-								label(c, fmt.Sprintf("资料 %d", i), 13, p.text)
+								label(fmt.Sprintf("资料 %d", i), 13, p.text)
 							}
 						})
-						ui.Column(c).Grow(1).MinWidth(0).FillHeight().Label("测试资料图片区域").Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Height(style.Fill)).Label("测试资料图片区域").Children(func() {
 							m.viewerWidth, m.viewerHeight = float32(width-220), 656
-							ui.Row(c).FillWidth().Height(44).Children(func() { s.renderImageControls(c, p, m) })
-							s.renderImageCanvas(c, p, m, m.viewerWidth, m.viewerHeight)
+							ui.Row().Style(style.Width(style.Fill), style.Height(44)).Children(func() { s.renderImageControls(p, m) })
+							s.renderImageCanvas(p, m, m.viewerWidth, m.viewerHeight)
 						})
 					})
-				}, width, 700)
+				}, float32(width), 700)
 				canvas, _ := tester.Find("测试资料图片区域")
 				x, y := canvas.X+canvas.W/2, canvas.Y+120
-				tester.Scroll(x, y, 0, -120)
+				tester.Scroll(ui.Point{X: x, Y: y}, 0, -120)
 				if m.zoom != 110 {
 					t.Fatalf("unmodified wheel did not zoom in: %d", m.zoom)
 				}
-				tester.Scroll(x, y, 0, 120)
+				tester.Scroll(ui.Point{X: x, Y: y}, 0, 120)
 				if m.zoom != 100 {
 					t.Fatalf("wheel down did not zoom out: %d", m.zoom)
 				}
 				m.fit = true
+				m.publish()
 				tester.Frame()
 				fitted := s.fitImageZoom(m)
-				tester.Scroll(x, y, 0, -120)
+				tester.Scroll(ui.Point{X: x, Y: y}, 0, -120)
 				if m.fit || m.zoom != fitted+10 {
 					t.Fatalf("wheel jumped from fit %d to %d", fitted, m.zoom)
 				}
 				zoom := m.zoom
 				tree, _ := tester.Find("测试资料树")
-				tester.Scroll(tree.X+50, tree.Y+100, 0, 120)
+				tester.Scroll(ui.Point{X: tree.X + 50, Y: tree.Y + 100}, 0, 120)
 				if m.zoom != zoom {
 					t.Fatal("scrolling the file tree zoomed the image")
 				}
 				m.fit = true
+				m.publish()
 				tester.Frame()
-				tester.Scroll(x, y, 120, 0)
+				tester.Scroll(ui.Point{X: x, Y: y}, 120, 0)
 				if !m.fit || m.zoom != zoom {
 					t.Fatal("horizontal-only scrolling changed zoom")
 				}
 				m.fit = false
 				m.zoom = 400
+				m.publish()
 				tester.Frame()
-				tester.Scroll(x, y, 0, -120)
+				tester.Scroll(ui.Point{X: x, Y: y}, 0, -120)
 				if m.zoom != 400 {
 					t.Fatal("zoom exceeded maximum")
 				}
 				m.zoom = 10
+				m.publish()
 				tester.Frame()
-				tester.Scroll(x, y, 0, 120)
+				tester.Scroll(ui.Point{X: x, Y: y}, 0, 120)
 				if m.zoom != 10 || m.bitmap != bitmap {
 					t.Fatal("minimum zoom or bitmap changed")
 				}

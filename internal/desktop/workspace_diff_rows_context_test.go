@@ -23,6 +23,7 @@ func TestWorkspaceRowsContextProjectionRetainsThreeLinesAndCountedGaps(t *testin
 		}
 	}
 	state.ChangedLinesOnly = true
+	state.publishHistoryView()
 	tester.Frame()
 	got, gaps = workspaceRowsVisibleSources(state.DiffRows)
 	if !slices.Equal(got, []int{12, 45}) || gaps != 0 {
@@ -103,24 +104,23 @@ func TestWorkspaceRowsProjectionSwitchKeepsSourceAnchorAndSynchronizedX(t *testi
 	state := workspaceRowsControlsFixture(180, []int{70, 140, 150, 160, 170}, "\r\n", 180)
 	tester := workspaceRowsControlsTester(state, 1050, 420)
 	// Position a source row immediately before the second block at the top.
-	state.DiffRows.oldScroll.Y = 138 * workspaceDiffRowHeight
-	state.DiffRows.newScroll.Y = state.DiffRows.oldScroll.Y
-	state.DiffRows.lastSharedY = state.DiffRows.oldScroll.Y
-	state.DiffRows.oldScroll.X, state.DiffRows.newScroll.X = 70, 70
+	state.DiffRows.setScroll(70, 138*workspaceDiffRowHeight)
 	tester.Frame()
 	state.ContextLinesOnly = true
+	state.publishHistoryView()
 	tester.Frame()
 	view := state.DiffRows
-	displayIndex := int(view.newScroll.Y / workspaceDiffRowHeight)
+	displayIndex := int(view.newScroll.Y() / workspaceDiffRowHeight)
 	if displayIndex >= len(view.rows) || view.rows[displayIndex].sourceIndex != 138 {
-		t.Fatalf("folding did not preserve the visible original source row: display=%d y=%v", displayIndex, view.newScroll.Y)
+		t.Fatalf("folding did not preserve the visible original source row: display=%d y=%v", displayIndex, view.newScroll.Y())
 	}
-	if view.oldScroll.X != 70 || view.newScroll.X != 70 {
+	if view.oldScroll.X() != 70 || view.newScroll.X() != 70 {
 		t.Fatal("projection switch lost synchronized horizontal positions")
 	}
 	state.ContextLinesOnly = false
+	state.publishHistoryView()
 	tester.Frame()
-	if got := int(state.DiffRows.newScroll.Y / workspaceDiffRowHeight); got != 138 {
+	if got := int(state.DiffRows.newScroll.Y() / workspaceDiffRowHeight); got != 138 {
 		t.Fatalf("unfolding moved the original source anchor to %d", got)
 	}
 }
@@ -139,7 +139,7 @@ func TestWorkspaceRowsExpandedContextRestoresSourceAfterFileRoundTrip(t *testing
 	}
 	tester.Type("31")
 	tester.Key(0, ui.KeyEnter)
-	state.DiffRows.oldScroll.X, state.DiffRows.newScroll.X = 70, 70
+	state.DiffRows.setScroll(70, state.DiffRows.newScroll.Y())
 	tester.Frame()
 	anchor, fraction := state.DiffRows.sourceAnchor()
 	if _, found := tester.Find(firstPreview.Comparison.Rows[30].NewLine.Text); !found {
@@ -147,8 +147,10 @@ func TestWorkspaceRowsExpandedContextRestoresSourceAfterFileRoundTrip(t *testing
 	}
 	state.saveActiveWorkspaceDiffRenderer()
 	state.SelectedPath, state.Preview = "second.java", secondPreview
+	state.publishHistoryView()
 	tester.Frame()
 	state.SelectedPath, state.Preview = firstPath, firstPreview
+	state.publishHistoryView()
 	tester.Frame()
 	view := state.DiffRows
 	if _, found := tester.Find(firstPreview.Comparison.Rows[30].NewLine.Text); !found {
@@ -158,8 +160,8 @@ func TestWorkspaceRowsExpandedContextRestoresSourceAfterFileRoundTrip(t *testing
 	if restoredAnchor != anchor || math.Abs(float64(restoredFraction-fraction)) > 1 {
 		t.Fatalf("file round trip changed original source anchor: before=%d+%v after=%d+%v", anchor, fraction, restoredAnchor, restoredFraction)
 	}
-	if view.oldScroll.X != 70 || view.newScroll.X != 70 {
-		t.Fatalf("file round trip changed synchronized horizontal positions: old=%v new=%v", view.oldScroll.X, view.newScroll.X)
+	if view.oldScroll.X() != 70 || view.newScroll.X() != 70 {
+		t.Fatalf("file round trip changed synchronized horizontal positions: old=%v new=%v", view.oldScroll.X(), view.newScroll.X())
 	}
 }
 
@@ -172,6 +174,7 @@ func TestWorkspaceRowsSavedExpansionClampsWhenSourcesShrink(t *testing.T) {
 	}
 	state.saveActiveWorkspaceDiffRenderer()
 	state.Preview = workspaceRowsControlsFixture(8, []int{4}, "\r\n", 0).Preview
+	state.publishHistoryView()
 	tester.Frame()
 	view := state.DiffRows
 	for _, expanded := range view.expanded {

@@ -30,7 +30,7 @@ func TestProductionInspectReleaseBranchesSkipsBaselineAndRetainsDrift(t *testing
 		}
 	})
 	inspected, p, err := f.s.InspectReleaseBranches(ctx, b.ID)
-	if err != nil || inspected.ID != b.ID || p.Target != b.Target || p.MainSHA != main || p.ReleaseSHA != b.ReleaseSHA || p.BranchHeads[featureBranch] != feature ||
+	if err != nil || inspected.ID != b.ID || p.Target != b.Target || p.SoleRemote != "origin" || p.MainSHA != main || p.ReleaseSHA != b.ReleaseSHA || p.BranchHeads[featureBranch] != feature ||
 		!slices.Equal(p.Branches, []string{featureBranch, b.Target.MainBranch, b.ReleaseBranch}) {
 		t.Fatalf("branch-only inspection did not return current branch heads: %+v / %v", p, err)
 	}
@@ -39,10 +39,11 @@ func TestProductionInspectReleaseBranchesSkipsBaselineAndRetainsDrift(t *testing
 	}
 
 	drift := f.feature(b.ReleaseBranch, "drift.txt", "external release change\n", b.ReleaseSHA)
+	f.run(f.repo, "remote", "add", "mirror", f.remote)
 	f.run(f.remote, "update-ref", "-d", "refs/heads/"+b.Target.MainBranch)
 	remoteBefore := f.run(f.remote, "show-ref")
 	inspected, p, err = f.s.InspectReleaseBranches(ctx, b.ID)
-	if err != nil || inspected.ReleaseSHA != b.ReleaseSHA || p.ReleaseSHA != drift || p.MainSHA != "" || p.BranchHeads[featureBranch] != feature ||
+	if err != nil || inspected.ReleaseSHA != b.ReleaseSHA || p.ReleaseSHA != drift || p.SoleRemote != "" || p.MainSHA != "" || p.BranchHeads[featureBranch] != feature ||
 		!strings.Contains(p.Diff, "drift.txt") || !strings.Contains(p.Commits, b.ReleaseBranch) {
 		t.Fatalf("branch-only inspection lost release drift without adoption: %+v / %+v / %v", inspected, p, err)
 	}

@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 
 	"silverwing-go/internal/application"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -79,138 +81,211 @@ func (s *app) tagConflictWorkspace(record application.TagRecord) (task, applicat
 	return t, match, ""
 }
 
-func (s *app) renderTagConflictCard(c *ui.Context, p palette, record application.TagRecord) {
-	state := s.tagWorkspaceCheckState(record.ID)
-	t, workspace, workspaceError := s.tagConflictWorkspace(record)
-	if workspaceError == "" && s.backend == nil {
-		workspaceError = "应用后端不可用，无法执行工作区操作。"
+func (s *app) renderTagConflictCard(p palette, history *tagHistoryViewState, record application.TagRecord) {
+	c := ui.Current()
+	changes := s.desktopState().changes
+	if history.detailsOpen == nil {
+		history.detailsOpen = make(map[string]bool)
+	}
+	open := ui.NewSignal(history.detailsOpen[record.ID])
+	ui.Watch(open.Get, func(visible, _ bool) {
+		if visible {
+			history.detailsOpen[record.ID] = true
+		} else {
+			delete(history.detailsOpen, record.ID)
+		}
+	})
+	check := ui.NewMemoFunc(func() tagWorkspaceCheckState {
+		changes.Get()
+		return s.tagWorkspaceCheckState(record.ID)
+	}, func(a, b tagWorkspaceCheckState) bool { return reflect.DeepEqual(a, b) })
+	workspaceError := ui.NewMemo(func() string {
+		changes.Get()
+		_, _, problem := s.tagConflictWorkspace(record)
+		if problem == "" && s.backend == nil {
+			return "应用后端不可用，无法执行工作区操作。"
+		}
+		return problem
+	})
+	disabled := func() bool {
+		changes.Get()
+		return s.tagRecordBusy(record) || check.Get().Loading || workspaceError.Get() != ""
+	}
+	withWorkspace := func(action func(task, application.Workspace)) func() {
+		return func() {
+			if !s.tagHistoryStateCurrent(history) || disabled() {
+				return
+			}
+			t, workspace, problem := s.tagConflictWorkspace(record)
+			if problem == "" {
+				action(t, workspace)
+				s.refreshDesktop()
+			}
+		}
 	}
 	conflict := record.Conflict != nil || strings.EqualFold(strings.TrimSpace(record.State), "CONFLICT")
-	disabled := s.tagRecordBusy(record) || state.Loading || workspaceError != ""
 	retryLabel, _ := tagHistoryRetryPresentation(record)
 	if conflict {
 		retryLabel = "重试冲突操作"
 	}
-	root := ui.Column(c).FillWidth().MinWidth(0).Gap(6).Label("Tag 恢复操作 · " + record.ID)
-	open := ui.Local(root, "details", func() bool { return false })
+	root := ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6)).Label("Tag 恢复操作 · " + record.ID)
 	root.Children(func() {
-		summary := tagFailureSummary(record)
-		if item, ok := s.tagRecordJobItem(record); ok && item.Kind != "tag.workspace-check" && (item.Busy || item.Queued) {
-			summary = "上次操作：" + summary
-		}
-		label(c, summary, 12, tagStatusErrorColor(s.dark)).Wrap().LineHeight(1.4)
-		var details ui.CollapsibleParts
-		ui.Row(c).FillWidth().MinWidth(0).Gap(6).Wrap().AlignItems(ui.Center).Label("Tag 恢复动作 · " + record.ID).Children(func() {
-			if tagRecordAction(c, p, "tag-conflict-check-"+record.ID, "refresh", "检查工作区", disabled).Label("检查工作区 · " + record.ID).Clicked() {
-				s.beginTagWorkspaceCheck(t, workspace, record)
+		ui.Text(func() string {
+			changes.Get()
+			summary := tagFailureSummary(record)
+			if item, ok := s.tagRecordJobItem(record); ok && item.Kind != "tag.workspace-check" && (item.Busy || item.Queued) {
+				return "上次操作：" + summary
 			}
-			if tagHistoryRetryable(record) && tagRecordAction(c, p, "tag-conflict-retry-"+record.ID, "refresh", retryLabel, disabled).Label("重试 Tag · "+record.ID).Clicked() {
-				s.queueTagAction(application.Action{Kind: "tag.retry", TaskID: t.id, ServiceID: workspace.ServiceID, ModuleID: workspace.ModuleID, Path: workspace.Path, Payload: s.tagHistoryRecordPayload(record)})
+			return summary
+		}).Style(style.FontSize(12), style.TextColor(func() style.Color { changes.Get(); return tagStatusErrorColor(s.dark) }), style.Wrap(true), style.LineHeight(1.4))
+		var details *ui.CollapsibleParts
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6), style.Wrap(true), style.Align(style.Center)).Label("Tag 恢复动作 · " + record.ID).Children(func() {
+			reactiveTagAction(p, "tag-conflict-check-"+record.ID, "refresh", "检查工作区", false, disabled).Label("检查工作区 · " + record.ID).
+				OnClick(withWorkspace(func(t task, workspace application.Workspace) { s.beginTagWorkspaceCheck(t, workspace, record) }))
+			if tagHistoryRetryable(record) {
+				reactiveTagAction(p, "tag-conflict-retry-"+record.ID, "refresh", retryLabel, false, disabled).Label("重试 Tag · " + record.ID).
+					OnClick(withWorkspace(func(t task, workspace application.Workspace) {
+						s.queueTagAction(application.Action{Kind: "tag.retry", TaskID: t.id, ServiceID: workspace.ServiceID,
+							ModuleID: workspace.ModuleID, Path: workspace.Path, Payload: s.tagHistoryRecordPayload(record)})
+					}))
 			}
-			details = ui.CollapsibleBase(c.Key("failure-details"), open)
-			details.Trigger.Height(28).Shrink(0).Padding(0, 8).Gap(5).AlignItems(ui.Center).Radius(8).
+			details = ui.CollapsibleBase(open)
+			details.Trigger.Key("failure-details").Style(style.Height(28), style.NoShrink(true), style.Padding(0, 8), style.Gap(5), style.Align(style.Center), style.Radius(8)).
 				Label("Tag 失败详情 · " + record.ID).Tooltip("展开处理提示与工作区详情").Children(func() {
-				icon(c, map[bool]string{true: "chevron", false: "chevron-right"}[*open], 13, p.muted)
-				label(c, "详情", 11, p.text).NoWrap()
+				ui.Show(open, func() { icon("chevron", 13, p.muted) }, func() { icon("chevron-right", 13, p.muted) })
+				label("详情", 11, p.text).Style(style.NoWrap(true))
 			})
-			if conflict && tagRecordAction(c, p, "tag-conflict-ide-"+record.ID, "code", "打开工作区", disabled).Label("打开工作区 · "+record.ID).Clicked() {
-				s.act("system.ide", t.id, workspace.ServiceID, workspace.ModuleID, workspace.Path, "", map[string]any{
-					"tool": string(workspace.Record.DevelopmentTool), "operationId": record.ID,
+			if conflict {
+				reactiveTagAction(p, "tag-conflict-ide-"+record.ID, "code", "打开工作区", false, disabled).Label("打开工作区 · " + record.ID).
+					OnClick(withWorkspace(func(t task, workspace application.Workspace) {
+						s.act("system.ide", t.id, workspace.ServiceID, workspace.ModuleID, workspace.Path, "", map[string]any{
+							"tool": string(workspace.Record.DevelopmentTool), "operationId": record.ID,
+						})
+					}))
+				tagRecordAction(p, "tag-conflict-copy-"+record.ID, "copy", "复制冲突信息", false).Label("复制冲突信息 · " + record.ID).OnClick(func() {
+					if s.tagHistoryStateCurrent(history) {
+						s.copyTextToClipboard(c, tagConflictCopyText(record), "冲突信息已复制")
+					}
 				})
 			}
-			if conflict && tagRecordAction(c, p, "tag-conflict-copy-"+record.ID, "copy", "复制冲突信息", false).Label("复制冲突信息 · "+record.ID).Clicked() {
-				s.copyTextToClipboard(c.Services(), tagConflictCopyText(record), "冲突信息已复制")
+		})
+		ui.Show(func() bool { return check.Get().Loading }, func() { label("正在检查工作区…", 11, p.muted) })
+		type checkResult struct {
+			hasResult, clean bool
+			message          string
+		}
+		ui.DynamicOn(func() checkResult {
+			state := check.Get()
+			var value checkResult
+			if state.Check != nil {
+				value.hasResult, value.clean = true, state.Check.Clean
+			}
+			if state.Error != "" && state.Error != workspaceError.Get() {
+				value.message = "工作区检查失败，请展开详情查看。"
+			} else if workspaceError.Get() != "" {
+				value.message = "工作区不可用，请展开详情查看。"
+			}
+			return value
+		}, func(result checkResult) {
+			if result.hasResult {
+				clean, dirty := "工作区干净，可以重试。", "工作区仍有未提交改动，请处理后重试。"
+				if record.Conflict != nil {
+					clean, dirty = "工作区已就绪，可以重试。", "请处理工作区中的冲突或未暂存改动，再重试。"
+				}
+				if result.clean {
+					label(clean, 11, p.green).Style(style.Wrap(true), style.LineHeight(1.4))
+				} else {
+					label(dirty, 11, p.amber).Style(style.Wrap(true), style.LineHeight(1.4))
+				}
+			}
+			if result.message != "" {
+				label(result.message, 11, tagStatusErrorColor(s.dark)).Style(style.Wrap(true))
 			}
 		})
-		if state.Loading {
-			label(c, "正在检查工作区…", 11, p.muted)
-		}
-		if state.Check != nil {
-			clean, dirty := "工作区干净，可以重试。", "工作区仍有未提交改动，请处理后重试。"
-			if record.Conflict != nil {
-				clean, dirty = "工作区已就绪，可以重试。", "请处理工作区中的冲突或未暂存改动，再重试。"
-			}
-			if state.Check.Clean {
-				label(c, clean, 11, p.green).Wrap().LineHeight(1.4)
-			} else {
-				label(c, dirty, 11, p.amber).Wrap().LineHeight(1.4)
-			}
-		}
-		if state.Error != "" && state.Error != workspaceError {
-			label(c, "工作区检查失败，请展开详情查看。", 11, tagStatusErrorColor(s.dark)).Wrap()
-		} else if workspaceError != "" {
-			label(c, "工作区不可用，请展开详情查看。", 11, tagStatusErrorColor(s.dark)).Wrap()
-		}
-		details.Panel(func() { s.renderTagFailureDetails(c, p, record, state, workspaceError) }).FillWidth().MinWidth(0).Gap(6).Padding(4, 0)
+		details.Panel(func(panel ui.Element) {
+			panel.Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6), style.Padding(4, 0))
+			ui.Dynamic(func() { s.renderTagFailureDetails(p, record, check.Get(), workspaceError.Get()) })
+		})
 	})
 }
 
 // Both recoverable failures share an actionable prompt; conflict files and
 // workspace check results remain available on demand.
-func (s *app) renderTagFailureDetails(c *ui.Context, p palette, record application.TagRecord, state tagWorkspaceCheckState, workspaceError string) {
+func (s *app) renderTagFailureDetails(p palette, record application.TagRecord, state tagWorkspaceCheckState, workspaceError string) {
+	c := ui.Current()
+	changes := s.desktopState().changes
+	changes.Get()
 	item, _ := s.tagRecordJobItem(record)
 	if prompt := tagFailureAssistanceText(record, item.FailureKind); strings.TrimSpace(prompt) != "" {
-		ui.Row(c).FillWidth().MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
-			label(c, prompt, 11, p.text).Shrink(1).MinWidth(0).Wrap().LineHeight(1.5).Selectable()
-			if tagRecordAction(c, p, "tag-failure-prompt-copy-"+record.ID, "copy", "复制", false).
-				Label("复制处理提示 · " + record.ID).Tooltip("复制给 AI 的完整处理提示").Clicked() {
-				s.copyTextToClipboard(c.Services(), prompt, "已复制")
-			}
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Children(func() {
+			label(prompt, 11, p.text).Style(style.Shrink(1), style.MinWidth(0), style.Wrap(true), style.LineHeight(1.5)).Selectable()
+			tagRecordAction(p, "tag-failure-prompt-copy-"+record.ID, "copy", "复制", false).
+				Label("复制处理提示 · " + record.ID).Tooltip("复制给 AI 的完整处理提示").OnClick(func() {
+				s.copyTextToClipboard(c, prompt, "已复制")
+			})
 		})
 	}
 	if strings.EqualFold(strings.TrimSpace(record.State), "CONFLICT") {
-		label(c, "冲突文件", 11, p.text).FontWeight(600)
+		label("冲突文件", 11, p.text).Style(style.FontWeight(600))
 		if len(record.ConflictFiles) == 0 {
-			label(c, "未返回具体冲突文件。", 11, p.muted).Wrap()
+			label("未返回具体冲突文件。", 11, p.muted).Style(style.Wrap(true))
 		}
 		for _, file := range record.ConflictFiles {
-			label(c, "• "+file, 11, p.text).Wrap().Selectable()
+			label("• "+file, 11, p.text).Style(style.Wrap(true)).Selectable()
 		}
 	}
 	if _, explanation := tagHistoryRetryPresentation(record); explanation != "" && tagHistoryRetryable(record) {
-		label(c, explanation, 11, p.muted).Wrap().LineHeight(1.5)
+		label(explanation, 11, p.muted).Style(style.Wrap(true), style.LineHeight(1.5))
 	}
 	for _, message := range []string{workspaceError, state.Error} {
 		if message != "" {
-			label(c, message, 11, p.danger).Wrap().LineHeight(1.5)
+			label(message, 11, p.danger).Style(style.Wrap(true), style.LineHeight(1.5))
 		}
 	}
 	if state.Check != nil && len(state.Check.Changes) > 0 {
-		label(c, "工作区检查结果", 11, p.text).FontWeight(600)
+		label("工作区检查结果", 11, p.text).Style(style.FontWeight(600))
 		for _, change := range state.Check.Changes {
-			label(c, change, 11, p.text).Wrap().Selectable()
+			label(change, 11, p.text).Style(style.Wrap(true)).Selectable()
 		}
 	}
 }
 
-func tagRecordAction(c *ui.Context, p palette, key, image, text string, disabled bool) ui.Element {
-	return tagActionButton(c, p, key, image, text, false, disabled)
+func tagRecordAction(p palette, key, image, text string, disabled bool) ui.Element {
+	return tagActionButton(p, key, image, text, false, disabled)
 }
 
-func tagPublishAction(c *ui.Context, p palette, key, text string, disabled bool) ui.Element {
-	return tagActionButton(c, p, key, "", text, true, disabled).FocusRing(true)
+func tagPublishAction(p palette, key, text string, disabled bool) ui.Element {
+	return tagActionButton(p, key, "", text, true, disabled).FocusRing(true)
 }
 
-func tagActionButton(c *ui.Context, p palette, key, image, text string, accent, disabled bool) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).Row().Shrink(0).Height(28).Padding(0, 8).Gap(5).AlignItems(ui.Center).
-		Radius(8).Border(1, p.line).Label(text).Tooltip(text).Disabled(disabled)
-	color := p.text
-	if disabled {
-		color = p.muted
-	} else if accent {
-		color = p.blue
-		b.Background(p.selected)
-		if b.Hovered() {
-			b.Border(1, p.blue)
+func tagActionButton(p palette, key, image, text string, accent, disabled bool) ui.Element {
+	return reactiveTagAction(p, key, image, text, accent, func() bool { return disabled })
+}
+
+func reactiveTagAction(p palette, key, image, text string, accent bool, disabled func() bool) ui.Element {
+	b := ui.ButtonBase().Key(key).Style(
+		style.Direction(style.Horizontal), style.NoShrink(true), style.Height(28), style.Padding(0, 8),
+		style.Gap(5), style.Align(style.Center), style.Radius(8), style.BorderWidth(1), style.BorderColor(p.line),
+	).Label(text).Tooltip(text).Disabled(disabled)
+	if accent {
+		b.Style(style.When(func() bool { return !disabled() }, style.Background(p.selected)), style.Hover(style.BorderColor(p.blue)))
+	} else {
+		b.Style(style.Hover(style.Background(p.soft)))
+	}
+	color := func() style.Color {
+		if disabled() {
+			return p.muted
 		}
-	} else if b.Hovered() {
-		b.Background(p.soft)
+		if accent {
+			return p.blue
+		}
+		return p.text
 	}
 	b.Children(func() {
 		if image != "" {
-			icon(c, image, 13, color)
+			ui.DynamicOn(color, func(tint style.Color) { icon(image, 13, tint) })
 		}
-		label(c, text, 11, color).NoWrap()
+		ui.Text(text).Style(style.FontSize(11), style.TextColor(color), style.NoWrap(true))
 	})
 	return b
 }

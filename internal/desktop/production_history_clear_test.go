@@ -15,10 +15,13 @@ func TestProductionHistoryClearButtonAndConfirmedScope(t *testing.T) {
 	state := s.ensureProduction()
 	s.win = &mygo.Window{}
 	tester := productionIterationTester(s, 960, false)
-	title, foundTitle := tester.Find("生产发布")
-	button, foundButton := tester.Find(productionHistoryClearLabel)
-	if !foundTitle || !foundButton || button.X <= title.X || button.Y >= title.Y+title.H {
-		t.Fatalf("clear action is outside the page header: title=%+v button=%+v", title, button)
+	if productionExactText(tester, "生产发布") {
+		t.Fatal("the redundant production page title is still visible")
+	}
+	search := productionAlignmentRect(t, tester, "搜索生产发布服务")
+	button := productionAlignmentRect(t, tester, productionHistoryClearLabel)
+	if button.X < search.X || button.X+button.W > search.X+search.W || button.Y+button.H != 880 {
+		t.Fatalf("clear action is outside the all-services footer: search=%+v button=%+v", search, button)
 	}
 	if err := tester.Click(productionHistoryClearLabel); err != nil || s.confirmationDialog != nil {
 		t.Fatal("clear action was available with only an active batch", err)
@@ -31,6 +34,7 @@ func TestProductionHistoryClearButtonAndConfirmedScope(t *testing.T) {
 	state.batches = append(state.batches, matching, filtered)
 	state.addHistoricalChoices(s.snapshot)
 	*s.input("production-service-query", "") = "示例服务"
+	s.publishProductionPresentation()
 	tester.Frame()
 	if tester.HasText("其它服务") {
 		t.Fatal("search did not filter the other service in the fixture")

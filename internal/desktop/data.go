@@ -12,6 +12,7 @@ import (
 	"silverwing-go/internal/domain"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 type task struct {
@@ -49,6 +50,8 @@ type actionForm struct {
 }
 
 type app struct {
+	taskListLayout             taskListPaneLayout
+	shell                      *desktopShell
 	taskTabExplicit            bool
 	initialGenbuRoute          bool
 	mermaidInitializer         *mermaidInitializer
@@ -57,6 +60,7 @@ type app struct {
 	taskServicesUnit           taskServicesController
 	genbuBuildLog              *genbuBuildLogDialogState
 	genbuApprovals             *genbuApprovalsDialogState
+	genbuReadRevision          *ui.Signal[uint64]
 	taskTerminalUnit           taskTerminalController
 	materialsUnit              materialsController
 	projectMaterials           *projectMaterialsControls
@@ -76,6 +80,7 @@ type app struct {
 	readingSession             *desktopReadingSession
 	overflowMenus              *overflowMenuState
 	codexDesktop               *codexDesktopSidebar
+	codexDesktopView           *ui.Signal[codexDesktopViewState]
 	page                       string
 	dark                       bool
 	tab                        int
@@ -84,6 +89,7 @@ type app struct {
 	listWidth                  float32
 	navigationCollapsed        bool
 	confirmationDialog         *confirmationDialogState
+	confirmationDialogView     *ui.Signal[*confirmationDialogState]
 	inputs                     map[string]*string
 	snapshot                   application.Snapshot
 	backendGate                chan struct{}
@@ -124,7 +130,7 @@ func newApp(backend application.Backend, opts Options) *app {
 			taskRequirementMetadata:           make(map[string]taskRequirementMetadataState),
 			taskRequirementMetadataCancels:    make(map[string]context.CancelFunc),
 			taskRequirementMetadataGeneration: make(map[string]uint64)}},
-		settingsUnit: settingsController{state: settingsState{settingsTab: "外观与交互",
+		settingsUnit: settingsController{state: settingsState{settingsTab: appearanceSettingsSection,
 			settingsPage:       "basic",
 			settingsBoolInputs: make(map[string]*bool)}},
 		toolsUnit: toolsController{state: toolsState{toolTab: "JSON",
@@ -151,6 +157,7 @@ func newApp(backend application.Backend, opts Options) *app {
 }
 
 func (s *app) applySnapshot(snapshot application.Snapshot) {
+	defer s.refreshDesktop()
 	if s.projectInstructions != nil {
 		s.captureProjectInstructionsInput()
 	}

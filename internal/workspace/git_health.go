@@ -177,6 +177,12 @@ func (r *GitWorkspaceGitStatusReader) ReadContext(ctx context.Context, ws domain
 	default:
 		return statusFailure(ws, domain.WorkspaceGitIssueIdentityMismatch, "工作区策略不受支持")
 	}
+	if remotes, err := r.readOnlyGit(ctx, target, 10*time.Second, true, "remote"); err == nil {
+		names := nonEmptyLines(remotes.Stdout)
+		if len(names) == 1 {
+			health.SoleRemote = names[0]
+		}
+	}
 	operation, err := r.readOnlyGit(ctx, target, time.Minute, false, "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return statusFailure(ws, domain.WorkspaceGitIssueInspectionFailed, err.Error())

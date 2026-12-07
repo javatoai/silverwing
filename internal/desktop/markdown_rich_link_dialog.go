@@ -3,6 +3,7 @@ package desktop
 import (
 	"silverwing-go/internal/editor"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,31 +26,42 @@ func (s *app) openMarkdownRichLink(state *markdownEditorState, rich *markdownRic
 		return
 	}
 	state.richLink = &markdownRichLinkDialogState{open: true, partID: rich.partID, rich: rich, version: state.doc.Snapshot().Version, selection: selection, url: rich.model.SelectedLink(selection.Range.Start, selection.Range.End)}
+	s.refreshDesktop()
 }
 
-func (s *app) renderMarkdownRichLinkDialog(c *ui.Context, p palette) {
+func (s *app) renderMarkdownRichLinkDialog(p palette) {
 	state := s.activeMarkdownEditorForDialog()
 	if state == nil || state.richLink == nil || !state.richLink.open {
 		return
 	}
 	dialog := state.richLink
-	ui.DialogBase(c.Key(markdownEditorControlKey(state, "markdown-rich-link-dialog")), &dialog.open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .32))
-		width, _ := c.Size()
-		panel.Width(min(float32(520), width-60)).Padding(22).Gap(14).Background(p.surface).Radius(12)
-		panel.OnShortcut(0, ui.KeyEscape, func() { dialog.open = false })
-		panel.Children(func() {
-			label(c, "编辑链接", 18, p.text).FontWeight(600)
-			ui.TextInput(c.Key(markdownEditorControlKey(state, "markdown-rich-link-url")), &dialog.url).FillWidth().Height(40).Placeholder("输入链接地址；留空可移除链接")
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if action(c, markdownEditorControlKey(state, "markdown-rich-link-cancel"), "close", "取消", p, false) {
-					dialog.open = false
-				}
-				if action(c, markdownEditorControlKey(state, "markdown-rich-link-apply"), "check", "保存链接", p, true) {
-					s.applyMarkdownRichLink(state)
-				}
-			})
+	open, url := ui.NewSignal(true), ui.NewSignal(dialog.url)
+	size := ui.Current().Size()
+	save := func() {
+		dialog.url = url.Peek()
+		s.applyMarkdownRichLink(state)
+		open.Set(dialog.open)
+	}
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, .32)))
+		panel.Key(markdownEditorControlKey(state, "markdown-rich-link-dialog")).Style(
+			style.Width(func() style.Length { return style.Px(max(1, min(520, size.Get().Width-60))) }),
+			style.Padding(22), style.Gap(14), style.Background(p.surface), style.Radius(12),
+		)
+		label("编辑链接", 18, p.text).Style(style.FontWeight(600))
+		input := ui.TextInput(url).Placeholder("输入链接地址；留空可移除链接").OnSubmit(save)
+		input.Element.Key(markdownEditorControlKey(state, "markdown-rich-link-url")).
+			Style(style.Width(style.Fill), style.Height(40)).AutoFocus()
+		ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+			action(markdownEditorControlKey(state, "markdown-rich-link-cancel"), "close", "取消", p, false).OnClick(func() { open.Set(false) })
+			action(markdownEditorControlKey(state, "markdown-rich-link-apply"), "check", "保存链接", p, true).OnClick(save)
 		})
+	})
+	ui.Watch(open.Get, func(show, _ bool) {
+		if !show {
+			dialog.open = false
+			s.refreshDesktop()
+		}
 	})
 }
 

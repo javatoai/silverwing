@@ -1,27 +1,29 @@
 package desktop
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"strings"
+	"time"
 )
 
-func (s *app) settingsConfigPathRow(c *ui.Context, p palette, key, title, placeholder string, directory bool) {
+func (s *app) settingsConfigPathRow(p palette, key, title, placeholder string, directory bool) {
 	value := s.input("setting:"+key, s.configString(key))
-	s.settingsPathInput(c, p, title, placeholder, value, directory, func(path string) {
+	s.settingsPathInput(p, title, placeholder, value, directory, func(path string) {
 		s.saveSettingsCLIPath(key, path)
 	})
 }
 
-func (s *app) settingsPathInput(c *ui.Context, p palette, title, placeholder string, value *string, directory bool, onChoose func(string)) {
-	ui.Column(c).Gap(5).Children(func() {
-		settingsReveal(c, label(c, title, 11, p.text), p, title)
-		s.settingsPathInputBody(c, p, title, placeholder, value, directory, onChoose, false)
+func (s *app) settingsPathInput(p palette, title, placeholder string, value *string, directory bool, onChoose func(string)) {
+	ui.Column().Style(style.Gap(5)).Children(func() {
+		settingsReveal(label(title, 11, p.text), p, title)
+		s.settingsPathInputBody(p, title, placeholder, value, directory, onChoose, false)
 	})
 }
 
 // settingsPathInputBody renders only the input and its actions so settings
 // pages can place the field beside a separate title and description.
-func (s *app) settingsPathInputBody(c *ui.Context, p palette, title, placeholder string, value *string, directory bool, onChoose func(string), stacked bool) {
+func (s *app) settingsPathInputBody(p palette, title, placeholder string, value *string, directory bool, onChoose func(string), stacked bool) {
 	observe := func() {
 		if onChoose != nil {
 			s.autosaveSettingsInput("path:"+title, value, onChoose)
@@ -29,152 +31,257 @@ func (s *app) settingsPathInputBody(c *ui.Context, p palette, title, placeholder
 	}
 	observe()
 	input := func() {
-		ui.TextInput(c.Key("settings-path-"+title), value).Grow(1).MinWidth(0).FillWidth().Height(36).Placeholder(placeholder).OnChange(observe).OnSubmit(func() { s.flushSettingsAutosaves(true) })
+		s.settingsTextInput(value).Placeholder(placeholder).OnSubmit(func() { s.flushSettingsAutosaves(true) }).Key("settings-path-"+title).Style(style.Grow(1), style.MinWidth(0), style.Width(style.Fill), style.Height(36)).OnChange(observe)
 	}
 	browse := func() {
-		if iconButton(c, "settings-browse-"+title, "folder", "浏览 · "+title, p).Clicked() {
+		iconButton("settings-browse-"+title, "folder", "浏览 · "+title, p).OnClick(func() {
 			s.pickNativePath(placeholder, *value, directory, nil, func(path string) {
 				*value = path
 				observe()
 			})
-		}
+		})
 	}
 	if stacked {
-		ui.Column(c).FillWidth().MinWidth(0).Gap(6).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6)).Children(func() {
 			input()
-			ui.Row(c).FillWidth().Gap(7).Justify(ui.End).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(7), style.Justify(style.End)).Children(func() {
 				browse()
 			})
 		})
 		return
 	}
-	ui.Row(c).FillWidth().MinWidth(0).Gap(7).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(7)).Children(func() {
 		input()
 		browse()
 	})
 }
 
 // Ordinary settings save after typing pauses, using the existing validation.
-func (s *app) settingsTextInputBody(c *ui.Context, p palette, key, placeholder string, multiline bool, save func(string), stacked bool) {
+func (s *app) settingsTextInputBody(p palette, key, placeholder string, multiline bool, save func(string), stacked bool) {
 	value := s.input("setting:"+key, s.configString(key))
 	observe := func() { s.autosaveSettingsInput(settingsAutosaveFieldKey(key), value, save) }
 	observe()
 	input := func() {
 		if multiline {
-			ui.TextArea(c.Key("settings-text-"+key), value).Grow(1).MinWidth(0).FillWidth().Height(100).Padding(10).Background(p.surface).Border(1, p.line).Radius(8).OnChange(observe)
+			s.settingsTextArea(value).Key("settings-text-"+key).Style(style.Grow(1), style.MinWidth(0), style.Width(style.Fill), style.Height(100), style.Padding(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8)).OnChange(observe)
 			return
 		}
-		ui.TextInput(c.Key("settings-text-"+key), value).Grow(1).MinWidth(0).FillWidth().Height(36).Placeholder(placeholder).OnChange(observe).OnSubmit(func() { s.flushSettingsAutosaves(true) })
+		s.settingsTextInput(value).Placeholder(placeholder).OnSubmit(func() { s.flushSettingsAutosaves(true) }).Key("settings-text-"+key).Style(style.Grow(1), style.MinWidth(0), style.Width(style.Fill), style.Height(36)).OnChange(observe)
 	}
 	if stacked {
-		ui.Column(c).FillWidth().MinWidth(0).Gap(6).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6)).Children(func() {
 			input()
 		})
 		return
 	}
-	ui.Row(c).FillWidth().MinWidth(0).Gap(7).AlignItems(ui.Center).Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(7), style.Align(style.Center)).Children(func() {
 		input()
 	})
 }
 
-func (s *app) settingsTextRow(c *ui.Context, p palette, key, title, placeholder string, multiline bool, save func(string)) {
-	ui.Column(c).Gap(5).Children(func() {
-		settingsReveal(c, label(c, title, 11, p.text), p, title)
-		s.settingsTextInputBody(c, p, key, placeholder, multiline, save, false)
+func (s *app) settingsTextRow(p palette, key, title, placeholder string, multiline bool, save func(string)) {
+	ui.Column().Style(style.Gap(5)).Children(func() {
+		settingsReveal(label(title, 11, p.text), p, title)
+		s.settingsTextInputBody(p, key, placeholder, multiline, save, false)
 	})
 }
 
-func (s *app) settingsChoice(c *ui.Context, p palette, key, title string, selected bool, choose func()) {
-	b := ui.ButtonBase(c.Key("choice-"+key)).Height(32).Padding(0, 12).Radius(17).Label(title)
-	fg := p.muted
-	if selected {
-		b.Background(p.selected)
-		fg = p.blue
-		if s.dark {
-			fg = p.text
-		}
-	} else {
-		b.Border(1, p.line)
-	}
-	b.Children(func() { label(c, title, 11, fg).NoWrap() })
-	if b.Clicked() && !selected {
-		choose()
-	}
+func (s *app) settingsChoice(p palette, key, title string, selected bool, choose func()) {
+	s.settingsBoundChoice(p, key, title, func() bool { return selected }, choose)
 }
 
-func (s *app) settingsSwitch(c *ui.Context, p palette, key, title, description string, fallback bool, changed ...func(bool)) {
-	current := s.configBool(key, fallback)
-	value, pending := s.settingsConfigSwitchInput(key, current)
-	settingsConfigSwitchRow(c, p, key, title, description, value, pending, func() {
+func (s *app) settingsBoundChoice(p palette, key, title string, selected func() bool, choose func()) {
+	context := ui.Current()
+	ui.ButtonBase().Key("choice-"+key).Style(style.Height(32), style.Padding(0, 12), style.Radius(17),
+		style.BorderWidth(1), style.BorderColor(p.line),
+		style.When(selected, style.Background(p.selected), style.BorderColor(style.Transparent)),
+	).Label(title).OnClick(func() {
+		if !selected() {
+			choose()
+			s.refreshDesktop()
+		}
+	}).Children(func() {
+		ui.Text(title).Style(style.FontSize(11), style.NoWrap(true), style.TextColor(func() style.Color {
+			if selected() {
+				return settingsSelectedTextColor(p, context.Theme().Dark)
+			}
+			return p.muted
+		}))
+	})
+}
+
+func (s *app) settingsSwitch(p palette, key, title, description string, fallback bool, changed ...func(bool)) {
+	s.settingsBoundSwitch(p, key, title, description, func() bool { return s.configBool(key, fallback) }, func(value bool) {
 		if len(changed) > 0 {
-			changed[0](*value)
+			changed[0](value)
 		} else {
-			s.saveConfigField(key, *value)
+			s.saveConfigField(key, value)
 		}
 	})
 }
 
-func (s *app) settingsNestedSwitch(c *ui.Context, p palette, objectKey, fieldKey, key, title, description string, fallback bool) {
-	current := s.configNestedBool(objectKey, fieldKey, fallback)
-	value, pending := s.settingsConfigSwitchInput(key, current)
-	settingsConfigSwitchRow(c, p, key, title, description, value, pending, func() {
-		s.updateConfigObjectField(objectKey, fieldKey, *value)
+func (s *app) settingsNestedSwitch(p palette, objectKey, fieldKey, key, title, description string, fallback bool) {
+	s.settingsBoundSwitch(p, key, title, description, func() bool { return s.configNestedBool(objectKey, fieldKey, fallback) }, func(value bool) {
+		s.updateConfigObjectField(objectKey, fieldKey, value)
 	})
 }
 
-func (s *app) settingsLocalSwitch(c *ui.Context, p palette, key, title, description string, value *bool) {
-	old := *value
-	settingsSwitchRow(c, p, key, title, description, value)
-	s.persistLocalSwitchChange(key, old, value)
+func (s *app) settingsBoundSwitch(p palette, key, title, description string, read func() bool, save func(bool)) {
+	settingsSwitchRowWithControl(p, title, description, func() {
+		s.settingsBoundSwitchControl(key, title, false, read, save)
+	})
 }
 
-func (s *app) settingsLocalSwitchPlain(c *ui.Context, p palette, key, title, description string, value *bool) {
-	old := *value
-	settingsPlainSwitchRow(c, p, key, title, description, value)
-	s.persistLocalSwitchChange(key, old, value)
+func (s *app) settingsBoundSwitchControl(key, title string, large bool, read func() bool, save func(bool)) ui.Element {
+	value := ui.NewSignal(read())
+	pending := func() bool {
+		s.observeSettingsView()
+		return s.busy && s.operationKind == "config.fields.save"
+	}
+	if view := s.settingsUnit.state.view; view != nil {
+		ui.Watch(view.published.Get, func(_, _ uint64) {
+			if !pending() {
+				value.Set(read())
+			}
+		})
+	}
+	return settingsToggle(value, large).Key("settings-switch-" + key).Label(title).Disabled(pending).OnChange(func() {
+		save(value.Peek())
+		s.refreshDesktop()
+	})
+}
+
+func (s *app) settingsLocalSwitch(p palette, key, title, description string, value *bool) {
+	settingsSwitchRowWithControl(p, title, description, func() {
+		s.settingsLocalSwitchControl(key, title, value, false)
+	})
+}
+
+func (s *app) settingsLocalSwitchPlain(p palette, key, title, description string, value *bool) {
+	ui.Row().Style(style.Width(style.Fill), style.MinHeight(48), style.Gap(16), style.Align(style.Center)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() { settingsHelpLabel(p, title, description, 14, 600) })
+		s.settingsLocalSwitchControl(key, title, value, true)
+	})
+}
+
+func (s *app) settingsLocalSwitchControl(key, title string, value *bool, large bool) ui.Element {
+	v := s.settingsBoolSignal(value)
+	return settingsToggle(v, large).Key("settings-switch-" + key).Label(title).OnChange(func() {
+		old := *value
+		*value = v.Peek()
+		s.persistLocalSwitchChange(key, old, value)
+		v.Set(*value)
+	})
+}
+
+// The native Switch's track is fixed at 36×20 in MyGo 1.0. Use its
+// SwitchBase for the settings rows with Silverwing's larger track.
+func settingsToggle(value *ui.Signal[bool], large bool) ui.Element {
+	if !large {
+		return ui.Switch(value, "")
+	}
+	context := ui.Current()
+	position := ui.AnimateTo(func() float32 {
+		if value.Get() {
+			return 1
+		}
+		return 0
+	}, ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut})
+	toggle := ui.SwitchBase(value).Style(style.Width(52), style.Height(32), style.Radius(16), style.NoShrink(true))
+	toggle.Draw(func(p *ui.Painter, rect ui.Rect) {
+		theme := p.Theme()
+		at := position.Peek()
+		off := theme.Resolve(theme.Border).Mix(theme.Resolve(theme.Text), 0.15)
+		p.Fill(rect, off.Mix(theme.Resolve(theme.Accent), at), rect.H/2)
+		if context.Direction() == ui.RightToLeft {
+			at = 1 - at
+		}
+		const inset float32 = 2
+		width := rect.H - 2*inset
+		knob := ui.Rect{X: rect.X + inset + at*(rect.W-rect.H), Y: rect.Y + inset, W: width, H: width}
+		p.Shadow(knob, width/2, 0, 1, 3, 0, style.RGBA(0, 0, 0, 0.25))
+		p.Fill(knob, style.RGB(255, 255, 255), width/2)
+	})
+	ui.Effect(func() {
+		position.Get()
+		context.Direction()
+		toggle.Repaint()
+	})
+	return toggle
 }
 
 func (s *app) persistLocalSwitchChange(key string, old bool, value *bool) {
-	if old != *value {
-		if key == "workspace-navigation-collapsed" {
-			if err := s.saveNavigationPreference(); err != nil {
-				*value = old
-				s.lastError = err.Error()
-			}
-		}
-		if s.win != nil {
-			s.win.Invalidate()
+	if old == *value {
+		return
+	}
+	if key == "workspace-navigation-collapsed" {
+		if err := s.saveNavigationPreference(); err != nil {
+			*value = old
+			s.lastError = err.Error()
 		}
 	}
+	s.refreshDesktop()
 }
 
-func settingsSwitchRow(c *ui.Context, p palette, key, title, description string, value *bool) {
-	settingsSwitchRowWithControl(c, p, title, description, func() {
-		ui.Switch(c.Key("settings-switch-"+key), value).Label(title)
+func (s *app) settingsSwitchRow(p palette, key, title, description string, value *bool, onChange func()) {
+	settingsSwitchRowWithControl(p, title, description, func() {
+		s.settingsDraftSwitch(value).Key("settings-switch-" + key).Label(title).OnChange(onChange)
 	})
 }
 
-func settingsConfigSwitchRow(c *ui.Context, p palette, key, title, description string, value *bool, pending bool, onChange func()) {
-	settingsSwitchRowWithControl(c, p, title, description, func() {
-		ui.Switch(c.Key("settings-switch-"+key), value).Label(title).Disabled(pending).OnChange(onChange)
-	})
-}
-
-func settingsSwitchRowWithControl(c *ui.Context, p palette, title, description string, control func()) {
-	ui.Row(c).FillWidth().Padding(11, 13).Gap(14).AlignItems(ui.Center).Background(p.soft).Radius(9).Children(func() {
-		ui.Column(c).Grow(1).Gap(3).Children(func() {
-			settingsHelpLabel(c, p, title, description, 12, 500)
+func settingsSwitchRowWithControl(p palette, title, description string, control func()) {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(11, 13), style.Gap(14), style.Align(style.Center), style.Background(p.soft), style.Radius(9)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Gap(3)).Children(func() {
+			settingsHelpLabel(p, title, description, 12, 500)
 		})
 		control()
 	})
 }
 
-func settingsPlainSwitchRow(c *ui.Context, p palette, key, title, description string, value *bool) {
-	ui.Row(c).FillWidth().MinHeight(48).Gap(16).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			settingsHelpLabel(c, p, title, description, 14, 600)
-		})
-		ui.Switch(c.Key("settings-switch-"+key), value).Width(52).Height(32).Radius(16).Label(title)
+// Settings controllers retain and validate drafts independently of mounted
+// controls. OnChange is the user edit path. Publication only reflects external
+// draft changes back into the native widget, without scheduling a second save.
+func settingsDraftSignal[T comparable](s *app, draft *T) *ui.Signal[T] {
+	signal := ui.NewSignal(*draft)
+	if view := s.settingsUnit.state.view; view != nil {
+		ui.Watch(view.published.Get, func(_, _ uint64) { signal.Set(*draft) })
+	}
+	return signal
+}
+
+func (s *app) settingsBoolSignal(value *bool) *ui.Signal[bool] {
+	return settingsDraftSignal(s, value)
+}
+
+func (s *app) settingsTextInput(draft *string) *ui.TextInputElement {
+	signal := settingsDraftSignal(s, draft)
+	return ui.TextInput(signal).OnChange(func() {
+		*draft = signal.Peek()
+		s.publishSettingsView()
+	})
+}
+
+func (s *app) settingsTextArea(draft *string) *ui.TextAreaElement {
+	signal := settingsDraftSignal(s, draft)
+	return ui.TextArea(signal).OnChange(func() {
+		*draft = signal.Peek()
+		s.publishSettingsView()
+	})
+}
+
+func (s *app) settingsDraftSwitch(draft *bool) ui.Element {
+	signal := s.settingsBoolSignal(draft)
+	return ui.Switch(signal, "").OnChange(func() {
+		*draft = signal.Peek()
+		s.publishSettingsView()
+	})
+}
+
+func (s *app) settingsDraftSelect(draft *string, options []string) ui.Element {
+	signal := settingsDraftSignal(s, draft)
+	return ui.Select(signal, options).OnChange(func() {
+		*draft = signal.Peek()
+		s.publishSettingsView()
 	})
 }
 
@@ -188,15 +295,6 @@ func (s *app) settingsBoolInput(key string, initial bool) *bool {
 	value := initial
 	s.settingsUnit.state.settingsBoolInputs[key] = &value
 	return &value
-}
-
-func (s *app) settingsConfigSwitchInput(key string, current bool) (*bool, bool) {
-	value := s.settingsBoolInput(key, current)
-	pending := s.busy && s.operationKind == "config.fields.save"
-	if !pending {
-		*value = current
-	}
-	return value, pending
 }
 
 func (s *app) localSettingBool(key string, initial bool) *bool {

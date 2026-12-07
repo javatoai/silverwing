@@ -77,7 +77,7 @@ type tagGenbuTagIdentity struct {
 	ID, TaskID, ServiceID, ModuleID, Tag, Updated string
 }
 
-// observeTagGenbuAutoProbe is called from the UI render tail. It owns only
+// observeTagGenbuAutoProbe follows the active desktop route. It owns only
 // the visible page's cancellable polling session; automatic dispatches bypass
 // the global busy slot and backend gate.
 func (s *app) observeTagGenbuAutoProbe() {
@@ -259,7 +259,7 @@ func (s *app) queueTagGenbuAutoProbe(session *tagGenbuAutoProbeSession, win tagG
 	if session == nil || session.ctx.Err() != nil || win == nil || win.IsDestroyed() {
 		return
 	}
-	win.Update(func() {
+	s.postDesktop(win, func() {
 		if session.ctx.Err() != nil || !s.tagGenbuAutoProbeSessionRelevant(session) ||
 			s.loading || s.backend == nil || win.IsDestroyed() || !s.integrationReady("genbu") ||
 			s.taskTagGenbuIdentity() != session.identity || session.request != nil {
@@ -343,7 +343,7 @@ func (s *app) runTagGenbuAutoProbeRequest(backend application.Backend, win tagGe
 		return
 	}
 	updated := make(chan struct{})
-	win.Update(func() {
+	s.postDesktop(win, func() {
 		defer close(updated)
 		if request.session.request == request {
 			request.session.request = nil

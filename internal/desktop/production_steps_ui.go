@@ -6,6 +6,7 @@ import (
 
 	"silverwing-go/internal/production"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -84,7 +85,7 @@ func productionActionStep(kind, follow string, b *production.Batch) int {
 		return 5
 	case "production.publish":
 		return 6
-	case "production.refresh-build", "production.reconcile-ended":
+	case "production.refresh-build", "production.reconcile-ended", productionRebuildTagAction:
 		return 6
 	case "production.accept-remote":
 		return 4
@@ -146,70 +147,115 @@ func productionStep(v *productionView, b *production.Batch, step int) production
 	return result
 }
 
-func (s *app) renderProductionInitialization(c *ui.Context, p palette, v *productionView, b *production.Batch) {
-	pending := productionIntentStep(b)
-	initialized := b != nil && b.InitialSHA != ""
-	var baselineActions func()
+func (s *app) renderProductionInitialization(p palette, v *productionView, initialized bool) {
+	presentation := s.productionPresentationState()
+	batch := func() *production.Batch {
+		presentation.changed.Get()
+		return s.productionBatch(v)
+	}
+	var baselineActions, releaseActions func()
 	if !initialized {
 		baselineActions = func() {
-			s.renderProductionCheckButtons(c, p, v)
-			if pending == 2 {
-				s.renderProductionRecoveryActions(c, p, v, *b)
-			} else if pending != 3 || productionMainIncluded(v.Preview) {
-				s.renderProductionMainMerge(c, p, v, b, "initial")
-			}
+			ui.Dynamic(func() {
+				b := batch()
+				pending := productionIntentStep(b)
+				s.renderProductionCheckButtons(p, v)
+				if pending == 2 {
+					s.renderProductionRecoveryActions(p, v, *b)
+				} else if pending != 3 || productionMainIncluded(v.Preview) {
+					s.renderProductionMainMerge(p, v, b, "initial")
+				}
+			})
 		}
-	}
-	productionCard(c, p, "production-initialization-baseline", "生产 Tag → 主分支", s.productionBaselineStatus(v, b), func() {
-		if initialized {
-			s.renderProductionBaselineSummary(c, p, nil, b)
-			return
-		}
-		if v.Preview != nil {
-			s.renderProductionBaselineSummary(c, p, v.Preview, nil)
-		} else {
-			label(c, "检查线上运行版本及远端 Git Tag，再核对与主分支的差异。", 12, p.muted).Wrap()
-		}
-		feedbackStep := 1
-		if v.ActiveStep == 2 || pending == 2 && v.ActiveStep != 1 {
-			feedbackStep = 2
-		}
-		s.renderProductionSectionFeedback(c, p, s.productionSection(v, b, feedbackStep))
-		if pending == 2 {
-			s.renderProductionRecoveryDetails(c, p, v, *b)
-		}
-	}, baselineActions)
-
-	var releaseActions func()
-	if pending == 3 {
-		releaseActions = func() { s.renderProductionRecoveryActions(c, p, v, *b) }
-	} else if b == nil || b.InitialSHA == "" {
 		releaseActions = func() {
-			if productionButton(c, "production-create", "创建 release", p, true, v.Busy || b != nil && b.Intent != nil || !productionMainIncluded(v.Preview)) {
-				v.ActiveStep = 3
-				s.checkProductionReleaseBranch(v)
-			}
+			ui.Dynamic(func() {
+				b := batch()
+				if productionIntentStep(b) == 3 {
+					s.renderProductionRecoveryActions(p, v, *b)
+					return
+				}
+				productionButton("production-create", "创建 release", p, true,
+					v.Busy || b != nil && b.Intent != nil || !productionMainIncluded(v.Preview)).
+					OnClick(s.productionAction(func() {
+						v.ActiveStep = 3
+						s.checkProductionReleaseBranch(v)
+					}))
+			})
 		}
 	}
-	productionCard(c, p, "production-initialization-release", "创建 release 分支", s.productionInitializationStepStatus(v, b, 3), func() {
-		if b == nil || b.InitialSHA == "" {
-			branchInput := &v.Version
-			if b != nil && b.Intent != nil && b.Intent.Step == "release-create" {
-				value := b.ReleaseBranch
-				branchInput = &value
+
+	productionLiveCard(p, "production-initialization-baseline", "生产 Tag → 主分支", func() productionCardStatus {
+		return s.productionBaselineStatus(v, batch())
+	}, func() {
+		ui.Dynamic(func() {
+			b := batch()
+			if initialized && b != nil {
+				s.renderProductionBaselineSummary(p, v, b)
+				return
 			}
-			ui.TextInput(c.Key("production-version"), branchInput).Width(480).MaxWidthPercent(100).MinWidth(0).Height(36).Placeholder("release/2.3.44").Label("release 分支名").Tooltip("可修改版本部分").ReadOnly(v.Busy || b != nil && b.Intent != nil)
-			if pending == 3 {
-				s.renderProductionRecoveryDetails(c, p, v, *b)
+			if v.Preview != nil {
+				s.renderProductionBaselineSummary(p, v, nil)
+			} else {
+				label("检查线上运行版本及远端 Git Tag，再核对与主分支的差异。", 12, p.muted).Style(style.Wrap(true))
 			}
+			pending := productionIntentStep(b)
+			feedbackStep := 1
+			if v.ActiveStep == 2 || pending == 2 && v.ActiveStep != 1 {
+				feedbackStep = 2
+			}
+			s.renderProductionSectionFeedback(p, s.productionSection(v, b, feedbackStep))
+			if pending == 2 {
+				s.renderProductionRecoveryDetails(p, v, *b)
+			}
+		})
+	}, baselineActions, nil)
+
+	productionLiveCard(p, "production-initialization-release", "创建 release 分支", func() productionCardStatus {
+		return s.productionInitializationStepStatus(v, batch(), 3)
+	}, func() {
+		if initialized {
+			ui.DynamicOn(func() string {
+				if b := batch(); b != nil {
+					return b.ReleaseBranch
+				}
+				return ""
+			}, func(branch string) {
+				label(branch, 13, p.text).Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true)).
+					Selectable().Tooltip(branch).Label("production-release-result值")
+			})
 		} else {
-			label(c, b.ReleaseBranch, 13, p.text).FillWidth().MinWidth(0).Wrap().Selectable().Tooltip(b.ReleaseBranch).Label("production-release-result值")
+			if v.versionInput == nil {
+				v.versionInput = ui.NewSignal(v.Version)
+			}
+			ui.Watch(v.versionInput.Get, func(version, _ string) { v.Version = version })
+			ui.DynamicOn(func() string {
+				if b := batch(); b != nil && b.Intent != nil && b.Intent.Step == "release-create" {
+					return b.ReleaseBranch
+				}
+				return ""
+			}, func(pendingBranch string) {
+				branch := v.versionInput
+				if pendingBranch != "" {
+					branch = ui.NewSignal(pendingBranch)
+				}
+				ui.TextInput(branch).Placeholder("release/2.3.44").ReadOnly(func() bool {
+					b := batch()
+					return v.Busy || b != nil && b.Intent != nil
+				}).Key("production-version").Style(style.Width(480), style.MaxWidth(style.Percent(100)), style.MinWidth(0), style.Height(36)).
+					Label("release 分支名").Tooltip("可修改版本部分")
+			})
 		}
-		s.renderProductionSectionFeedback(c, p, s.productionSection(v, b, 3))
-	}, releaseActions)
+		ui.Dynamic(func() {
+			b := batch()
+			if productionIntentStep(b) == 3 {
+				s.renderProductionRecoveryDetails(p, v, *b)
+			}
+			s.renderProductionSectionFeedback(p, s.productionSection(v, b, 3))
+		})
+	}, releaseActions, nil)
 }
 
-func (s *app) renderProductionMainMerge(c *ui.Context, p palette, v *productionView, b *production.Batch, key string) {
+func (s *app) renderProductionMainMerge(p palette, v *productionView, b *production.Batch, key string) {
 	if b != nil && productionHasConflict(*b) && productionIntentStep(b) == 2 {
 		return
 	}
@@ -222,20 +268,20 @@ func (s *app) renderProductionMainMerge(c *ui.Context, p palette, v *productionV
 	contained := productionMainIncluded(v.Preview)
 	text := "合并生产 Tag 到 " + main
 	if contained {
-		productionButton(c, "production-main-"+key, "无需合并", p, false, true)
+		productionButton("production-main-"+key, "无需合并", p, false, true)
 		return
 	}
-	if productionButton(c, "production-main-"+key, text, p, true, v.Busy || v.Preview == nil || v.Preview.ProductionSHA == "" || v.Preview.MainSHA == "" || b != nil && b.Intent != nil) {
+	productionButton("production-main-"+key, text, p, true, v.Busy || v.Preview == nil || v.Preview.ProductionSHA == "" || v.Preview.MainSHA == "" || b != nil && b.Intent != nil).OnClick(s.productionAction(func() {
 		v.ActiveStep = 2
 		s.confirmProductionMain(v)
-	}
+	}))
 }
 
-func (s *app) renderProductionCheckActions(c *ui.Context, p palette, v *productionView) {
-	ui.Row(c).FillWidth().Gap(8).Wrap().Children(func() { s.renderProductionCheckButtons(c, p, v) })
+func (s *app) renderProductionCheckActions(p palette, v *productionView) {
+	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Wrap(true)).Children(func() { s.renderProductionCheckButtons(p, v) })
 }
 
-func (s *app) renderProductionCheckButtons(c *ui.Context, p palette, v *productionView) {
+func (s *app) renderProductionCheckButtons(p palette, v *productionView) {
 	known := v.Preview != nil && v.Preview.ProductionSHA != "" && v.Preview.MainSHA != ""
 	if v.ActiveStep == 1 && s.productionSection(v, s.productionBatch(v), 1).State == "failed" {
 		known = false
@@ -249,13 +295,13 @@ func (s *app) renderProductionCheckButtons(c *ui.Context, p palette, v *producti
 			diffPalette.surface, diffPalette.text = p.amberBg, p.amber
 		}
 	}
-	if productionButton(c, "production-inspect", "重新检查", p, false, v.Busy) {
+	productionButton("production-inspect", "重新检查", p, false, v.Busy).OnClick(s.productionAction(func() {
 		s.productionInspect("")
-	}
-	if productionButton(c, "production-diff-toggle", diffText, diffPalette, false, !changed) {
+	}))
+	productionButton("production-diff-toggle", diffText, diffPalette, false, !changed).OnClick(s.productionAction(func() {
 		preview := v.Preview
 		s.openProductionDiff(v, "生产 Tag → 主分支", preview.ProductionTag, preview.Target.Remote+"/"+preview.Target.MainBranch, preview.ProductionSHA, preview.MainSHA, true)
-	}
+	}))
 }
 
 func productionBaselineHasChanges(preview *production.Preview) bool {

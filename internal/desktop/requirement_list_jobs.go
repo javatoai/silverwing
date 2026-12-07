@@ -63,6 +63,7 @@ func (s *app) activateRequirementSprint(sprintKey string) {
 	if sprintKey == s.requirementUnit.state.requirementsSelectedSprintKey {
 		return
 	}
+	s.requirementUnit.state.requirementNamingStatus = nil
 	s.requirementUnit.state.requirementListProgress = nil
 	state := s.ensureRequirementListJobs()
 	identity := s.currentRequirementListIdentity()
@@ -194,7 +195,7 @@ func (s *app) startRequirementListJob(sprintKey string, refresh bool) {
 	s.requirementUnit.state.requirementsFailures = nil
 	s.requirementUnit.state.requirementsCompletedQueries = 0
 	backend := s.backend
-	win.Invalidate()
+	s.refreshRequirementDesktop()
 	go func() {
 		result, err := executeRequirementListJob(backend, request)
 		if win.IsDestroyed() {
@@ -203,7 +204,7 @@ func (s *app) startRequirementListJob(sprintKey string, refresh bool) {
 			return
 		}
 		updated := make(chan struct{})
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			defer close(updated)
 			s.finishRequirementListJob(request, result, err)
 		})

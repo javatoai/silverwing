@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -34,17 +35,16 @@ func TestCommentDraftImageTopLayerAndEscape(t *testing.T) {
 					}
 				}
 				bitmap := ui.NewBitmap(pixels)
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Column(c).Fill().Background(p.bg)
-					s.renderMarkdownBitmapViewer(c, p)
+				seedMarkdownReadyImages(t, s, s.ensureCommentMarkdownEditor(state), bitmap)
+				tester := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.bg))
+					s.renderMarkdownBitmapViewer(p)
 					s.observeRequirementCommentComposers()
-					s.renderRequirementCommentComposer(c, p)
-					s.renderCommentDraftBitmapViewer(c, p)
-					s.renderConfirmationDialog(c, p)
-				}, width, 900)
-				seedMarkdownReadyImages(t, s, state.markdown, bitmap)
-				tester.Frame()
+					s.renderRequirementCommentComposer(p)
+					s.renderCommentDraftBitmapViewer(p)
+					s.renderConfirmationDialog(p)
+				}, float32(width), 900)
 				if err := tester.Click("Markdown 图片：截图.png"); err != nil {
 					t.Fatal(err)
 				}
@@ -55,12 +55,14 @@ func TestCommentDraftImageTopLayerAndEscape(t *testing.T) {
 				viewer.media.imageExpandedError, viewer.media.imageExpandedLoading = "", false
 				viewer.media.imageExpandedBitmap = bitmap
 				viewer.media.imageInfo.Width, viewer.media.imageInfo.Height = 320, 180
+				s.refreshDesktop()
 				tester.Frame()
 				if _, ok := tester.Find("关闭图片"); !ok {
 					t.Fatal("top image viewer did not render")
 				}
 				captureDesktopTestFrame(t, tester, fmt.Sprintf("comment-image-top-%d-dark-%t", width, dark))
 				s.confirmationDialog = &confirmationDialogState{Title: "清空草稿", Message: "只清空本地草稿", OwnerKey: s.confirmationOwnerKey(), Open: true, Buttons: []confirmationDialogButton{{label: "清空草稿", primary: true}, {label: "取消"}}, DefaultIndex: 1, CancelIndex: 1}
+				s.publishConfirmationDialog()
 				tester.Frame()
 				if !tester.Focused("取消") {
 					t.Fatal("confirmation above image did not focus cancel")

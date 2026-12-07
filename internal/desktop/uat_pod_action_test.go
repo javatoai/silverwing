@@ -22,7 +22,7 @@ func TestUATCatalogReleaseRemainsDirectInCompactRows(t *testing.T) {
 	release := uatReleaseLabel + " · " + service.Name
 	menu := "查看更多 " + service.Name
 	for _, width := range []int{1250, 700} {
-		tester.SetSize(width, 650)
+		tester.Resize(float32(width), 650)
 		tester.Frame()
 		root := ui.Rect{W: float32(width), H: 650}
 		button := taskServicesBoundsWithin(t, tester, root, release)
@@ -65,13 +65,13 @@ func TestUATTaskServicesScrolledActionsRespectTaskAndServiceState(t *testing.T) 
 	updateCatalogRuntimeService(t, s, "s1", func(service *domain.ServiceConfig) { service.Enabled = true })
 	v := s.ensureTaskServicesCurrent()
 	reads := genbuPendingReads(t, s)
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.renderTaskServices(c, p)
-		s.renderUATPodActionDialog(c, p)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		s.renderTaskServices(p)
+		renderUATTestLayers(s, p)
 	}, 530, 480)
-	tester.ScrollWith(ui.Shift, 265, 110, 0, float32(taskServiceTableMinWidth))
-	if v.scroll.X <= 0 {
+	tester.Wheel(ui.Point{X: 265, Y: 110}, 0, float32(taskServiceTableMinWidth), true, ui.Shift)
+	if v.scroll.X() <= 0 {
 		t.Fatal("narrow service table did not scroll to its row actions")
 	}
 	root := ui.Rect{W: 530, H: 480}
@@ -104,6 +104,7 @@ func TestUATTaskServicesScrolledActionsRespectTaskAndServiceState(t *testing.T) 
 	}
 	cancelGenbuRead(&d.previewRequest)
 	s.finishUATPodPreview(d, "", application.ActionResult{Data: *uatPreviewFixture(d)}, nil)
+	publishTagTestState(s)
 	tester.Frame()
 	if !tester.HasText("确认重启 UAT Pod") || !tester.HasText("core-workers · ID 12") || s.taskServicesUnit.uatSubmission != nil {
 		t.Fatal("restart preview did not wait for explicit confirmation")
@@ -124,7 +125,8 @@ func TestUATTaskServicesScrolledActionsRespectTaskAndServiceState(t *testing.T) 
 	}
 	s.page = "archive"
 	s.taskUnit.state.tasks[0].archived = true
-	tester.SetSize(1200, 480)
+	tester.Resize(1200, 480)
+	publishTagTestState(s)
 	tester.Frame()
 	if err := tester.Click("UAT 环境"); err != nil {
 		t.Fatal(err)
@@ -144,12 +146,12 @@ func TestUATTaskServicesDirectClickReadsOnlyChosenServiceTags(t *testing.T) {
 	updateCatalogRuntimeService(t, s, "s1", func(service *domain.ServiceConfig) { service.Enabled = true })
 	v := s.ensureTaskServicesCurrent()
 	reads := genbuPendingReads(t, s)
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.renderTaskServices(c, p)
-		s.renderUATPodActionDialog(c, p)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		s.renderTaskServices(p)
+		renderUATTestLayers(s, p)
 	}, 580, 500)
-	tester.ScrollWith(ui.Shift, 290, 110, 0, float32(taskServiceTableMinWidth))
+	tester.Wheel(ui.Point{X: 290, Y: 110}, 0, float32(taskServiceTableMinWidth), true, ui.Shift)
 	if err := tester.Click(uatReleaseLabel + " · A service"); err != nil {
 		t.Fatal(err)
 	}
@@ -169,11 +171,25 @@ func uatPreviewFixture(d *uatPodActionDialog) *application.CLIUATOperationResult
 	}
 }
 
+func renderUATTestLayers(s *app, p palette) {
+	shell := s.desktopState()
+	services := &s.taskServicesUnit
+	desktopLayer(shell, func() *taskServiceDialog {
+		for _, view := range []*taskServicesView{services.linked, services.catalog, services.current} {
+			if view != nil && view.dialog != nil {
+				return view.dialog
+			}
+		}
+		return nil
+	}, func() { s.renderTaskServiceDialog(p) })
+	desktopLayer(shell, func() *uatPodActionDialog { return services.uatDialog }, func() { s.renderUATPodActionDialog(p) })
+	desktopLayer(shell, func() *uatBatchReleaseDialog { return services.uatBatchDialog }, func() { s.renderUATBatchDialog(p) })
+}
+
 func newUATDesktopTester(s *app) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.renderTaskServiceDialog(c, p)
-		s.renderUATPodActionDialog(c, p)
+	return ui.NewTester(func() {
+		p := setTheme(false)
+		renderUATTestLayers(s, p)
 	}, 740, 520)
 }
 
@@ -235,6 +251,7 @@ func TestUATCatalogTagSelectionConfirmationAndDetachedReceipt(t *testing.T) {
 	preview := uatPreviewFixture(d)
 	s.finishUATPodPreview(d, tag, application.ActionResult{Data: *preview}, nil)
 	submit := genbuAwaitRead(t, calls)
+	publishTagTestState(s)
 	tester.Frame()
 	for _, text := range []string{"alias-one", "test-suite", "core-workers · ID 12", "目标副本数", "确认发布到 UAT"} {
 		if tester.HasText(text) {
@@ -260,17 +277,17 @@ func TestUATCatalogTagSelectionConfirmationAndDetachedReceipt(t *testing.T) {
 
 func TestUATTagHistoryPinsTagAndUnknownShowsReusablePodDetails(t *testing.T) {
 	s, record := genbuTaskHistoryFixture(t, "tasks")
+	s.ensureTagGenbuAutoProbeState().closed = true
 	updateCatalogRuntimeService(t, s, record.ServiceID, func(service *domain.ServiceConfig) { service.Enabled = true })
 	record.GenbuStatus.Build, record.GenbuStatus.UAT = domain.GenbuSuccess, domain.GenbuSuccess
 	s.snapshot.TagHistory = []application.TagRecord{record}
 	reads := genbuPendingReads(t, s)
 	state := s.ensureTagHistoryView()
 	s.taskServicesUnit.current = &taskServicesView{environment: "prod"}
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.renderTagHistory(c, p)
-		s.renderTaskServiceDialog(c, p)
-		s.renderUATPodActionDialog(c, p)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		s.renderTagHistory(p)
+		renderUATTestLayers(s, p)
 	}, 1040, 600)
 	if err := tester.Click(uatReleaseAgainLabel + " · " + record.Tag); err != nil {
 		t.Fatal(err)
@@ -294,6 +311,7 @@ func TestUATTagHistoryPinsTagAndUnknownShowsReusablePodDetails(t *testing.T) {
 	receipt := *uatPreviewFixture(d)
 	receipt.Status = "unknown"
 	s.finishUATPodAction(d, application.ActionResult{Data: receipt}, errors.New("simulated lost receipt"))
+	publishTagTestState(s)
 	tester.Frame()
 	if !tester.HasText("结果待确认") || tester.HasText("确认发布到 UAT") {
 		t.Fatal("uncertain write did not discourage resubmitting")
@@ -301,12 +319,19 @@ func TestUATTagHistoryPinsTagAndUnknownShowsReusablePodDetails(t *testing.T) {
 	if err := tester.Click("查看 Pod 明细"); err != nil {
 		t.Fatal(err)
 	}
-	pods := genbuAwaitRead(t, reads).action
+	podRead := genbuAwaitRead(t, reads)
+	pods := podRead.action
 	if pods.Kind != "task.services.pods" || pods.TaskID != record.TaskID || pods.ServiceID != record.ServiceID || pods.Payload["environment"] != "uat" || s.tab != taskTagTab {
 		t.Fatalf("Tag history did not open the same Pod details in place: %+v", pods)
 	}
 	if !tester.HasText("Pod 明细") || s.taskServicesUnit.uatDialog != nil {
 		t.Fatal("existing Pod dialog did not replace the release receipt")
+	}
+	s.page = "settings"
+	s.refreshDesktop()
+	tester.Frame()
+	if s.taskServicesUnit.linked != nil || podRead.ctx.Err() != context.Canceled || tester.HasText("Pod 明细") {
+		t.Fatal("leaving Tag history did not cancel its linked Pod read and close the details")
 	}
 }
 
@@ -357,6 +382,7 @@ func TestUATRestartPreviewDropsOnMappingChange(t *testing.T) {
 		t.Fatal("restart offered a Tag instead of the current UAT group")
 	}
 	updateCatalogRuntimeService(t, s, "s1", func(service *domain.ServiceConfig) { service.GenbuServiceName = "new-alias" })
+	publishTagTestState(s)
 	tester.Frame()
 	if read.ctx.Err() != context.Canceled || s.taskServicesUnit.uatDialog != nil || tester.HasText(uatRestartLabel) {
 		t.Fatal("a stale mapping retained an actionable preview")

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -42,20 +43,19 @@ func TestRequirementCommentCardsPageLayoutsAndScroll(test *testing.T) {
 						{ID: "attachment", AuthorName: "产品同事", CreatedAt: "2026-10-19 09:40:00", AttachmentURL: &attachmentURL},
 						{ID: "long", AuthorName: "开发同事", CreatedAt: "2026-10-19 10:00:00", Content: strings.Repeat("长评论仍然全部展开，与正文共用纵向滚动。\n\n", 24) + "评论末尾定位标记"},
 					}})
-					tester := ui.NewTester(func(context *ui.Context) {
-						theme := setTheme(context, dark)
-						ui.Row(context).Fill().AlignItems(ui.Stretch).Background(theme.bg).Children(func() {
-							state.sidebar(context, theme, size[0] < 1180)
-							ui.Column(context).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
+					tester := ui.NewTester(func() {
+						theme := setTheme(dark)
+						ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch), s.Background(theme.bg)).Children(func() {
+							state.sidebar(theme, size[0] < 1180)
+							ui.Column().Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0)).Children(func() {
 								if page == "tasks" {
-									state.taskWorkspace(context, theme)
+									state.taskWorkspace(theme)
 								} else {
-									state.replicaRequirements(context, theme)
+									state.replicaRequirements(theme)
 								}
 							})
 						})
-						state.bindVisibleRequirementReaderShortcuts(context)
-					}, size[0], size[1])
+					}, float32(size[0]), float32(size[1]))
 					card, found := tester.Find("评论卡片 id:opening")
 					if !found || card.X < 0 || card.Y < 0 || card.X+card.W > float32(size[0]) || card.Y+card.H > float32(size[1]) {
 						test.Fatalf("first comment card is not reachable within the page: %+v", card)
@@ -67,14 +67,13 @@ func TestRequirementCommentCardsPageLayoutsAndScroll(test *testing.T) {
 						test.Fatalf("page URL copy changed: %v, %q", err, tester.Clipboard())
 					}
 					saveFrameworkReadingFixture(test, tester, "comment-cards-page-"+name)
-					controller := state.prepareRequirementMarkdownReader(reader)
-					controller.findOpen = true
-					controller.find.set(requirementReaderFindIdentity(reader, false), "评论末尾定位标记", requirementFindBlocksForReader(reader, false))
-					controller.find.navigation++
+					tester.Key(ui.Ctrl, ui.KeyF)
+					tester.Type("评论末尾定位标记")
 					tester.Frame()
+					controller := ensureRequirementReaderController(reader)
 					last, found := tester.Find("评论末尾定位标记")
 					viewport := controller.find.viewport
-					if !found || readonlyMarkdownReaderScroll(controller, false).Y <= 0 || last.Y < viewport.Y || last.Y+last.H > viewport.Y+viewport.H {
+					if !found || readonlyMarkdownReaderScroll(controller, false).Y() <= 0 || last.Y < viewport.Y || last.Y+last.H > viewport.Y+viewport.H {
 						test.Fatalf("last expanded comment cannot be revealed in shared scroll: last=%+v viewport=%+v", last, viewport)
 					}
 					for _, document := range reader.commentMarkdown {
@@ -105,17 +104,17 @@ func TestRequirementCommentCardsKeyboardFindAcrossDocuments(test *testing.T) {
 				{ID: "first", AuthorName: "第一作者", Content: strings.Repeat("第一条评论保持展开。\n\n", 30) + "第一评论 needle"},
 				{ID: "second", AuthorName: "第二作者", Content: strings.Repeat("第二条评论保持展开。\n\n", 24) + "第二评论 needle"},
 			}})
-			controller := state.prepareRequirementMarkdownReader(reader)
-			controller.findOpen, controller.findDraft = true, "needle"
-			controller.find.set(requirementReaderFindIdentity(reader, false), "needle", requirementFindBlocksForReader(reader, false))
-			tester := ui.NewTester(func(context *ui.Context) {
-				ui.Column(context).Fill().Children(func() {
-					state.renderRequirementContent(context, setTheme(context, false), "", link)
+			tester := ui.NewTester(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+					state.renderRequirementContent(setTheme(false), "", link)
 				})
-				state.bindVisibleRequirementReaderShortcuts(context)
-			}, width, 480)
+			}, float32(width), 480)
+			tester.Key(ui.Ctrl, ui.KeyF)
+			tester.Type("needle")
+			controller := ensureRequirementReaderController(reader)
 			assertVisibleHit := func(section, text string) {
 				test.Helper()
+				tester.Frame()
 				hit, found := controller.find.current()
 				if !found || !strings.HasPrefix(hit.block, section+"\x00") {
 					test.Fatalf("keyboard find should enter %q, got %+v", section, hit)

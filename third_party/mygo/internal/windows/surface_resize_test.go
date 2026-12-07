@@ -42,7 +42,7 @@ type resizeWindowHandler struct {
 	platform.WindowHandler
 	surface *surface
 	resizes [][2]int32
-	draw    func()
+	draw    func() bool
 }
 
 func (*resizeWindowHandler) Resized() {}
@@ -56,8 +56,10 @@ func (h *resizeWindowHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
 		procGetClientRect.Call(h.surface.hwnd, uintptr(unsafe.Pointer(&r)))
 		h.resizes = append(h.resizes, [2]int32{r.Right, r.Bottom})
 	}
-	if ev.Kind == platform.SurfaceFrame && h.draw != nil {
-		h.draw()
+	if ev.Kind == platform.SurfaceFrame && h.draw != nil && h.draw() {
+		// Match the native UI host's first-frame handshake so the
+		// compositor can reveal this directly rendered test window.
+		h.surface.FirstFrame()
 	}
 	return false
 }
@@ -94,7 +96,7 @@ func TestLiveResizePresentationDuringSlowFrames(t *testing.T) {
 	defer renderer.Release()
 	slow := false
 	var frameErr error
-	h.draw = func() {
+	h.draw = func() bool {
 		width, height, scale := w.surface.Size()
 		if slow {
 			// Model a real UI rebuilding a substantial frame, separately
@@ -111,6 +113,7 @@ func TestLiveResizePresentationDuringSlowFrames(t *testing.T) {
 		if frameErr == nil {
 			frameErr = err
 		}
+		return err == nil
 	}
 	w.SetAlwaysOnTop(true)
 	w.ShowInactive()

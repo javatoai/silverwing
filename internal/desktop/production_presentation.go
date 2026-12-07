@@ -171,6 +171,8 @@ func productionActivity(kind string) string {
 		return "正在读取远端版本并准备生产 Tag…"
 	case "production.refresh-build":
 		return "正在读取 Tag 构建状态…"
+	case productionRebuildTagAction:
+		return "正在请求重新构建 Tag…"
 	case "production.list":
 		return "正在读取发布批次…"
 	case "production.end":

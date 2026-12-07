@@ -88,53 +88,76 @@ func clearPDFSelection(m *nativeMediaState) {
 	}
 }
 
-func (s *app) handlePDFPageInput(m *nativeMediaState, pageIndex int, event ui.InputEvent, width, height float32, copyText func(string)) bool {
-	if m == nil || m.textIndex == nil {
-		return false
-	}
-	if event.Kind == ui.InputKeyDown && event.Key == ui.KeyC && event.Mods&ui.Cmd != 0 || event.Kind == ui.InputCommand && event.Text == "copy" {
-		if text := selectedPDFText(m); text != "" && copyText != nil {
-			copyText(text)
-			return true
+func (s *app) bindPDFPageSelection(element ui.Element, m *nativeMediaState, pageIndex int, window *ui.Context) {
+	copySelection := func(run bool) bool {
+		selected := selectedPDFText(m)
+		if selected == "" {
+			return false
 		}
-		return false
+		if run {
+			s.copyTextToClipboard(window, selected, "")
+			s.refreshDesktop()
+		}
+		return true
+	}
+	element.Focusable().OnPointer(func(event ui.PointerEvent) {
+		bounds := element.Bounds()
+		s.handlePDFPagePointer(m, pageIndex, event, bounds.W, bounds.H)
+	}).OnKey(func(event ui.KeyEvent) bool {
+		return event.Key == ui.KeyC && event.Mods&ui.Cmd != 0 && copySelection(true)
+	}).OnEditCommand(func(name string, run bool) bool {
+		return name == "copy" && copySelection(run)
+	}).ContextMenu(func(menu *ui.Menu) {
+		menu.Item("复制").Disabled(!copySelection(false)).OnClick(func() { copySelection(true) })
+	})
+}
+
+func (s *app) handlePDFPagePointer(m *nativeMediaState, pageIndex int, event ui.PointerEvent, width, height float32) {
+	if m == nil || m.textIndex == nil {
+		return
 	}
 	switch event.Kind {
-	case ui.InputPointerDown:
+	case ui.PointerPress:
 		if event.Button != 0 {
-			return false
+			return
 		}
 		glyph, ok := pdfGlyphAt(*m.textIndex, pageIndex, event.X, event.Y, width, height)
 		if !ok {
 			clearPDFSelection(m)
-			return false
+			m.publish()
+			return
 		}
 		m.pdfSelection.begin(pageIndex, glyph, event.Mods&ui.Shift != 0)
 		m.selecting = true
-		return true
-	case ui.InputPointerMove, ui.InputPointerUp:
+	case ui.PointerMove, ui.PointerRelease:
 		if !m.selecting {
-			return false
+			return
 		}
-		// MyGO captures pointer events on the initially pressed page. Convert
+		// MyGo captures pointer events on the initially pressed page. Convert
 		// those local coordinates to the nearest currently laid-out page.
 		page, glyph, ok := pdfDragGlyphAt(m, pageIndex, event.X, event.Y, width, height)
 		if ok {
 			m.pdfSelection.extend(page, glyph)
 		}
-		if event.Kind == ui.InputPointerUp {
+		if event.Kind == ui.PointerRelease {
 			m.selecting = false
 		}
-		return true
+	case ui.PointerCancel:
+		m.selecting = false
 	}
-	return false
+	m.publish()
 }
 
 func pdfDragGlyphAt(m *nativeMediaState, originPage int, x, y, width, height float32) (int, media.Glyph, bool) {
-	if origin, exists := m.pdfPageBounds[originPage]; exists {
+	if row := m.pdfPageElements[originPage]; row.Valid() {
+		origin := row.Bounds()
 		rootX, rootY := origin.X+x, origin.Y+y
 		bestPage, bestDistance := -1, float32(math.MaxFloat32)
-		for page, bounds := range m.pdfPageBounds {
+		for page, row := range m.pdfPageElements {
+			if !row.Valid() {
+				continue
+			}
+			bounds := row.Bounds()
 			if bounds.W <= 0 || bounds.H <= 0 || page < 0 || page >= len(m.textIndex.Pages) || len(m.textIndex.Pages[page].Glyphs) == 0 {
 				continue
 			}
@@ -145,7 +168,8 @@ func pdfDragGlyphAt(m *nativeMediaState, originPage int, x, y, width, height flo
 				bestPage, bestDistance = page, distance
 			}
 		}
-		if bounds, found := m.pdfPageBounds[bestPage]; found {
+		if row := m.pdfPageElements[bestPage]; row.Valid() {
+			bounds := row.Bounds()
 			glyph, ok := pdfGlyphAt(*m.textIndex, bestPage, rootX-bounds.X, rootY-bounds.Y, bounds.W, bounds.H)
 			return bestPage, glyph, ok
 		}

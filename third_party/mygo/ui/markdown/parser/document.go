@@ -41,9 +41,25 @@ const (
 	// as #123, GH-123 and octocat/hello#123, in text outside code and
 	// links (Reference).
 	ExtReferences
+	// ExtTagFilter is cmark-gfm's tagfilter: in HTML, the raw tags whose
+	// content a browser reads to their end are escaped instead — title,
+	// textarea, style, xmp, iframe, noembed, noframes, script and
+	// plaintext — so that a <script> written in Markdown is text where
+	// the HTML is shown or pasted, as it is on GitHub. Other raw HTML,
+	// as an event handler's attribute, is still HTML.
+	ExtTagFilter
+	// ExtFrontmatter is the front matter of a document: lines between
+	// --- and --- (YAML) or +++ and +++ (TOML) at its very start, which
+	// make a Frontmatter block, whose lines are the metadata, unparsed. The
+	// fences stand alone on their lines, but for spaces and tabs after
+	// them. Without a closing fence there is no front matter, and the
+	// lines read as CommonMark does. It is not in Default: a reply that
+	// opens with a thematic break and has another further down is no
+	// front matter.
+	ExtFrontmatter
 
 	// GFM is GitHub Flavored Markdown, as its spec has it.
-	GFM = ExtTables | ExtTaskLists | ExtStrikethrough | ExtAutolinks
+	GFM = ExtTables | ExtTaskLists | ExtStrikethrough | ExtAutolinks | ExtTagFilter
 	// Default is GitHub Flavored Markdown with footnotes and math, as
 	// language models write it, and the alerts, mentions and references
 	// of GitHub's comments. Mentions and references are text until a
@@ -84,11 +100,16 @@ const (
 	FootnoteDefinition
 	// MathBlock is display math, whose lines are its TeX.
 	MathBlock
-	// SourcePrefix is an opt-in opaque source range supplied by a host projection.
+	// Frontmatter is the metadata at the start of a document (see
+	// ExtFrontmatter), whose lines are those between the fences, and Info
+	// its format, "yaml" or "toml". It is the first block, and holds no
+	// inlines: reading the metadata is up to the caller.
+	Frontmatter
+	// SourcePrefix is an opaque range requested by the editor host.
 	SourcePrefix
 )
 
-var kindNames = [...]string{"root", "paragraph", "heading", "thematic break", "code block", "HTML block", "quote", "list", "item", "table", "table row", "table cell", "footnote definition", "math block", "source prefix"}
+var kindNames = [...]string{"root", "paragraph", "heading", "thematic break", "code block", "HTML block", "quote", "list", "item", "table", "table row", "table cell", "footnote definition", "math block", "front matter", "source prefix"}
 
 func (k Kind) String() string {
 	if int(k) < len(kindNames) {
@@ -226,9 +247,10 @@ type seg struct {
 }
 
 // Info returns a fenced code block's info string, unescaped, its
-// language first (see Language).
+// language first (see Language), or the format of front matter: "yaml" or
+// "toml".
 func (b *Block) Info() string {
-	if b.Kind != CodeBlock {
+	if b.Kind != CodeBlock && b.Kind != Frontmatter {
 		return ""
 	}
 	return b.info
@@ -308,6 +330,14 @@ type Document struct {
 	steps int
 	// marks is the buffer of the last sourceMap.
 	marks []int
+	// fmScanned is, while the source opens with a fence that no line
+	// closes (see ExtFrontmatter), the offset of the first line not yet
+	// searched for the closing fence, so that appended text is searched
+	// alone; 0 when nothing was.
+	fmScanned int
+	// fmSteps counts the bytes searched for closing fences, for tests to
+	// check that text is searched once.
+	fmSteps int
 }
 
 type oldInline struct {
@@ -365,11 +395,13 @@ func (d *Document) reset() {
 	d.defs = d.defs[:0]
 	d.notes = map[string]int{}
 	d.restart, d.restartAt = 0, 1
+	d.fmScanned = 0
 }
 
 // Source returns the text of the document.
 func (d *Document) Source() string { return d.src }
 
+// SourcePrefixEnd is the exclusive byte offset of the opaque source prefix.
 func (d *Document) SourcePrefixEnd() int { return d.sourcePrefixEnd }
 
 // Footnote returns the FootnoteDefinition block of a label, as a
@@ -428,7 +460,13 @@ func (d *Document) SetStreaming(on bool) {
 // Set makes src the text of the document, parsing only what changed
 // since the last: text appended to it, or else the blocks around the
 // change (see Edit).
-func (d *Document) Set(src string) { d.SetWithLiteralFenceLines(src, nil) }
+func (d *Document) Set(src string) {
+	if d.sourcePrefixEnd > 0 || len(d.literalFenceLines) > 0 {
+		d.SetWithPolicy(src, 0, nil)
+		return
+	}
+	d.setSource(src)
+}
 
 func (d *Document) setSource(src string) {
 	old := d.src

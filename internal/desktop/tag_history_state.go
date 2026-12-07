@@ -9,8 +9,6 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/delivery"
 	"silverwing-go/internal/domain"
-
-	"github.com/egoist/mygo/ui"
 )
 
 type tagHistoryViewState struct {
@@ -26,13 +24,7 @@ type tagHistoryViewState struct {
 	DeleteIDs      []string
 	DeleteGroupIDs []string
 	Error          string
-	canvas         ui.Handle
-	layout         tagHistoryLayout
-}
-
-type tagHistoryLayout struct {
-	windowWidth, taskListWidth float32
-	navigationCollapsed        bool
+	detailsOpen    map[string]bool
 }
 
 type tagHistoryGroup struct {
@@ -157,20 +149,35 @@ func (s *app) ensureTaskTagHistoryView(t task) *tagHistoryViewState {
 	if s.releaseUnit.state.tagHistory == nil || s.releaseUnit.state.tagHistory.Home != s.snapshot.Home || s.releaseUnit.state.tagHistory.TaskRoot != root ||
 		s.releaseUnit.state.tagHistory.TaskID != t.id || s.releaseUnit.state.tagHistory.TaskPath != t.path || s.releaseUnit.state.tagHistory.TaskCreatedAt != t.createdAt {
 		s.releaseUnit.state.tagHistory = &tagHistoryViewState{Home: s.snapshot.Home, TaskRoot: root,
-			TaskID: t.id, TaskPath: t.path, TaskCreatedAt: t.createdAt, Selected: map[string]bool{}}
+			TaskID: t.id, TaskPath: t.path, TaskCreatedAt: t.createdAt, Selected: map[string]bool{}, detailsOpen: map[string]bool{}}
 	}
 	state := s.releaseUnit.state.tagHistory
 	if state.Selected == nil {
 		state.Selected = map[string]bool{}
 	}
-	groups := filterTagHistory(s.taskTagHistoryRecords(state.TaskID), "", false)
+	s.reconcileTagHistorySelection(state, filterTagHistory(s.taskTagHistoryRecords(state.TaskID), "", false))
+	return state
+}
+
+func (s *app) reconcileTagHistorySelection(state *tagHistoryViewState, groups []tagHistoryGroup) bool {
+	changed := false
 	existing := make(map[string]bool, len(groups))
+	records := make(map[string]bool)
 	for _, group := range groups {
 		existing[group.Item.GroupID] = true
+		for _, operation := range group.Item.Operations {
+			records[operation.OperationID] = true
+		}
+	}
+	for id := range state.detailsOpen {
+		if !records[id] {
+			delete(state.detailsOpen, id)
+		}
 	}
 	for id := range state.Selected {
 		if !existing[id] {
 			delete(state.Selected, id)
+			changed = true
 		}
 	}
 	if state.DeleteOpen {
@@ -183,9 +190,10 @@ func (s *app) ensureTaskTagHistoryView(t task) *tagHistoryViewState {
 			state.DeleteOpen = false
 			state.DeleteIDs, state.DeleteGroupIDs = nil, nil
 			state.Error = "所选批次已变化，请重新选择并确认。"
+			changed = true
 		}
 	}
-	return state
+	return changed
 }
 
 func (s *app) taskTagHistoryRecords(taskID string) []application.TagRecord {
@@ -334,4 +342,5 @@ func (s *app) beginTagHistoryDelete(all bool) {
 	state.DeleteIDs, state.DeleteGroupIDs = tagHistoryDeleteSelection(groups, state.Selected, all)
 	state.Error = ""
 	state.DeleteAll, state.DeleteOpen = all, len(state.DeleteIDs) > 0
+	s.refreshDesktop()
 }

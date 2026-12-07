@@ -166,7 +166,7 @@ func (s *app) requestOptionalCLIProbe(tool string, force bool) {
 		request.cancel()
 		return
 	}
-	win.Invalidate()
+	s.refreshDesktop()
 	go func() {
 		result, err := backend.ProbeOptionalCLI(lease.Context(), tool, force)
 		lease.Complete(asyncJobCleanupError(err))
@@ -178,7 +178,7 @@ func (s *app) requestOptionalCLIProbe(tool string, force bool) {
 			if win.IsDestroyed() {
 				return false
 			}
-			win.Update(callback)
+			s.postDesktop(win, callback)
 			return true
 		}, func() {
 			if s.win == win && !win.IsDestroyed() {

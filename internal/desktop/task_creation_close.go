@@ -6,8 +6,6 @@ import (
 	"strings"
 
 	"silverwing-go/internal/application"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // A form keeps its own read cancellation handle so closing it cannot cancel
@@ -96,6 +94,12 @@ func (s *app) discardTaskCreation(state *taskCreationState) {
 	if state == nil || s.taskUnit.state.taskCreation != state {
 		return
 	}
+	s.retireTaskCreation(state)
+	s.form = actionForm{}
+	s.dialogOpen = false
+}
+
+func (s *app) retireTaskCreation(state *taskCreationState) {
 	closeTaskCreationGeneratedPreview(state)
 	s.cancelTaskCreationReads(state, false)
 	s.closeTaskCreationRequirements()
@@ -103,30 +107,4 @@ func (s *app) discardTaskCreation(state *taskCreationState) {
 	cancelTaskRepositoryChoices(state)
 	s.stopTaskCreationPreviewDebounce()
 	s.taskUnit.state.taskCreation = nil
-	s.form = actionForm{}
-	s.dialogOpen = false
-}
-
-func (s *app) renderTaskCreationDiscardConfirmation(c *ui.Context, p palette) {
-	state := s.taskUnit.state.taskCreation
-	if state == nil || !state.discardConfirmation {
-		return
-	}
-	ui.DialogBase(c.Key("task-create-discard-dialog"), &state.discardConfirmation, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.32))
-		width, _ := c.Size()
-		panel.Width(min(440, width-48)).Padding(22).Gap(16).Background(p.surface).Border(1, p.line).Radius(18)
-		panel.Children(func() {
-			label(c, "放弃创建任务？", 18, p.text).FontWeight(600)
-			label(c, "已填写的任务信息和服务选择将不会保留。", 12, p.muted)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if action(c, "task-create-keep-draft", "", "继续编辑", p, false) {
-					state.discardConfirmation = false
-				}
-				if action(c, "task-create-discard-draft", "", "放弃创建", p, false) {
-					s.discardTaskCreation(state)
-				}
-			})
-		})
-	})
 }

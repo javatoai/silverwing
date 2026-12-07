@@ -8,6 +8,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
@@ -21,9 +22,9 @@ type editorRun struct {
 	font                       ui.Font
 	lineHeight                 float32
 	noWrap                     bool
-	layout                     *ui.TextLayout
+	layout                     *editorTextLayout
 	width                      float32
-	align, shapedAlign         ui.Align
+	align, shapedAlign         style.Alignment
 	direction, shapedDirection ui.Direction
 	rect                       ui.Rect
 	element                    ui.Element
@@ -67,12 +68,12 @@ func (s *EditorState) chooseActive() {
 	})
 }
 
-func (s *EditorState) buildBlocks(c *ui.Context) {
+func (s *EditorState) buildBlocks() {
 	if s.opts.InPlaceImages && !s.SourceMode && !s.opts.ReadOnly {
-		defer s.imageDropTail(c)
+		defer s.imageDropTail()
 	}
 	if s.SourceMode {
-		s.sourceBlock(c, 0, len(s.source), 0)
+		s.sourceBlock(0, len(s.source), 0)
 		return
 	}
 	d := s.view.doc
@@ -86,87 +87,87 @@ func (s *EditorState) buildBlocks(c *ui.Context) {
 		b := d.Block(i)
 		start, end := s.blockRange(b)
 		if b.Kind == parser.SourcePrefix {
-			s.renderedBlock(c, i, spanStyle{})
+			s.renderedBlock(i, spanStyle{})
 			at = end
 			continue
 		}
 		if gap := s.codeGapBetween(d, previous, i); gap != nil {
-			s.codeGapBlock(c, gap)
+			s.codeGapBlock(gap)
 			at = gap.end
 		}
 		previous = i
 		if s.codeKeepsCard(i) {
 			if start > at {
-				s.sourceBlock(c, at, start, 0)
+				s.sourceBlock(at, start, 0)
 			}
-			s.renderedBlock(c, i, spanStyle{})
+			s.renderedBlock(i, spanStyle{})
 			at = max(at, end)
 			continue
 		}
 		if s.opts.InPlaceTables && b.Kind == parser.Table && s.tableKeepsGrid(i) {
 			if start > at {
-				s.sourceBlock(c, at, start, 0)
+				s.sourceBlock(at, start, 0)
 			}
-			s.tableBlock(c, i, spanStyle{})
+			s.tableBlock(i, spanStyle{})
 			at = max(at, end)
 			continue
 		}
 		if s.opts.InPlaceImages && s.blockHasImages(i) {
 			if start > at {
-				s.sourceBlock(c, at, start, 0)
+				s.sourceBlock(at, start, 0)
 			}
-			s.renderedBlock(c, i, spanStyle{})
+			s.renderedBlock(i, spanStyle{})
 			at = max(at, end)
 			continue
 		}
 		if isEditorContainer(b.Kind) && (!s.composing || s.activeStart >= start && s.activeEnd <= end) {
 			if start > at {
-				s.sourceBlock(c, at, start, 0)
+				s.sourceBlock(at, start, 0)
 			}
-			s.containerBlock(c, i, spanStyle{})
+			s.containerBlock(i, spanStyle{})
 			at = max(at, end)
 			continue
 		}
 		if s.composing && start < s.activeEnd && end > s.activeStart {
 			if !composed {
 				if at < s.activeStart {
-					s.sourceBlock(c, at, s.activeStart, 0)
+					s.sourceBlock(at, s.activeStart, 0)
 				}
 				styleBlock := 0
 				if start == s.activeStart && end == s.activeEnd {
 					styleBlock = i
 				}
-				s.sourceBlock(c, s.activeStart, s.activeEnd, styleBlock)
+				s.sourceBlock(s.activeStart, s.activeEnd, styleBlock)
 				at = s.activeEnd
 				composed = true
 			}
 			continue
 		}
 		if start > at {
-			s.sourceBlock(c, at, start, 0)
+			s.sourceBlock(at, start, 0)
 		}
 		if s.opts.InPlaceTables && b.Kind == parser.Table && s.tableKeepsGrid(i) {
-			s.tableBlock(c, i, spanStyle{})
+			s.tableBlock(i, spanStyle{})
 			at = max(at, end)
 			continue
 		}
 		if s.opts.RenderedLinks && (b.Kind == parser.Paragraph || b.Kind == parser.Heading) && s.blockHasLinks(i) && !s.composing {
-			s.renderedBlock(c, i, spanStyle{})
+			s.renderedBlock(i, spanStyle{})
 			at = max(at, end)
 			continue
 		}
 		active := start == s.activeStart && end == s.activeEnd
 		if active {
-			s.sourceBlock(c, start, end, i)
+			s.sourceBlock(start, end, i)
 		} else {
 			block := &editorBlock{start: s.virtualOffset(start, false), end: s.virtualOffset(end, true)}
-			wrap := ui.Column(c).Key(start).AlignSelf(ui.Stretch)
+			wrap := ui.Column().Key(start).Style(style.AlignSelf(style.Stretch))
 			block.element = wrap
 			wrap.Draw(func(_ *ui.Painter, r ui.Rect) { block.rect = r })
 			s.blocks = append(s.blocks, block)
-			wrap.Children(func() { s.view.block(c, i, false, spanStyle{}) })
+			wrap.Children(func() { s.view.editBlock(i, false, spanStyle{}) })
 			if s.reveal && s.caret >= start && s.caret <= end {
-				wrap.ScrollIntoView()
+				wrap.ScrollIntoView(ui.ScrollIntoViewOptions{})
 			}
 		}
 		at = max(at, end)
@@ -175,7 +176,7 @@ func (s *EditorState) buildBlocks(c *ui.Context) {
 		return
 	}
 	if gap := s.codeGapAfter(d, previous); gap != nil {
-		s.codeGapBlock(c, gap)
+		s.codeGapBlock(gap)
 		return // reuse the tail span instead of drawing a second EOF row
 	}
 	codeOwnsTail := false
@@ -183,7 +184,7 @@ func (s *EditorState) buildBlocks(c *ui.Context) {
 		codeOwnsTail = true
 	}
 	if at < len(s.source) || len(s.blocks) == 0 || len(s.runs) == 0 && s.sourcePrefixEnd() > 0 || strings.HasSuffix(s.virtualText(), "\n") && !codeOwnsTail {
-		s.sourceBlock(c, at, len(s.source), 0, true)
+		s.sourceBlock(at, len(s.source), 0, true)
 	}
 }
 
@@ -207,7 +208,7 @@ func (s *EditorState) blockRange(b *parser.Block) (int, int) {
 // sourceBlock is shaped display text served by the root's input client.
 // Splitting large source-mode documents into display chunks bounds shaping;
 // no chunk installs focus, selection, keyboard or input-method handlers.
-func (s *EditorState) sourceBlock(c *ui.Context, start, end, block int, tail ...bool) {
+func (s *EditorState) sourceBlock(start, end, block int, tail ...bool) {
 	vs, ve := s.virtualOffset(start, false), s.virtualOffset(end, true)
 	if start == end && len(tail) > 0 && tail[0] && len(s.blocks) > 0 && !(len(s.blocks) == 1 && s.sourcePrefixEnd() > 0) {
 		// The EOF row belongs after virtual preedit as well. Mapping both
@@ -233,7 +234,7 @@ func (s *EditorState) sourceBlock(c *ui.Context, start, end, block int, tail ...
 		if b.Kind == parser.Heading {
 			h := th.Headings[b.Level-1]
 			font.Size = th.em(h.Size)
-			font.Weight = h.Weight
+			font.Weight = int(h.Weight)
 			color = h.Color
 		}
 		if b.Kind == parser.CodeBlock || b.Kind == parser.Table || b.Kind == parser.HTMLBlock || b.Kind == parser.MathBlock {
@@ -242,11 +243,11 @@ func (s *EditorState) sourceBlock(c *ui.Context, start, end, block int, tail ...
 			lh = th.CodeLineHeight
 		}
 	}
-	group := ui.Column(c).Key(start).AlignSelf(ui.Stretch)
+	group := ui.Column().Key(start).Style(style.AlignSelf(style.Stretch))
 	if block > 0 && s.view.doc.Block(block).Kind == parser.Heading {
 		h := th.Headings[s.view.doc.Block(block).Level-1]
 		if h.Rule {
-			group.BorderWidth(0, 0, 1, 0).BorderColor(th.Rule).Padding(0, 0, th.em(0.3), 0)
+			group.Style(style.BorderWidth(0, 0, 1, 0), style.BorderColor(th.Rule), style.Padding(0, 0, th.em(0.3), 0))
 		}
 	}
 	b := &editorBlock{start: vs, end: ve, element: group}
@@ -270,8 +271,8 @@ func (s *EditorState) sourceBlock(c *ui.Context, start, end, block int, tail ...
 					chunk = text[:p-1]
 				}
 			}
-			spans := []ui.Span{{Text: chunk, Font: font.Family, Size: font.Size, Weight: font.Weight, Color: color}}
-			el := ui.RichText(c, spans...).AlignSelf(ui.Stretch).FontSize(font.Size).LineHeight(lh).MinHeight(font.Size * lh)
+			spans := []ui.Span{{Text: chunk, Style: style.Of(style.Font(font.Family), style.FontSize(font.Size), style.FontWeight(style.Weight(font.Weight)), style.TextColor(color))}}
+			el := ui.Spans(spans).Style(style.AlignSelf(style.Stretch), style.FontSize(font.Size), style.LineHeight(lh), style.MinHeight(font.Size*lh))
 			boundaries := []int{offset}
 			for k, r := range chunk {
 				boundaries = append(boundaries, offset+k+utf8.RuneLen(r))
@@ -282,7 +283,7 @@ func (s *EditorState) sourceBlock(c *ui.Context, start, end, block int, tail ...
 				caret = s.composeStart + ui.UTF16ByteOffset(s.compose, s.composeSelected.End)
 			}
 			if s.reveal && caret >= offset && caret <= offset+len(chunk) {
-				el.ScrollIntoView()
+				el.ScrollIntoView(ui.ScrollIntoViewOptions{})
 			}
 			if len(chunk) == len(text) {
 				break
@@ -310,7 +311,7 @@ func (s *EditorState) observeText(el ui.Element, block, offset int, spans []ui.S
 	noWrap := false
 	if b.Kind == parser.Heading {
 		h := s.view.th.Headings[b.Level-1]
-		font.Size, font.Weight = s.view.th.em(h.Size), h.Weight
+		font.Size, font.Weight = s.view.th.em(h.Size), int(h.Weight)
 	}
 	switch b.Kind {
 	case parser.CodeBlock, parser.HTMLBlock, parser.MathBlock:
@@ -333,8 +334,8 @@ func (s *EditorState) observeText(el ui.Element, block, offset int, spans []ui.S
 		noWrap = b.Kind == parser.CodeBlock && !s.view.o.WrapCode
 	default:
 		var p *para
-		if block < len(s.view.paras) && s.view.paras[block].ok {
-			p = &s.view.paras[block].p
+		if block < len(s.view.editorParas) && s.view.editorParas[block].ok {
+			p = &s.view.editorParas[block].p
 		} else {
 			p = s.view.para(block, spanStyle{})
 		}
@@ -344,6 +345,9 @@ func (s *EditorState) observeText(el ui.Element, block, offset int, spans []ui.S
 		for i := range boundaries {
 			k := min(prefix+i, len(mapped.boundaries)-1)
 			boundaries[i], ends[i] = mapped.boundaries[k], mapped.ends[k]
+		}
+		if n > 0 && len(p.images) > 0 {
+			boundaries[n] = ends[n]
 		}
 	}
 	if ends == nil {
@@ -368,10 +372,8 @@ func (s *EditorState) paragraphMap(block int, p *para) *editorParagraphMap {
 		return mapped
 	}
 	var full strings.Builder
-	for _, pc := range p.pieces {
-		for _, sp := range pc.spans {
-			full.WriteString(sp.Text)
-		}
+	for _, sp := range p.spans {
+		full.WriteString(sp.Text)
 	}
 	mapped := &editorParagraphMap{text: full.String(), bytes: []int{0}}
 	for at, ch := range mapped.text {
@@ -473,16 +475,7 @@ func (s *EditorState) observe(el ui.Element, spans []ui.Span, boundaries, ends [
 	s.runs = append(s.runs, r)
 	// Draw runs before glyphs, keeping selected text fully legible.
 	el.Draw(func(p *ui.Painter, box ui.Rect) {
-		r.rect = box
-		width := box.W
-		if r.noWrap {
-			width = 0
-		}
-		if r.layout == nil || r.width != width || r.align != r.shapedAlign || r.direction != r.shapedDirection {
-			r.layout = ui.ShapeRichTextWith(r.spans, r.font, ui.TextShape{Width: width, LineHeight: r.lineHeight, Align: r.align, Direction: r.direction})
-			r.width = width
-			r.shapedAlign, r.shapedDirection = r.align, r.direction
-		}
+		r.measure(box)
 		if s.SourceMode && !s.composing {
 			for _, hit := range s.opts.SourceHighlights {
 				if hit.Start >= hit.End || hit.Start > r.boundaries[len(r.boundaries)-1] || hit.End < r.boundaries[0] {
@@ -494,7 +487,7 @@ func (s *EditorState) observe(el ui.Element, spans []ui.Span, boundaries, ends [
 				}
 				for _, rect := range r.layout.SelectionRects(ui.TextInputRange{Start: r.unitForSource(hit.Start), End: r.unitForSource(hit.End)}) {
 					rect.X, rect.Y = rect.X+box.X, rect.Y+box.Y
-					p.Fill(rect, ui.RGBA(242, 178, 41, alpha), 0)
+					p.Fill(rect, style.RGBA(242, 178, 41, alpha), 0)
 				}
 			}
 		}
@@ -519,29 +512,7 @@ func (s *EditorState) observe(el ui.Element, spans []ui.Span, boundaries, ends [
 				}
 			}
 		}
-		if !s.focused || s.opts.ReadOnly {
-			return
-		}
-		a, z := s.virtualSelection()
-		if a != z {
-			return
-		}
-		// Runs after this one may not have shaped yet in the first paint.
-		// Never use the nearest-run geometry fallback to draw a caret.
-		if a < r.caretStart || a > r.caretEnd {
-			return
-		}
-		if s.caretRun(a) != r {
-			return
-		}
-		if (p.Now().Sub(s.blink)/(530*time.Millisecond))%2 != 0 {
-			return
-		}
-		caret := r.layout.CaretAt(ui.TextCaretPosition{Index: r.unitForSource(a), Affinity: s.affinity})
-		caret.X += box.X
-		caret.Y += box.Y
-		caret.W = max(1, 1/p.Scale())
-		p.Fill(caret, s.view.uiTh.Accent, 0)
+
 	})
 }
 
@@ -569,14 +540,12 @@ func (s *EditorState) caretRun(at int) *editorRun {
 	var best *editorRun
 	distance := int(^uint(0) >> 1)
 	for _, r := range s.runs {
-		if r.layout == nil || len(r.boundaries) == 0 {
-			continue
-		}
 		a, z := r.caretStart, r.caretEnd
 		d := max(a-at, at-z, 0)
-		if d < distance {
-			best, distance = r, d
+		if d >= distance || !r.measure(r.element.LayoutBounds()) {
+			continue
 		}
+		best, distance = r, d
 		if d == 0 {
 			return r
 		}
@@ -634,7 +603,7 @@ func (s *EditorState) shapePendingReveal(scrollBeforeLayout float32) {
 	}
 	if at >= 0 {
 		if run := s.sourceCaretRun(at); run != nil {
-			run.element.ScrollIntoView()
+			run.element.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		}
 	}
 }
@@ -651,7 +620,7 @@ func (s *EditorState) positionEdges(x, y float32) (int, int, ui.TextAffinity) {
 	y += s.rect.Y
 	var inBlock *editorBlock
 	for _, b := range s.blocks {
-		if b.rect.Contains(x, y) {
+		if b.rect.Contains(ui.Point{X: x, Y: y}) {
 			inBlock = b
 			break
 		}
@@ -694,29 +663,90 @@ func (s *EditorState) positionEdges(x, y float32) (int, int, ui.TextAffinity) {
 	start, end := best.sourceEdgesForUnit(pos.Index)
 	return start, end, pos.Affinity
 }
-func (s *EditorState) revealCaret() {
+func (s *EditorState) revealCaret() float32 {
+	if s.dragging {
+		return 0
+	}
 	if !s.reveal {
 		s.revealBootstrap = false
-		return
+		return 0
 	}
 	at := s.displayCaretOffset()
 	box, ok := s.ownedCaretBounds(at)
 	if !ok {
-		if s.sourceCaretRun(at) != nil {
+		if run := s.sourceCaretRun(at); run != nil && !s.revealBootstrap {
 			s.revealBootstrap = true
-			s.invalidate()
+			run.element.ScrollIntoView(ui.ScrollIntoViewOptions{})
 		}
+		return 0
+	}
+	s.revealBootstrap, s.reveal = false, false
+	before := s.layoutScrollOffset()
+	want := before
+	if box.Y < 8 {
+		want -= 8 - box.Y
+	} else if box.Y+box.H > s.rect.H-8 {
+		want += box.Y + box.H - s.rect.H + 8
+	}
+	want = max(0, min(s.layoutScrollLimit(), want))
+	if want != before {
+		s.root.ScrollTo(s.scroll.X(), want)
+	}
+	return want - before
+}
+
+func (r *editorRun) measure(box ui.Rect) bool {
+	if box.W <= 0 && box.H <= 0 {
+		return false
+	}
+	r.rect = box
+	width := box.W
+	if r.noWrap {
+		width = 0
+	}
+	if r.layout == nil || r.width != width || r.align != r.shapedAlign || r.direction != r.shapedDirection {
+		r.layout = shapeEditorText(r.spans, r.font, r.lineHeight, ui.TextShape{Width: width, Align: r.align, RTL: r.direction == ui.RightToLeft}, r.units)
+		r.width = width
+		r.shapedAlign, r.shapedDirection = r.align, r.direction
+	}
+	return true
+}
+
+// TrackScroll publishes the previous presented frame. Caret positioning
+// during paint needs the current layout, including any pending ScrollTo.
+func (s *EditorState) layoutScrollOffset() float32 {
+	return max(0, s.root.LayoutBounds().Y-s.content.LayoutBounds().Y)
+}
+
+func (s *EditorState) layoutScrollLimit() float32 {
+	return max(0, s.content.LayoutBounds().H-s.root.LayoutBounds().H)
+}
+
+// Paint the single source caret at the stable root so old child paint
+// fragments cannot retain a second caret as a cell projection changes.
+func (s *EditorState) paintCaret(p *ui.Painter) {
+	if !s.focused || s.opts.ReadOnly || !s.root.Focused() {
 		return
 	}
-	s.revealBootstrap = false
-	s.reveal = false
-	before := s.scroll.Y
-	if box.Y < 8 {
-		s.scroll.Y = max(0, s.scroll.Y+box.Y-8)
-	} else if box.Y+box.H > s.rect.H-8 {
-		s.scroll.Y = min(s.scroll.MaxY, s.scroll.Y+box.Y+box.H-s.rect.H+8)
+	a, z := s.virtualSelection()
+	if a != z {
+		return
 	}
-	if s.scroll.Y != before {
-		s.invalidate()
+	box, ok := s.ownedCaretBounds(a)
+	if !ok || box.Y < 0 || box.Y+box.H > s.rect.H {
+		return
 	}
+	const period = 530 * time.Millisecond
+	phase := p.Now().Sub(s.blink)
+	if phase >= 0 && phase < 30*time.Second {
+		p.RepaintAfter(period - phase%period)
+		if (phase/period)%2 != 0 {
+			return
+		}
+	}
+	scale := p.Scale()
+	box.X = float32(math.Floor(float64((s.rect.X+box.X)*scale))) / scale
+	box.Y += s.rect.Y
+	box.W = max(1, 1/scale)
+	p.Fill(box, s.view.uiTh.Accent, 0)
 }

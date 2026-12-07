@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -14,6 +15,7 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/documents"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -157,7 +159,7 @@ func (s *app) queueMaterialsSearch() {
 		if win == nil || win.IsDestroyed() {
 			return
 		}
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			current := s.materialsUnit.state.materialsPicker
 			if current != state || state.searchGeneration != generation || !state.searchOpen || s.taskUnit.currentTask().id != taskID {
 				return
@@ -180,7 +182,7 @@ func (s *app) runMaterialsSearch(ctx context.Context, state *materialsPickerStat
 		if win == nil || win.IsDestroyed() {
 			return false
 		}
-		win.Update(callback)
+		s.postDesktop(win, callback)
 		return true
 	}, func(progress documents.MaterialsSearchProgress) {
 		if currentSearch() {
@@ -243,65 +245,112 @@ func (s *app) stopMaterialsSearch() {
 	state.searchStopped = true
 }
 
-func (s *app) materialQuickPickerDialog(c *ui.Context, p palette) {
+func (s *app) materialQuickPickerDialog(p palette) {
+	c := ui.Current()
 	state := s.materialsUnit.ensureMaterialsPickerState()
-	dialog := ui.DialogBase(c.Key("materials-quick-picker"), &state.quickOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .34))
-		width, _ := c.Size()
-		panel.Width(maxFloat32(360, minFloat32(560, width-64))).MaxHeight(500).Padding(18).Gap(10).Background(p.surface).Border(1, p.line).Radius(12)
-		panel.OnShortcut(0, ui.KeyEscape, func() { state.quickOpen = false })
-		panel.OnShortcut(0, ui.KeyDown, func() { s.moveQuickPickerSelection(state, 1) })
-		panel.OnShortcut(0, ui.KeyUp, func() { s.moveQuickPickerSelection(state, -1) })
-		panel.OnShortcut(0, ui.KeyEnter, func() { s.openSelectedQuickPickerEntry(state) })
+	changes := s.desktopState().changes
+	open := ui.NewSignal(state.quickOpen)
+	ui.Watch(func() bool { changes.Get(); return state.quickOpen }, func(value, _ bool) { open.Set(value) })
+	ui.Watch(open.Get, func(value, _ bool) {
+		if !value {
+			state.quickOpen = false
+		}
+	})
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		styleMaterialsPickerPanel(c, backdrop, panel, p, "materials-quick-picker", 360, 560, 500)
+		query := ui.NewSignal(state.quickQuery)
+		selected := ui.NewSignal(state.quickSelected)
+		update := func() {
+			state.quickSelected = 0
+			state.quickQuery = query.Peek()
+			selected.Set(0)
+		}
+		move := func(delta int) {
+			s.moveQuickPickerSelection(state, delta)
+			selected.Set(state.quickSelected)
+		}
+		choose := s.completeMaterialsAction(func() { s.openSelectedQuickPickerEntry(state) })
+		panel.OnShortcut(0, ui.KeyDown, func() { move(1) }).
+			OnShortcut(0, ui.KeyUp, func() { move(-1) }).
+			OnShortcut(0, ui.KeyEnter, choose)
 		panel.Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				label(c, "快速打开文件", 16, p.text).FontWeight(600).Grow(1)
-				if action(c, "materials-quick-picker-close", "close", "关闭快速打开", p, false) {
-					state.quickOpen = false
-				}
+			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+				label("快速打开文件", 16, p.text).Style(style.FontWeight(600), style.Grow(1))
+				action("materials-quick-picker-close", "close", "关闭快速打开", p, false).OnClick(func() { open.Set(false) })
 			})
-			ui.TextInput(c.Key("materials-quick-picker-query"), &state.quickQuery).FillWidth().Height(38).Placeholder("输入文件名或路径").AutoFocus().OnChange(func() {
-				state.quickSelected = 0
-			})
-			matches := s.materialQuickPickerMatches(state.quickQuery)
-			ui.Scroll(c).Grow(1).MinHeight(160).MaxHeight(340).Gap(3).Children(func() {
-				if len(matches) == 0 {
-					message := "没有匹配的文件"
-					if !s.materialsUnit.state.documentsLoaded {
-						message = "正在读取任务资料目录…"
-					}
-					label(c, message, 12, p.muted).Padding(8)
-					return
+			ui.TextInput(query).Placeholder("输入文件名或路径").OnChange(update).OnSubmit(choose).
+				Key("materials-quick-picker-query").Style(style.Width(style.Fill), style.Height(38)).AutoFocus()
+			type match struct {
+				index int
+				item  quickPickerEntry
+			}
+			matches := ui.NewMemoFunc(func() []match {
+				changes.Get()
+				entries := s.materialQuickPickerMatches(query.Get())
+				result := make([]match, len(entries))
+				for i, item := range entries {
+					result[i] = match{i, item}
 				}
-				for index, item := range matches {
-					selected := index == state.quickSelected
-					row := ui.ButtonBase(c.Key(fmt.Sprintf("materials-quick-entry-%d", index))).Column().FillWidth().Padding(8, 10).Gap(3).Radius(7).Label(item.relative)
-					if selected {
-						row.Background(p.selected)
-					} else if row.Hovered() {
-						row.Background(p.soft)
-					}
-					if selected {
-						row.ScrollIntoView()
-					}
-					row.Children(func() {
-						label(c, item.name, 12, p.text).FontWeight(500).SingleLine()
-						if item.relative != item.name {
-							label(c, item.relative, 10, p.muted).SingleLine()
+				return result
+			}, slices.Equal)
+			ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MaxHeight(340), style.Gap(3),
+				style.MinHeight(func() style.Length { return style.Px(min(160, max(0, c.Size().Get().Height-144))) }),
+			).Children(func() {
+				ui.Show(func() bool { return len(matches.Get()) == 0 }, func() {
+					ui.Text(func() string {
+						changes.Get()
+						if !s.materialsUnit.state.documentsLoaded {
+							return "正在读取任务资料目录…"
 						}
-					})
-					if row.Clicked() {
+						return "没有匹配的文件"
+					}).Style(style.FontSize(12), style.TextColor(p.muted), style.Padding(8))
+				})
+				ui.For(matches, func(item match) string { return item.item.path }, func(result match) {
+					item, index := result.item, result.index
+					row := materialsPickerRow(p, fmt.Sprintf("materials-quick-entry-%d", index), item.relative, selected, index)
+					row.Children(func() {
+						label(item.name, 12, p.text).Style(style.FontWeight(500), style.SingleLine(true))
+						if item.relative != item.name {
+							label(item.relative, 10, p.muted).Style(style.SingleLine(true))
+						}
+					}).OnClick(s.completeMaterialsAction(func() {
 						state.quickSelected = index
+						selected.Set(index)
 						s.selectQuickPickerEntry(item)
-					}
-				}
+					}))
+				})
 			})
-			label(c, "↑ ↓ 选择 · Enter 打开 · Esc 关闭", 10, p.muted)
+			label("↑ ↓ 选择 · Enter 打开 · Esc 关闭", 10, p.muted)
 		})
 	})
-	if dialog.Dismissed() {
-		state.quickOpen = false
-	}
+}
+
+func styleMaterialsPickerPanel(c *ui.Context, backdrop, panel ui.Element, p palette, key string, minWidth, maxWidth, maxHeight float32) {
+	size := c.Size()
+	backdrop.Style(style.Background(style.RGBA(0, 0, 0, .34)))
+	panel.Key(key).Style(
+		style.Width(func() style.Length {
+			width := size.Get().Width
+			return style.Px(max(1, min(width-32, max(minWidth, min(maxWidth, width-64)))))
+		}),
+		style.MaxHeight(func() style.Length { return style.Px(max(1, min(maxHeight, size.Get().Height-32))) }),
+		style.Padding(18), style.Gap(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(12),
+	)
+}
+
+func materialsPickerRow(p palette, key, text string, selected *ui.Signal[int], index int) ui.Element {
+	active := func() bool { return index == selected.Get() }
+	row := ui.ButtonBase().Key(key).Label(text).Style(
+		style.Direction(style.Vertical), style.Width(style.Fill), style.Padding(8, 10),
+		style.Gap(3), style.Radius(7), style.Hover(style.Background(p.soft)),
+		style.When(active, style.Background(p.selected)),
+	)
+	ui.Watch(active, func(value, _ bool) {
+		if value {
+			row.ScrollIntoView(ui.ScrollIntoViewOptions{})
+		}
+	})
+	return row
 }
 
 func (s *app) materialQuickPickerMatches(query string) []quickPickerEntry {
@@ -339,98 +388,124 @@ func (s *app) selectQuickPickerEntry(item quickPickerEntry) {
 	s.selectMaterialsPath(item.path)
 }
 
-func (s *app) materialFullTextSearchDialog(c *ui.Context, p palette) {
+func (s *app) materialFullTextSearchDialog(p palette) {
+	c := ui.Current()
 	state := s.materialsUnit.ensureMaterialsPickerState()
-	dialog := ui.DialogBase(c.Key("materials-full-text-search"), &state.searchOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .34))
-		width, _ := c.Size()
-		panel.Width(maxFloat32(400, minFloat32(720, width-64))).MaxHeight(640).Padding(18).Gap(10).Background(p.surface).Border(1, p.line).Radius(12)
-		panel.OnShortcut(0, ui.KeyEscape, func() { s.closeMaterialsFullTextSearch(false) })
-		panel.OnShortcut(0, ui.KeyDown, func() { s.moveMaterialsSearchSelection(state, 1) })
-		panel.OnShortcut(0, ui.KeyUp, func() { s.moveMaterialsSearchSelection(state, -1) })
-		panel.OnShortcut(0, ui.KeyEnter, func() { s.openSelectedMaterialsSearchHit(state) })
+	changes := s.desktopState().changes
+	open := ui.NewSignal(state.searchOpen)
+	ui.Watch(func() bool { changes.Get(); return state.searchOpen }, func(value, _ bool) { open.Set(value) })
+	ui.Watch(open.Get, func(value, _ bool) {
+		if !value && state.searchOpen {
+			s.closeMaterialsFullTextSearch(false)
+			s.refreshDesktop()
+		}
+	})
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		styleMaterialsPickerPanel(c, backdrop, panel, p, "materials-full-text-search", 400, 720, 640)
+		query := ui.NewSignal(state.searchQuery)
+		selected := ui.NewSignal(state.searchSelected)
+		ui.Watch(func() int { changes.Get(); return state.searchSelected }, func(index, _ int) { selected.Set(index) })
+		move := func(delta int) {
+			s.moveMaterialsSearchSelection(state, delta)
+			selected.Set(state.searchSelected)
+		}
+		choose := s.completeMaterialsAction(func() { s.openSelectedMaterialsSearchHit(state) })
+		panel.OnShortcut(0, ui.KeyDown, func() { move(1) }).
+			OnShortcut(0, ui.KeyUp, func() { move(-1) }).
+			OnShortcut(0, ui.KeyEnter, choose)
 		panel.Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				label(c, "搜索任务资料", 16, p.text).FontWeight(600).Grow(1)
-				if action(c, "materials-full-text-search-close", "close", "关闭全文搜索", p, false) {
-					s.closeMaterialsFullTextSearch(false)
-				}
+			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+				label("搜索任务资料", 16, p.text).Style(style.FontWeight(600), style.Grow(1))
+				action("materials-full-text-search-close", "close", "关闭全文搜索", p, false).OnClick(func() { open.Set(false) })
 			})
-			ui.TextInput(c.Key("materials-full-text-search-query"), &state.searchQuery).FillWidth().Height(38).Placeholder("搜索当前任务的全部资料").AutoFocus().OnChange(func() {
-				s.queueMaterialsSearch()
+			ui.TextInput(query).Placeholder("搜索当前任务的全部资料").
+				OnChange(s.completeMaterialsAction(func() {
+					state.searchQuery = query.Peek()
+					s.queueMaterialsSearch()
+					selected.Set(0)
+				})).
+				OnSubmit(choose).Key("materials-full-text-search-query").
+				Style(style.Width(style.Fill), style.Height(38)).AutoFocus()
+			ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MaxHeight(430), style.Gap(8),
+				style.MinHeight(func() style.Length { return style.Px(min(180, max(0, c.Size().Get().Height-170))) }),
+			).Children(func() {
+				s.materialsSearchContent(p, state, selected)
 			})
-			ui.Column(c).FillWidth().Grow(1).MinHeight(180).MaxHeight(430).Gap(8).Children(func() {
-				s.materialsSearchContent(c, p, state)
-			})
-			ui.Divider(c)
-			label(c, "↑ ↓ 选择 · Enter 打开位置 · Esc 关闭", 10, p.muted)
+			ui.Divider()
+			label("↑ ↓ 选择 · Enter 打开位置 · Esc 关闭", 10, p.muted)
 		})
 	})
-	if dialog.Dismissed() {
-		s.closeMaterialsFullTextSearch(false)
-	}
 }
 
-func (s *app) materialsSearchContent(c *ui.Context, p palette, state *materialsPickerState) {
-	if state.searchQuery == "" {
-		ui.Column(c).Gap(5).Children(func() {
-			label(c, "输入文字，查找当前任务的任务资料", 12, p.text)
-			label(c, "支持文本、代码和 PDF · 按原文匹配，忽略大小写", 11, p.muted)
-		})
-		return
+// Changes to progress text and selection leave the mounted search controls in place.
+func (s *app) materialsSearchContent(p palette, state *materialsPickerState, selected *ui.Signal[int]) {
+	changes := s.desktopState().changes
+	type presentation struct {
+		empty, loading, stopped bool
+		failure                 string
+		result                  *documents.SearchResult
 	}
-	if state.searchLoading {
-		ui.Column(c).FillWidth().Gap(10).Children(func() {
-			progress := state.searchProgress
-			if progress.TotalFiles <= 0 {
-				label(c, "正在准备搜索…", 12, p.text)
-			} else {
-				label(c, fmt.Sprintf("正在搜索 %d / %d 个文件…", progress.CompletedFiles, progress.TotalFiles), 12, p.text)
-			}
-			if progress.CurrentPath != nil {
-				label(c, *progress.CurrentPath, 10, p.muted).Wrap()
-			}
-			if action(c, "materials-search-stop", "close", "停止搜索", p, false) {
-				s.stopMaterialsSearch()
-			}
-		})
-		return
-	}
-	if state.searchError != "" {
-		ui.Column(c).Gap(8).Children(func() {
-			label(c, "无法搜索任务资料", 12, p.amber).FontWeight(600)
-			label(c, state.searchError, 11, p.muted).Wrap()
-			if action(c, "materials-search-retry", "refresh", "重试搜索", p, false) {
-				s.queueMaterialsSearch()
-			}
-		})
-		return
-	}
-	if state.searchStopped {
-		ui.Column(c).Gap(8).Children(func() {
-			label(c, "搜索已停止", 12, p.text)
-			label(c, "修改搜索文字，或重新搜索。", 11, p.muted)
-			if action(c, "materials-search-retry", "refresh", "重新搜索", p, false) {
-				s.queueMaterialsSearch()
-			}
-		})
-		return
-	}
-	result := state.searchResult
-	if result == nil {
-		label(c, "正在准备搜索…", 12, p.muted)
-		return
-	}
+	retry := s.completeMaterialsAction(s.queueMaterialsSearch)
+	ui.DynamicOn(func() presentation {
+		changes.Get()
+		return presentation{state.searchQuery == "", state.searchLoading, state.searchStopped, state.searchError, state.searchResult}
+	}, func(view presentation) {
+		switch {
+		case view.empty:
+			ui.Column().Style(style.Gap(5)).Children(func() {
+				label("输入文字，查找当前任务的任务资料", 12, p.text)
+				label("支持文本、代码和 PDF · 按原文匹配，忽略大小写", 11, p.muted)
+			})
+		case view.loading:
+			ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
+				ui.Text(func() string {
+					changes.Get()
+					progress := state.searchProgress
+					if progress.TotalFiles <= 0 {
+						return "正在准备搜索…"
+					}
+					return fmt.Sprintf("正在搜索 %d / %d 个文件…", progress.CompletedFiles, progress.TotalFiles)
+				}).Style(style.FontSize(12), style.TextColor(p.text))
+				ui.Text(func() string {
+					changes.Get()
+					if state.searchProgress.CurrentPath == nil {
+						return ""
+					}
+					return *state.searchProgress.CurrentPath
+				}).Style(style.FontSize(10), style.TextColor(p.muted), style.Wrap(true))
+				action("materials-search-stop", "close", "停止搜索", p, false).OnClick(s.completeMaterialsAction(s.stopMaterialsSearch))
+			})
+		case view.failure != "":
+			ui.Column().Style(style.Gap(8)).Children(func() {
+				label("无法搜索任务资料", 12, p.amber).Style(style.FontWeight(600))
+				label(view.failure, 11, p.muted).Style(style.Wrap(true))
+				action("materials-search-retry", "refresh", "重试搜索", p, false).OnClick(retry)
+			})
+		case view.stopped:
+			ui.Column().Style(style.Gap(8)).Children(func() {
+				label("搜索已停止", 12, p.text)
+				label("修改搜索文字，或重新搜索。", 11, p.muted)
+				action("materials-search-retry", "refresh", "重新搜索", p, false).OnClick(retry)
+			})
+		case view.result != nil:
+			s.materialsSearchResults(p, view.result, state, selected)
+		default:
+			label("正在准备搜索…", 12, p.muted)
+		}
+	})
+}
+
+func (s *app) materialsSearchResults(p palette, result *documents.SearchResult, state *materialsPickerState, selected *ui.Signal[int]) {
 	if len(result.Hits) == 0 {
-		ui.Column(c).Gap(6).Children(func() {
+		ui.Column().Style(style.Gap(6)).Children(func() {
 			switch {
 			case result.SearchedFiles == 0 && result.FailureCount > 0:
-				label(c, "资料读取失败", 12, p.amber).FontWeight(600)
-				label(c, "可搜索的资料均未读取成功。查看跳过原因后重试。", 11, p.muted).Wrap()
+				label("资料读取失败", 12, p.amber).Style(style.FontWeight(600))
+				label("可搜索的资料均未读取成功。查看跳过原因后重试。", 11, p.muted).Style(style.Wrap(true))
 			case result.TotalFiles == 0:
-				label(c, "此目录没有可搜索的文本、代码或 PDF 文件。", 12, p.muted).Wrap()
+				label("此目录没有可搜索的文本、代码或 PDF 文件。", 12, p.muted).Style(style.Wrap(true))
 			default:
-				label(c, fmt.Sprintf("已搜索 %d 个文件，没有找到匹配内容。试试更短的文字。", result.SearchedFiles), 12, p.muted).Wrap()
+				label(fmt.Sprintf("已搜索 %d 个文件，没有找到匹配内容。试试更短的文字。", result.SearchedFiles), 12, p.muted).Style(style.Wrap(true))
 			}
 		})
 	} else {
@@ -442,57 +517,49 @@ func (s *app) materialsSearchContent(c *ui.Context, p palette, state *materialsP
 		if result.Truncated {
 			prefix = "前 "
 		}
-		label(c, fmt.Sprintf("%s%d 处匹配 · %d 个文件", prefix, len(result.Hits), len(files)), 10, p.muted)
-		ui.Scroll(c).Grow(1).MinHeight(100).Gap(2).Children(func() {
+		label(fmt.Sprintf("%s%d 处匹配 · %d 个文件", prefix, len(result.Hits), len(files)), 10, p.muted)
+		ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Gap(2)).Children(func() {
 			for index, hit := range result.Hits {
-				selected := index == state.searchSelected
-				row := ui.ButtonBase(c.Key(fmt.Sprintf("materials-search-result-%d", index))).Column().FillWidth().Padding(8, 10).Gap(3).Radius(7).Label(hit.RelativePath)
-				if selected {
-					row.Background(p.selected)
-				} else if row.Hovered() {
-					row.Background(p.soft)
-				}
-				if selected {
-					row.ScrollIntoView()
-				}
+				row := materialsPickerRow(p, fmt.Sprintf("materials-search-result-%d", index), hit.RelativePath, selected, index)
 				row.Children(func() {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						label(c, hit.FileName, 12, p.text).FontWeight(500).Grow(1).SingleLine()
-						label(c, searchHitLocation(hit), 10, p.muted).NoWrap()
+					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+						label(hit.FileName, 12, p.text).Style(style.FontWeight(500), style.Grow(1), style.SingleLine(true))
+						label(searchHitLocation(hit), 10, p.muted).Style(style.NoWrap(true))
 					})
 					if hit.RelativePath != hit.FileName {
-						label(c, hit.RelativePath, 10, p.muted).SingleLine()
+						label(hit.RelativePath, 10, p.muted).Style(style.SingleLine(true))
 					}
-					renderSearchSnippet(c, p, hit)
-				})
-				if row.Clicked() {
+					renderSearchSnippet(p, hit)
+				}).OnClick(s.completeMaterialsAction(func() {
 					state.searchSelected = index
+					selected.Set(index)
 					s.selectMaterialsSearchHit(hit)
-				}
+				}))
 			}
 		})
 	}
 	if result.Truncated {
-		label(c, "已达到本次搜索上限。输入更具体的文字后继续查找。", 10, p.muted).Wrap()
+		label("已达到本次搜索上限。输入更具体的文字后继续查找。", 10, p.muted).Style(style.Wrap(true))
 	}
 	if result.FailureCount > 0 {
-		labelText := fmt.Sprintf("%d 项未能搜索 · %s原因", result.FailureCount, map[bool]string{true: "收起", false: "查看"}[state.searchFailures])
-		if action(c, "materials-search-failures", "chevron", labelText, p, state.searchFailures) {
-			state.searchFailures = !state.searchFailures
-		}
-		if state.searchFailures {
-			ui.Scroll(c).Height(116).Gap(3).Children(func() {
+		failures := ui.NewSignal(state.searchFailures)
+		ui.DynamicOn(failures.Get, func(show bool) {
+			text := fmt.Sprintf("%d 项未能搜索 · %s原因", result.FailureCount, map[bool]string{true: "收起", false: "查看"}[show])
+			action("materials-search-failures", "chevron", text, p, show).OnClick(func() {
+				state.searchFailures = !show
+				failures.Set(!show)
+			})
+		})
+		ui.Show(failures, func() {
+			ui.ScrollView().Style(style.Height(116), style.Gap(3)).Children(func() {
 				for _, failure := range result.Failures {
-					path := failure.RelativePath
-					if path == "" {
-						path = "资料目录"
-					}
-					label(c, path+"："+failure.Message, 10, p.amber).Wrap()
+					path := firstNonEmpty(failure.RelativePath, "资料目录")
+					label(path+"："+failure.Message, 10, p.amber).Style(style.Wrap(true))
 				}
 			})
-		}
-		if result.SearchedFiles == 0 && action(c, "materials-search-failures-retry", "refresh", "重试搜索", p, false) {
-			s.queueMaterialsSearch()
+		})
+		if result.SearchedFiles == 0 {
+			action("materials-search-failures-retry", "refresh", "重试搜索", p, false).OnClick(s.completeMaterialsAction(s.queueMaterialsSearch))
 		}
 	}
 }
@@ -583,6 +650,7 @@ func (s *app) applyPendingMaterialsSearchHit(action application.Action, result a
 	state.sourcePreviewHit = nil
 	state.sourcePreviewReveal = false
 	m := s.materialsUnit.state.nativeMedia
+	defer m.publish()
 	m.showPDFText = true
 	m.search = hit.Query
 	if hit.PageIndex != nil {
@@ -623,7 +691,7 @@ func searchHitLocation(hit documents.SearchHit) string {
 	return "资料"
 }
 
-func renderSearchSnippet(c *ui.Context, p palette, hit documents.SearchHit) {
+func renderSearchSnippet(p palette, hit documents.SearchHit) {
 	runes := []rune(hit.Snippet)
 	start := utf16ToRuneStart(hit.Snippet, hit.SnippetMatchStart)
 	end := utf16ToRuneStart(hit.Snippet, hit.SnippetMatchEnd)
@@ -641,12 +709,12 @@ func renderSearchSnippet(c *ui.Context, p palette, hit documents.SearchHit) {
 		spans = append(spans, ui.Span{Text: string(runes[:start])})
 	}
 	if end > start {
-		spans = append(spans, ui.Span{Text: string(runes[start:end]), Color: p.blue, Weight: 600, Background: p.selected})
+		spans = append(spans, ui.Span{Text: string(runes[start:end]), Style: style.Of(style.TextColor(p.blue), style.FontWeight(600), style.Background(p.selected))})
 	}
 	if end < len(runes) {
 		spans = append(spans, ui.Span{Text: string(runes[end:])})
 	}
-	ui.RichText(c, spans...).FontSize(11).TextColor(p.muted).Wrap()
+	ui.Spans(spans).Style(style.FontSize(11), style.TextColor(p.muted), style.Wrap(true))
 }
 
 func utf16ToRuneStart(value string, offset int) int {
@@ -671,7 +739,7 @@ func utf16ToRuneStart(value string, offset int) int {
 // selected full-text result, matching the Kotlin reader's SOURCE mode. The
 // active occurrence is selected so MyGO scrolls it into view; TextRanges
 // styles the other occurrences in the file.
-func (s *app) renderMaterialsSearchSourcePreview(c *ui.Context, p palette) bool {
+func (s *app) renderMaterialsSearchSourcePreview(p palette) bool {
 	state := s.materialsUnit.state.materialsPicker
 	if state == nil || state.sourcePreviewHit == nil || state.sourcePreviewPath == "" ||
 		filepath.Clean(state.sourcePreviewPath) != filepath.Clean(s.materialsUnit.state.documentPath) || s.materialsUnit.state.documentKind == "pdf" {
@@ -679,20 +747,20 @@ func (s *app) renderMaterialsSearchSourcePreview(c *ui.Context, p palette) bool 
 	}
 	hit := *state.sourcePreviewHit
 	content := s.materialsUnit.state.documentContent
-	field := ui.TextArea(c.Key("materials-search-source-"+state.sourcePreviewPath), &content).
-		FillWidth().Height(560).Padding(14).Font("Consolas").FontSize(13).
-		Background(p.surface).Border(1, p.line).Radius(8).ReadOnly(true).
-		TextRanges(materialsSearchTextRanges(content, hit.Query, p.blue)...)
+	field := ui.TextArea(ui.NewSignal(content)).ReadOnly(true).TextRanges(materialsSearchTextRanges(content, hit.Query, p.blue))
+	field.Key("materials-search-source-"+state.sourcePreviewPath).
+		Style(style.Width(style.Fill), style.Height(560), style.Padding(14), style.Font("Consolas"), style.FontSize(13), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8))
 	if state.sourcePreviewReveal {
 		start := utf16OffsetToRune(content, hit.Offset)
 		end := utf16OffsetToRune(content, hit.Offset+len(utf16.Encode([]rune(hit.Query))))
-		field.Focus().SetTextSelection(start, end)
+		field.AutoFocus()
+		field.SetTextSelection(start, end)
 		state.sourcePreviewReveal = false
 	}
 	return true
 }
 
-func materialsSearchTextRanges(text, query string, color ui.Color) []ui.TextRange {
+func materialsSearchTextRanges(text, query string, color style.Color) []ui.TextRange {
 	textRunes, queryRunes := []rune(text), []rune(query)
 	if len(queryRunes) == 0 || len(textRunes) < len(queryRunes) {
 		return nil

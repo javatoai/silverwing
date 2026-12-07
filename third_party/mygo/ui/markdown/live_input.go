@@ -6,13 +6,14 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
-func (s *EditorState) input(ev ui.InputEvent) bool {
+func (s *EditorState) input(ev editorInputEvent) bool {
 	s.sync()
-	if ev.Kind == ui.InputPointerDown || ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputText || ev.Kind == ui.InputCommand || ev.Kind == ui.InputScroll {
+	if ev.Kind == editorPointerDown || ev.Kind == editorKeyDown || ev.Kind == editorText || ev.Kind == editorCommand || ev.Kind == editorScroll {
 		s.pendingView = nil
 		s.interactionEpoch++
 	}
@@ -20,18 +21,26 @@ func (s *EditorState) input(ev ui.InputEvent) bool {
 		return true
 	}
 	switch ev.Kind {
-	case ui.InputText:
+	case editorText:
 		if s.opts.ReadOnly {
 			return false
 		}
 		s.client.ReplaceText(nil, ev.Text)
 		return true
-	case ui.InputKeyDown:
+	case editorKeyDown:
 		s.contextTable = nil
-		return s.key(ev.Key, ev.Mods)
-	case ui.InputCommand:
+		revision := s.revision.Peek()
+		taken := s.key(ev.Key, ev.Mods)
+		// Navigation changes the caret and sometimes its source projection
+		// without making a Buffer edit. Present the final selection once
+		// table navigation and other input handlers have finished.
+		if taken && s.revision.Peek() == revision {
+			s.invalidate()
+		}
+		return taken
+	case editorCommand:
 		return s.command(ev.Text)
-	case ui.InputPointerDown:
+	case editorPointerDown:
 		if ev.Button == 1 {
 			if s.EndComposition() {
 				s.contextTable = s.tableContextAt(ev.X, ev.Y)
@@ -95,7 +104,7 @@ func (s *EditorState) input(ev ui.InputEvent) bool {
 		s.focusRequest = true
 		s.hasDesired = false
 		return true
-	case ui.InputPointerMove:
+	case editorPointerMove:
 		if s.linkPress && !s.dragging && (ev.X-s.linkPressX)*(ev.X-s.linkPressX)+(ev.Y-s.linkPressY)*(ev.Y-s.linkPressY) > 16 {
 			s.beginLinkDrag()
 		}
@@ -104,12 +113,12 @@ func (s *EditorState) input(ev ui.InputEvent) bool {
 		}
 		s.dragTo(ev.X, ev.Y)
 		if ev.Y < 0 {
-			s.scroll.Y = max(0, s.scroll.Y+ev.Y)
+			s.scroll.ScrollTo(s.scroll.X(), max(0, s.scroll.Y()+ev.Y))
 		} else if ev.Y > s.rect.H {
-			s.scroll.Y = min(s.scroll.MaxY, s.scroll.Y+ev.Y-s.rect.H)
+			s.scroll.ScrollTo(s.scroll.X(), min(s.scroll.MaxY(), s.scroll.Y()+ev.Y-s.rect.H))
 		}
 		return true
-	case ui.InputPointerUp:
+	case editorPointerUp:
 		if ev.Button != 0 {
 			return false
 		}
@@ -121,6 +130,7 @@ func (s *EditorState) input(ev ui.InputEvent) bool {
 				if in, ok := s.linkAt(ev.X, ev.Y); ok && in.Start == s.pressedLink.start && in.End == s.pressedLink.end {
 					s.clickedLink = s.pressedLink
 					s.clickedLink.mods = ev.Mods
+					s.activateLink(*in, ev.Mods)
 					s.invalidate()
 				}
 			}
@@ -136,7 +146,7 @@ func (s *EditorState) input(ev ui.InputEvent) bool {
 		}
 		s.dragging = false
 		return true
-	case ui.InputSelect:
+	case editorSelect:
 		s.SetSelection(editorRuneByte(s.source, ev.Start), editorRuneByte(s.source, ev.End))
 		return true
 	}
@@ -183,7 +193,11 @@ func (s *EditorState) moveTo(at int, aff ui.TextAffinity, extend bool) {
 	}
 	s.buffer.EndUndoGroup()
 	s.reveal = true
-	s.blink = time.Now()
+	if s.services != nil {
+		s.blink = s.services.Now()
+	} else {
+		s.blink = time.Now()
+	}
 }
 func (s *EditorState) key(key ui.Key, mods ui.Modifiers) bool {
 	if prefix := s.sourcePrefixEnd(); prefix > 0 && s.anchor == s.caret {
@@ -387,15 +401,15 @@ func (s *EditorState) command(name string) bool {
 	case "copy":
 		if a != z {
 			if text, ok := s.tableCopy(a, z); ok {
-				s.services.WriteClipboard(text)
+				s.services.Clipboard().SetText(text)
 				return true
 			}
-			s.services.WriteClipboard(s.snapshot.OriginalSlice(a, z))
+			s.services.Clipboard().SetText(s.snapshot.OriginalSlice(a, z))
 		}
 		return true
 	case "cut":
 		if !s.opts.ReadOnly && a != z {
-			s.services.WriteClipboard(s.snapshot.OriginalSlice(a, z))
+			s.services.Clipboard().SetText(s.snapshot.OriginalSlice(a, z))
 			s.replace(a, z, "", editor.EditOther)
 		}
 		return true
@@ -404,11 +418,11 @@ func (s *EditorState) command(name string) bool {
 			if s.opts.OnPaste != nil && s.opts.OnPaste(name == "pasteAndMatchStyle") {
 				return true
 			}
-			if s.tablePaste(s.services.ReadClipboard()) {
+			if s.tablePaste(s.services.Clipboard().Text()) {
 				return true
 			}
 			s.buffer.EndUndoGroup()
-			s.replace(a, z, s.services.ReadClipboard(), editor.EditOther)
+			s.replace(a, z, s.services.Clipboard().Text(), editor.EditOther)
 			s.buffer.EndUndoGroup()
 		}
 		return true
@@ -531,14 +545,14 @@ func (s *EditorState) grapheme(at, dir int) int {
 		return min(len(s.source), at+1)
 	}
 	line := s.source[a:z]
-	layout := ui.ShapeText(line, ui.Font{Size: 14}, 0)
-	u := editorUnits(s.source[a:at])
+	layout := ui.ShapeText(line, style.FontSize(14), 0)
+	i := utf8.RuneCountInString(s.source[a:at])
 	if dir < 0 {
-		u = layout.PreviousBoundary(u)
+		i = layout.PreviousBoundary(i)
 	} else {
-		u = layout.NextBoundary(u)
+		i = layout.NextBoundary(i)
 	}
-	return a + ui.UTF16ByteOffset(line, u)
+	return a + editorRuneByte(line, i)
 }
 func (s *EditorState) lineEdges(at int) (int, int) {
 	if r := s.caretRun(at); r != nil {

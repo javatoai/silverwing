@@ -28,6 +28,7 @@ type CreateTaskRequest struct {
 	ServiceSelections        []TaskServiceSelection   `json:"serviceSelections"`
 	AgentContext             *domain.AgentTaskContext `json:"agentContext"`
 	AgentHandoffMarkdown     *string                  `json:"agentHandoffMarkdown"`
+	batchScope               *requirementTaskBatchScope
 }
 
 type AddWorkspaceRequest struct {
@@ -159,14 +160,19 @@ func (s *TaskApplicationService) CreateTaskWithProgress(ctx context.Context, con
 		var checkErr error
 		root, checkErr = taskRoot(s.Locks.TaskRoot(config))
 		if checkErr != nil {
+			if request.batchScope != nil {
+				return fmt.Errorf("%w：%v", ErrRequirementTaskBatchRootChanged, checkErr)
+			}
 			return checkErr
 		}
 		folderName, checkErr = RequireValidTaskDirectoryName(request.FolderName)
 		if checkErr != nil {
 			return checkErr
 		}
-		if checkErr = requireAvailableTaskDirectory(filepath.Join(root, folderName)); checkErr != nil {
-			return checkErr
+		if request.batchScope == nil {
+			if checkErr = requireAvailableTaskDirectory(filepath.Join(root, folderName)); checkErr != nil {
+				return checkErr
+			}
 		}
 		feature = strings.TrimSpace(request.FeatureBranch)
 		if (request.AgentContext == nil) != (request.AgentHandoffMarkdown == nil) {
@@ -209,7 +215,12 @@ func (s *TaskApplicationService) createLocked(ctx context.Context, config domain
 	var configuredRoot os.FileInfo
 	checking := TaskCreationProgress{Phase: TaskCreationPhaseChecking, ServiceName: "任务"}
 	if err := runTaskCreationProgress(onProgress, checking, "正在检查任务目录", "任务目录检查完成", func() error {
-		if s.Paths.ProfileID != "" {
+		if request.batchScope != nil {
+			if err := s.validateBatchCreateRequest(ctx, taskRootPath, request); err != nil {
+				return err
+			}
+			configuredRoot = request.batchScope.rootInfo
+		} else if s.Paths.ProfileID != "" {
 			if _, err := storage.ValidateTaskRootPath(s.Paths.Home, taskRootPath); err != nil {
 				return err
 			}
@@ -310,6 +321,9 @@ func (s *TaskApplicationService) createLocked(ctx context.Context, config domain
 		if configuredRoot != nil {
 			current, err := os.Stat(taskRootPath)
 			if err != nil || !current.IsDir() || !os.SameFile(configuredRoot, current) {
+				if request.batchScope != nil {
+					return fmt.Errorf("%w：%s", ErrRequirementTaskBatchRootChanged, taskRootPath)
+				}
 				return fmt.Errorf("任务根目录已变化：%s", taskRootPath)
 			}
 		}

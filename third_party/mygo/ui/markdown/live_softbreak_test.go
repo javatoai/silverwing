@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -23,7 +24,7 @@ func assertLiveSoftBreakRows(t *testing.T, s *EditorState, stage string) {
 		}
 		caret := run.layout.CaretAt(ui.TextCaretPosition{Index: run.unitForSource(at)})
 		rows[i] = run.rect.Y + caret.Y
-		t.Logf("%s line=%d sourceOffset=%d glyphY=%.2f shapedLines=%d run=%q", stage, i+1, at, rows[i], len(run.layout.Lines()), run.text)
+		t.Logf("%s line=%d sourceOffset=%d glyphY=%.2f shapedLines=%d run=%q", stage, i+1, at, rows[i], len(run.layout.native.Lines), run.text)
 	}
 	a, z := s.Selection()
 	t.Logf("%s active=[%d,%d] selection=[%d,%d] focused=%v readOnly=%v original=%q", stage, s.activeStart, s.activeEnd, a, z, s.focused, s.opts.ReadOnly, s.Buffer().OriginalText())
@@ -72,10 +73,10 @@ func TestLiveEditorSoftBreakClickAndModesKeepPhysicalLines(t *testing.T) {
 	s.SetSelection(strings.Index(source, "dd"), strings.Index(source, "dd"))
 	s.Focus()
 	options := EditorOptions{}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			ui.Button(c, "Outside editor")
-			Editor(c, s, options).Grow(1).FillWidth()
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Button("Outside editor")
+			Editor(s, options).Style(style.Grow(1), style.Width(style.Fill))
 		})
 	}, 700, 500)
 	buffer, version := s.Buffer(), s.Buffer().Version()
@@ -85,8 +86,8 @@ func TestLiveEditorSoftBreakClickAndModesKeepPhysicalLines(t *testing.T) {
 		t.Fatal("inactive heading missing")
 	}
 	x, y := heading.X+2, heading.Y+heading.H/2
-	tester.Press(x, y)
-	tester.Release(x, y)
+	tester.Press(ui.Point{X: x, Y: y}, 0)
+	tester.Release(ui.Point{X: x, Y: y})
 	assertLiveSoftBreakRows(t, s, "after clicking another block")
 	if err := tester.Click("Outside editor"); err != nil {
 		t.Fatal(err)
@@ -99,10 +100,10 @@ func TestLiveEditorSoftBreakClickAndModesKeepPhysicalLines(t *testing.T) {
 	tester.Frame()
 	assertLiveSoftBreakRows(t, s, "read-only mode")
 	options.ReadOnly = false
-	s.SourceMode = true
+	s.SetSourceMode(true)
 	tester.Frame()
 	assertLiveSoftBreakRows(t, s, "source mode")
-	s.SourceMode = false
+	s.SetSourceMode(false)
 	tester.Frame()
 	assertLiveSoftBreakRows(t, s, "return to live mode")
 	if s.Buffer() != buffer || buffer.Version() != version || buffer.OriginalText() != source {
@@ -123,11 +124,11 @@ func TestOrdinaryMarkdownSoftBreakKeepsCommonMarkDisplay(t *testing.T) {
 	const source = "dd\ndd\ndd"
 	for _, streaming := range []bool{false, true} {
 		options := &Options{Reveal: &Reveal{Unit: AtOnce, Fade: -1}}
-		tester := ui.NewTester(func(c *ui.Context) {
+		tester := ui.NewTester(func() {
 			if streaming {
-				Stream(c, source, options).FillWidth()
+				Stream(source, false, options).Style(style.Width(style.Fill))
 			} else {
-				View(c, source, options).FillWidth()
+				View(source, options).Style(style.Width(style.Fill))
 			}
 		}, 700, 500)
 		if !tester.HasText("dd dd dd") || tester.HasText(source) {

@@ -111,7 +111,7 @@ func (s *app) dispatchIndependentSettingsExtensionRead(action application.Action
 		return true
 	}
 	backend, win := s.backend, s.win
-	win.Invalidate()
+	s.refreshDesktop()
 	go func() {
 		result, err := executeSettingsExtensionRead(backend, request)
 		if win.IsDestroyed() {
@@ -120,7 +120,7 @@ func (s *app) dispatchIndependentSettingsExtensionRead(action application.Action
 			return
 		}
 		updated := make(chan struct{})
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			defer close(updated)
 			s.finishSettingsExtensionRead(request, result, err)
 		})

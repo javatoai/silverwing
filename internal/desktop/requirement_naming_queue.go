@@ -11,44 +11,56 @@ import (
 	"silverwing-go/internal/domain"
 )
 
-type requirementNamingFailure struct{ Key, Title, Message string }
+type requirementNamingPreparationItemStatus uint8
+
+const (
+	requirementNamingItemQueued requirementNamingPreparationItemStatus = iota + 1
+	requirementNamingItemRunning
+	requirementNamingItemReady
+	requirementNamingItemFailed
+)
+
+type requirementNamingPreparationItem struct {
+	Status     requirementNamingPreparationItemStatus
+	Suggestion domain.RequirementAiNamingSuggestion
+	Message    string
+	Retrying   bool
+}
 
 type requirementNamingPreparationSnapshot struct {
-	Total, Completed int
-	Running, Paused  bool
-	Failures         []requirementNamingFailure
-	Retrying         map[string]bool
+	Total, Completed, Pending, Failed int
+	Running, Paused                   bool
+	Items                             map[string]requirementNamingPreparationItem
 }
+
+type requirementNamingPreparationRead func(ctx context.Context, item application.Requirement, force bool) (domain.RequirementAiNamingSuggestion, error)
 
 type requirementNamingPreparationWorker struct {
 	epoch  uint64
 	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
-	read   func(context.Context, application.Requirement) error
+	read   requirementNamingPreparationRead
 }
 
 // The queue is serial; the backend reserves another naming slot for the form.
 // Mutable preparation state is independent of both global busy and readers.
 type requirementNamingPreparationQueue struct {
-	mu          sync.Mutex
-	epoch       uint64
-	total       int
-	paused      bool
-	closed      bool
-	priority    string
-	active      string
-	pending     map[string]application.Requirement
-	order       []string
-	failed      map[string]requirementNamingFailure
-	failedItems map[string]application.Requirement
-	failedOrder []string
-	completed   map[string]bool
-	retrying    map[string]bool
-	current     *requirementNamingPreparationWorker
-	running     map[*requirementNamingPreparationWorker]struct{}
-	read        func(context.Context, application.Requirement) error
-	changed     func()
+	mu        sync.Mutex
+	epoch     uint64
+	paused    bool
+	closed    bool
+	priority  string
+	active    string
+	pending   map[string]application.Requirement
+	order     []string
+	failed    map[string]string
+	completed map[string]domain.RequirementAiNamingSuggestion
+	retrying  map[string]bool
+	current   *requirementNamingPreparationWorker
+	running   map[*requirementNamingPreparationWorker]struct{}
+	read      requirementNamingPreparationRead
+	changed   func()
 }
 
 func newRequirementNamingPreparationQueue(changed func()) *requirementNamingPreparationQueue {
@@ -61,15 +73,13 @@ func (q *requirementNamingPreparationQueue) resetLocked() {
 		q.current.cancel()
 		q.current = nil
 	}
-	q.total, q.active = 0, ""
-	q.pending, q.failed = make(map[string]application.Requirement), make(map[string]requirementNamingFailure)
-	q.failedItems = make(map[string]application.Requirement)
-	q.completed, q.retrying = make(map[string]bool), make(map[string]bool)
-	q.order, q.failedOrder = nil, nil
+	q.active = ""
+	q.pending, q.failed = make(map[string]application.Requirement), make(map[string]string)
+	q.completed, q.retrying = make(map[string]domain.RequirementAiNamingSuggestion), make(map[string]bool)
+	q.order = nil
 }
 
-func (q *requirementNamingPreparationQueue) start(items []application.Requirement, enabled bool,
-	read func(context.Context, application.Requirement) error) {
+func (q *requirementNamingPreparationQueue) start(items []application.Requirement, enabled bool, read requirementNamingPreparationRead) {
 	q.mu.Lock()
 	paused := enabled && q.paused
 	q.resetLocked()
@@ -86,15 +96,18 @@ func (q *requirementNamingPreparationQueue) start(items []application.Requiremen
 			}
 		}
 	}
-	q.total = len(q.pending)
 	q.promoteLocked(q.priority)
 	q.startWorkerLocked()
 	q.mu.Unlock()
 	q.notify()
 }
 
+func (q *requirementNamingPreparationQueue) canRunLocked() bool {
+	return len(q.order) > 0 && (!q.paused || q.retrying[q.order[0]])
+}
+
 func (q *requirementNamingPreparationQueue) startWorkerLocked() {
-	if q.closed || q.paused || q.current != nil || len(q.pending) == 0 || q.read == nil {
+	if q.closed || q.current != nil || q.read == nil || !q.canRunLocked() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -119,30 +132,29 @@ func (q *requirementNamingPreparationQueue) run(worker *requirementNamingPrepara
 	}()
 	for {
 		q.mu.Lock()
-		if worker.epoch != q.epoch || q.closed || q.paused || worker.ctx.Err() != nil || len(q.order) == 0 {
+		if worker.epoch != q.epoch || q.closed || worker.ctx.Err() != nil || !q.canRunLocked() {
 			q.mu.Unlock()
 			return
 		}
 		key := q.order[0]
 		q.order = q.order[1:]
 		item := q.pending[key]
+		force := q.retrying[key]
+		if force {
+			q.paused = false
+		}
 		delete(q.pending, key)
 		q.active = key
 		q.mu.Unlock()
 		q.notify()
-		err := worker.read(worker.ctx, item)
+		suggestion, err := worker.read(worker.ctx, item, force)
 		q.mu.Lock()
 		if worker.epoch == q.epoch && worker.ctx.Err() == nil && !q.closed {
 			if err == nil {
-				q.completed[key] = true
+				q.completed[key] = suggestion
 				delete(q.failed, key)
-				delete(q.failedItems, key)
 			} else {
-				if _, exists := q.failed[key]; !exists {
-					q.failedOrder = append(q.failedOrder, key)
-				}
-				q.failed[key] = requirementNamingFailure{Key: key, Title: item.Title, Message: requirementNamingFailureMessage(err)}
-				q.failedItems[key] = item
+				q.failed[key] = requirementNamingFailureMessage(err)
 				message := strings.ToLower(err.Error())
 				for _, systemic := range []string{"login", "auth", "登录", "认证", "找不到 codex"} {
 					q.paused = q.paused || strings.Contains(message, systemic)
@@ -159,15 +171,38 @@ func (q *requirementNamingPreparationQueue) run(worker *requirementNamingPrepara
 func (q *requirementNamingPreparationQueue) snapshot() requirementNamingPreparationSnapshot {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	result := requirementNamingPreparationSnapshot{Total: q.total, Completed: len(q.completed),
-		Running: q.current != nil, Paused: q.paused, Retrying: make(map[string]bool), Failures: []requirementNamingFailure{}}
-	for _, key := range q.failedOrder {
-		if failure, ok := q.failed[key]; ok {
-			result.Failures = append(result.Failures, failure)
+	result := requirementNamingPreparationSnapshot{
+		Pending: len(q.pending),
+		Running: q.current != nil,
+		Paused:  q.paused,
+		Items:   make(map[string]requirementNamingPreparationItem, len(q.completed)+len(q.failed)+len(q.pending)+1),
+	}
+	for key, suggestion := range q.completed {
+		result.Items[key] = requirementNamingPreparationItem{Status: requirementNamingItemReady, Suggestion: suggestion}
+	}
+	for key, message := range q.failed {
+		result.Items[key] = requirementNamingPreparationItem{
+			Status: requirementNamingItemFailed, Suggestion: q.completed[key], Message: message,
 		}
 	}
-	for key, retrying := range q.retrying {
-		result.Retrying[key] = retrying
+	for key := range q.pending {
+		result.Items[key] = requirementNamingPreparationItem{
+			Status: requirementNamingItemQueued, Suggestion: q.completed[key], Retrying: q.retrying[key],
+		}
+	}
+	if q.active != "" {
+		result.Items[q.active] = requirementNamingPreparationItem{
+			Status: requirementNamingItemRunning, Suggestion: q.completed[q.active], Retrying: q.retrying[q.active],
+		}
+	}
+	result.Total = len(result.Items)
+	for _, item := range result.Items {
+		switch item.Status {
+		case requirementNamingItemReady:
+			result.Completed++
+		case requirementNamingItemFailed:
+			result.Failed++
+		}
 	}
 	return result
 }
@@ -176,10 +211,16 @@ func (q *requirementNamingPreparationQueue) promoteLocked(key string) {
 	if _, exists := q.pending[key]; !exists {
 		return
 	}
-	for index, queued := range q.order {
-		if queued == key {
-			copy(q.order[1:index+1], q.order[:index])
-			q.order[0] = key
+	first := 0
+	if !q.retrying[key] {
+		for first < len(q.order) && q.retrying[q.order[first]] {
+			first++
+		}
+	}
+	for index := first; index < len(q.order); index++ {
+		if q.order[index] == key {
+			copy(q.order[first+1:index+1], q.order[first:index])
+			q.order[first] = key
 			return
 		}
 	}
@@ -200,27 +241,18 @@ func (q *requirementNamingPreparationQueue) setPaused(paused bool) {
 	q.notify()
 }
 
-func (q *requirementNamingPreparationQueue) retry(key string, all bool) {
+func (q *requirementNamingPreparationQueue) retry(item application.Requirement) {
+	key := requirementKey(item)
 	q.mu.Lock()
-	keys := []string{key}
-	if all {
-		keys = q.failedOrder
+	if q.closed || q.read == nil || key == q.active || q.retrying[key] {
+		q.mu.Unlock()
+		return
 	}
-	for _, candidate := range keys {
-		item, exists := q.failedItems[candidate]
-		_, pending := q.pending[candidate]
-		if !exists || candidate == q.active || pending || q.retrying[candidate] {
-			continue
-		}
-		q.pending[candidate], q.retrying[candidate] = item, true
-		q.order = append(q.order, candidate)
+	if _, pending := q.pending[key]; !pending {
+		q.order = append(q.order, key)
 	}
-	if all {
-		q.promoteLocked(q.priority)
-	} else {
-		q.promoteLocked(key)
-	}
-	q.paused = false
+	q.pending[key], q.retrying[key] = item, true
+	q.promoteLocked(key)
 	q.startWorkerLocked()
 	q.mu.Unlock()
 	q.notify()

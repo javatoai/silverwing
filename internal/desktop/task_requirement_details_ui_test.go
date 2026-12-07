@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -66,7 +67,7 @@ func TestTaskRequirementRolesMoveToRequirementDetails(t *testing.T) {
 					QCOwners: []domain.RequirementPerson{{Name: "测试同事"}}, ProductManagers: []domain.RequirementPerson{{Name: "产品同事"}},
 				}
 				s.requirementUnit.state.taskRequirementMetadata[item.id] = state
-				header := ui.NewTester(func(c *ui.Context) { s.taskHeader(c, setTheme(c, dark)) }, width, 220)
+				header := ui.NewTester(func() { s.taskHeader(setTheme(dark)) }, float32(width), 220)
 				for _, removed := range []string{"复制需求编号", "测试同事", "产品同事"} {
 					if header.HasText(removed) {
 						t.Fatalf("task header still exposes moved content %q", removed)
@@ -81,15 +82,15 @@ func TestTaskRequirementRolesMoveToRequirementDetails(t *testing.T) {
 				if err := header.Click("复制需求链接"); err != nil || header.Clipboard() != item.requirementURL {
 					t.Fatalf("task header lost complete URL copy: err=%v clipboard=%q", err, header.Clipboard())
 				}
-				taskView := ui.NewTester(func(c *ui.Context) {
-					ui.Column(c).Fill().Padding(16).Children(func() { s.taskDetails(c, setTheme(c, dark)) })
-				}, width, 720)
+				taskView := ui.NewTester(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(16)).Children(func() { s.taskDetails(setTheme(dark)) })
+				}, float32(width), 720)
 				captureDesktopTestFrame(t, taskView, fmt.Sprintf("task-detail-requirement-%d-dark-%t", width, dark))
 				reader := s.requirementReader(item.id, item.requirementURL)
 				s.updateRequirementReaderBody(reader, application.RequirementContent{Body: "## 需求正文\n\n需求真实名称与角色在此集中展示。", Complete: true})
 				s.updateRequirementReaderComments(reader, application.RequirementComments{Comments: []domain.RequirementComment{{ID: "comment", AuthorName: "需求讨论成员", CreatedAt: "2026-10-16 10:00", Content: "原有正文和评论阅读继续保留。"}}})
 				t.Cleanup(s.requirementUnit.closeRequirementReaders)
-				detail := ui.NewTester(func(c *ui.Context) { s.requirementDetails(c, setTheme(c, dark)) }, width, 720)
+				detail := ui.NewTester(func() { s.requirementDetails(setTheme(dark)) }, float32(width), 720)
 				if !detail.HasText(strings.TrimSpace(fullTitle)) || detail.HasText(item.title) || detail.HasText(item.requirementTitle) {
 					t.Fatal("requirement detail did not use the real metadata title")
 				}
@@ -121,8 +122,8 @@ func TestTaskRequirementParticipantsRejectDifferentURL(t *testing.T) {
 	state.URL += "/other"
 	state.Metadata.Participants.QCOwners = []domain.RequirementPerson{{Name: "其他需求的测试"}}
 	s.requirementUnit.state.taskRequirementMetadata[item.id] = state
-	tester := ui.NewTester(func(c *ui.Context) {
-		s.renderTaskRequirementParticipants(c, setTheme(c, false), item)
+	tester := ui.NewTester(func() {
+		s.renderTaskRequirementParticipants(setTheme(false), item)
 	}, 600, 200)
 	if tester.HasText("其他需求的测试") {
 		t.Fatal("participants from another requirement URL leaked into the detail")

@@ -6,6 +6,7 @@ import (
 	"math"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -47,28 +48,32 @@ func TestWorkspaceDirtySummaryInteractionColors(test *testing.T) {
 			if !found {
 				test.Fatal("missing local diff button")
 			}
-			tester.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+			tester.MoveTo(rect.Center())
 			assertWorkspaceControlColors(test, tester, text, palette.soft, palette.amber)
-			tester.Press(rect.X+rect.W/2, rect.Y+rect.H/2)
+			tester.PressButton(rect.Center(), 0, 1)
 			assertWorkspaceControlColors(test, tester, text, palette.selected, palette.amber)
-			tester.Release(639, 359)
+			outside := ui.Point{X: 639, Y: 359}
+			tester.MoveTo(outside)
+			tester.ReleaseButton(outside, 0)
 			state.busy = true
+			state.refreshDesktop()
 			tester.Frame()
 			rect, _ = tester.Find("本地未提交 1")
-			disabledForeground := ui.RGB(
+			disabledForeground := s.RGB(
 				uint8((int(palette.surface.R)+int(palette.muted.R))/2),
 				uint8((int(palette.surface.G)+int(palette.muted.G))/2),
 				uint8((int(palette.surface.B)+int(palette.muted.B))/2),
 			)
 			assertWorkspaceControlColors(test, tester, "本地未提交 1", palette.surface, disabledForeground)
-			tester.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
-			assertWorkspaceControlColors(test, tester, "本地未提交 1", palette.surface, disabledForeground)
-			tester.Press(rect.X+rect.W/2, rect.Y+rect.H/2)
-			assertWorkspaceControlColors(test, tester, "本地未提交 1", palette.surface, disabledForeground)
-			tester.Release(rect.X+rect.W/2, rect.Y+rect.H/2)
-			if err := tester.Click("本地未提交 1"); err != nil {
-				test.Fatal(err)
+			if button, ok := tester.AccessByRole(ui.RoleButton, text); !ok || !button.Disabled {
+				test.Fatal("busy local diff button is not disabled in the accessibility tree")
 			}
+			tester.MoveTo(rect.Center())
+			assertWorkspaceControlColors(test, tester, "本地未提交 1", palette.surface, disabledForeground)
+			tester.PressButton(rect.Center(), 0, 1)
+			assertWorkspaceControlColors(test, tester, "本地未提交 1", palette.surface, disabledForeground)
+			tester.ReleaseButton(rect.Center(), 0)
+			tester.ClickAt(rect.Center())
 			if state.workspaceUnit.state.workspaceHistory != nil {
 				test.Fatal("busy local diff button opened the review")
 			}
@@ -89,13 +94,18 @@ func TestWorkspaceDirtySummaryRefreshAndReviewFocusReturn(test *testing.T) {
 		page:     "tasks",
 		snapshot: application.Snapshot{Home: `C:\synthetic\home`},
 	}
-	tester := ui.NewTester(func(context *ui.Context) {
-		palette := setTheme(context, false)
-		ui.Column(context).Fill().Children(func() {
-			state.workspaceHealthLine(context, palette, taskItem, item, "refresh-focus")
-			state.restoreWorkspaceReviewFocus(context)
+	tester := ui.NewTester(func() {
+		palette := setTheme(false)
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+			ui.DynamicOn(state.desktopState().page.Get, func(page desktopPageKey) {
+				if page.workspaceReview != nil {
+					state.renderWorkspaceReviewPage(palette)
+					return
+				}
+				state.workspaceHealthLine(palette, taskItem, item, "refresh-focus")
+			})
 		})
-	}, 640, 160)
+	}, 640, 400)
 	assertWorkspaceControlColors(test, tester, "本地未提交 1", colors(false).amberBg, colors(false).amber)
 	if err := tester.Click("本地未提交 1"); err != nil {
 		test.Fatal(err)
@@ -114,11 +124,12 @@ func TestWorkspaceDirtySummaryRefreshAndReviewFocusReturn(test *testing.T) {
 	health := state.workspaceUnit.state.workspaceGit.health[workspaceHealthPathKey(item.Path)]
 	health.DirtyFileCount = 0
 	state.workspaceUnit.state.workspaceGit.health[workspaceHealthPathKey(item.Path)] = health
+	state.refreshDesktop()
 	tester.Frame()
 	if tester.HasText("本地未提交 1") {
 		test.Fatal("refresh retained the stale local change count")
 	}
-	tester.Move(639, 159)
+	tester.MoveTo(ui.Point{X: 639, Y: 399})
 	assertWorkspaceControlColors(test, tester, "本地未提交 0", colors(false).surface, colors(false).text)
 }
 
@@ -136,21 +147,21 @@ func workspaceDirtyColorApp(counts []int) *app {
 }
 
 func workspaceDirtyColorTester(state *app, dark bool, width int, counts []int) *ui.Tester {
-	return ui.NewTester(func(context *ui.Context) {
-		palette := setTheme(context, dark)
-		ui.Column(context).Fill().Padding(12).Gap(8).Children(func() {
+	return ui.NewTester(func() {
+		palette := setTheme(dark)
+		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Gap(8)).Children(func() {
 			for index := range counts {
 				item := application.Workspace{Path: fmt.Sprintf(`C:\synthetic\dirty-%d`, index)}
-				ui.Column(context).FillWidth().Gap(6).Padding(8).Border(1, palette.line).Radius(8).Background(palette.surface).Children(func() {
-					label(context, fmt.Sprintf("工作区 %d", index+1), 12, palette.text)
-					state.workspaceHealthLine(context, palette, task{}, item, fmt.Sprintf("dirty-%d", index))
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6), s.Padding(8), s.BorderWidth(1), s.BorderColor(palette.line), s.Radius(8), s.Background(palette.surface)).Children(func() {
+					label(fmt.Sprintf("工作区 %d", index+1), 12, palette.text)
+					state.workspaceHealthLine(palette, task{}, item, fmt.Sprintf("dirty-%d", index))
 				})
 			}
 		})
-	}, width, 360)
+	}, float32(width), 360)
 }
 
-func assertWorkspaceControlColors(test *testing.T, tester *ui.Tester, text string, background, foreground ui.Color) {
+func assertWorkspaceControlColors(test *testing.T, tester *ui.Tester, text string, background, foreground s.Color) {
 	test.Helper()
 	rect, found := tester.Find(text)
 	if !found {
@@ -168,7 +179,7 @@ func assertWorkspaceControlColors(test *testing.T, tester *ui.Tester, text strin
 	}
 }
 
-func workspaceControlHasForeground(tester *ui.Tester, rect ui.Rect, foreground ui.Color) bool {
+func workspaceControlHasForeground(tester *ui.Tester, rect ui.Rect, foreground s.Color) bool {
 	frame := tester.Image()
 	expected := color.RGBA{R: foreground.R, G: foreground.G, B: foreground.B, A: foreground.A}
 	for column := int(math.Round(float64(rect.X))) + 9; column < int(math.Round(float64(rect.X+rect.W)))-9; column++ {

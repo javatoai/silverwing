@@ -36,7 +36,7 @@ type taskServiceDialog struct {
 	open                 bool
 	kind                 taskServiceDetailKind
 	row                  *taskServiceRow
-	vertical, horizontal ui.ScrollState
+	vertical, horizontal *ui.ScrollState
 	config               taskServiceConfigView
 	edit                 taskServiceConfigEditView
 }
@@ -59,9 +59,8 @@ type taskServicesView struct {
 	hasServices               bool
 	environment               string
 	dialog                    *taskServiceDialog
-	scroll                    ui.ScrollState
-	canvas                    ui.Handle
-	layout                    taskServicesLayout
+	scroll                    *ui.ScrollState
+	canvas                    ui.Element
 }
 
 func (v *taskServicesView) documentID(key string) string {
@@ -77,13 +76,6 @@ func (v *taskServicesView) dialogScope(row *taskServiceRow) string {
 		return environment + " · " + row.name
 	}
 	return row.name + " · " + environment
-}
-
-// Bounds are committed after a native frame. A host layout change needs one
-// follow-up frame before pointer input uses the new table column positions.
-type taskServicesLayout struct {
-	windowWidth, windowHeight, paneWidth float32
-	navigationCollapsed                  bool
 }
 
 type taskServicesRequest struct {
@@ -220,7 +212,7 @@ func (s *app) ensureTaskServicesCurrent() *taskServicesView {
 		v.active = true
 		v.epoch++
 		v.environment = "uat"
-		v.scroll = ui.ScrollState{}
+		v.scroll = ui.NewScrollState()
 		s.refreshTaskServicesEnvironment(v)
 	}
 	return v
@@ -262,8 +254,15 @@ func (s *app) selectTaskServicesEnvironment(v *taskServicesView, environment str
 	}
 	s.cancelTaskServicesRequests(v)
 	v.environment = environment
-	v.scroll.Y = 0
+	if v.scroll != nil {
+		x := v.scroll.X()
+		if pendingX, _, pending := v.scroll.PendingScroll(); pending {
+			x = pendingX
+		}
+		v.scroll.ScrollTo(x, 0)
+	}
 	s.refreshTaskServicesEnvironment(v)
+	s.refreshDesktop()
 	return true
 }
 
@@ -295,6 +294,12 @@ func (s *app) leaveLinkedTaskServices() {
 	}
 }
 
+func (s *app) syncLinkedTaskServices() {
+	if v := s.taskServicesUnit.linked; v != nil && !s.taskServicesCurrent(v) {
+		s.leaveLinkedTaskServices()
+	}
+}
+
 func (s *app) taskServiceDialogCurrent(v *taskServicesView, dialog *taskServiceDialog) bool {
 	return dialog != nil && dialog.open && v != nil && v.dialog == dialog &&
 		dialog.row.environment == v.environment && s.taskServicesCurrent(v) &&
@@ -315,9 +320,10 @@ func (s *app) openTaskServiceDialog(v *taskServicesView, row *taskServiceRow, ki
 	if v.dialog != nil && v.dialog.open && v.dialog.row == row && v.dialog.kind == kind {
 		return
 	}
+	defer s.refreshDesktop()
 	s.closeTaskServiceDialog(v, v.dialog)
 	s.closeGenbuReadDialogs()
-	dialog := &taskServiceDialog{open: true, kind: kind, row: row}
+	dialog := &taskServiceDialog{open: true, kind: kind, row: row, vertical: ui.NewScrollState(), horizontal: ui.NewScrollState()}
 	v.dialog = dialog
 	switch kind {
 	case taskServicePodsDetail:
@@ -439,7 +445,10 @@ func (s *app) runTaskServiceJobWithDrop(v *taskServicesView, key string, action 
 				return
 			}
 			delete(u.jobs, key)
-			complete.Do(func() { publish(result, err) })
+			complete.Do(func() {
+				publish(result, err)
+				s.refreshDesktop()
+			})
 		})
 		select {
 		case <-done:

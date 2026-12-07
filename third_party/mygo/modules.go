@@ -69,15 +69,14 @@ func (ShellModule) TrashItem(path string) error {
 // path where it landed inside the trash directory, so an app can put it
 // back exactly. A relative path is relative to the working directory.
 //
-// It is supported on macOS only. On Windows, Linux and in browsers it
-// returns ("", ErrUnsupported): Windows's IFileOperation and Linux's
-// g_file_trash do not report the resulting path. Use TrashItem there, and
-// record the original path yourself before trashing, as Finder's "Put
-// Back" does on macOS.
+// It is supported on macOS, Windows and Linux; in browsers it returns
+// ("", ErrUnsupported).
 //
-// On macOS the returned path is where the system left the item, which may
-// not be the same name as the input: Finder renames an item that collides
-// with one already in the trash ("foo.txt" -> "foo 2.txt").
+// The returned path is where the system left the item, which may not be
+// the same name as the input: the trash renames an item that collides
+// with one already there (Finder: "foo.txt" -> "foo 2.txt"; Windows: a
+// $R file of the recycle bin; Linux: the name GIO picked in the trash's
+// files directory).
 func (ShellModule) TrashItemResult(path string) (string, error) {
 	needsApp("Shell.TrashItemResult")
 	abs, err := filepath.Abs(path)
@@ -230,6 +229,8 @@ type ClipboardModule struct{}
 var Clipboard ClipboardModule
 
 // ReadText returns the plain text on the clipboard.
+// On Windows it converts CRLF line endings to LF. Read(transfer.Text)
+// preserves the original bytes of a registered text/plain representation.
 func (ClipboardModule) ReadText() string {
 	needsApp("Clipboard.ReadText")
 	return clipboardNativeValue(func() string { return backend().Clipboard().ReadText() })
@@ -406,7 +407,7 @@ type ThemePreferences struct {
 	// straight alpha, or the zero color (A 0) where the desktop has none,
 	// as Linux desktops whose settings portal has no accent-color and
 	// browsers. Package ui's default theme already follows it; elsewhere
-	// ui.RGB(Accent.R, Accent.G, Accent.B) makes it a ui.Color.
+	// style.RGB(Accent.R, Accent.G, Accent.B) makes it a style.Color.
 	Accent color.NRGBA
 	// ReduceMotion reports that the desktop asks for less motion: macOS's
 	// Reduce Motion, Windows's animation effects and GNOME's animations
@@ -589,11 +590,11 @@ func (t *ThemeModule) apply() {
 }
 
 // SetGTKCSS styles the widgets GTK draws for the app on Linux with css, a
-// GTK 3 style sheet: the decorations GTK draws around windows, the title
-// buttons of hidden title bars (TitleBarStyle), menus and dialogs, for a
-// frame that matches the rest of the desktop, as GTK 4's flat header bars
-// and round title buttons. Pages and native UI, which MyGo draws, never
-// see it. GTK takes the sheet at the user's priority
+// GTK 4 style sheet: the decorations GTK draws around windows, the title
+// buttons of hidden title bars (TitleBarStyle, windowcontrols buttons),
+// menus and dialogs, for a frame that matches the rest of the desktop, as
+// flat header bars and round title buttons. Pages and native UI, which
+// MyGo draws, never see it. GTK takes the sheet at the user's priority
 // (GTK_STYLE_PROVIDER_PRIORITY_USER), above the theme's rules and MyGo's
 // own. A later call replaces the sheet, and "" removes it. A sheet that
 // does not parse returns GTK's error, and the sheet set before stays. On
@@ -651,9 +652,9 @@ func (b WindowButtons) Empty() bool { return len(b.Start) == 0 && len(b.End) == 
 // On macOS they are close, minimize and maximize at the start; on Windows
 // minimize, maximize and close at the end. On Linux the desktop's button
 // layout (gtk-decoration-layout) decides, as it does for the buttons of a
-// hidden title bar (TitleBarStyle): none under a Wayland compositor that
-// decorates windows itself, as tiling ones such as Hyprland and Sway,
-// which draw no buttons, and none where the user emptied the layout, as
+// hidden title bar (TitleBarStyle): none under a tiling Wayland compositor
+// that decorates windows itself, as Hyprland and Sway, which draw no
+// buttons, and none where the user emptied the layout, as
 // users of tiling window managers on X11 do. OnUpdated tells when it
 // changes. It is safe from any goroutine; like the other calls that need
 // the running app, it panics on the main goroutine before App.Run.
@@ -928,6 +929,7 @@ func NewTray(opts TrayOptions) (*Tray, error) {
 	t := &Tray{menu: opts.Menu}
 	var err error
 	onMain(func() {
+		linkTrays()
 		t.native, err = backend().NewTray(opts.ID, trayHandler{t})
 		if err != nil {
 			return
@@ -937,6 +939,9 @@ func NewTray(opts TrayOptions) (*Tray, error) {
 		}
 		if len(opts.Icon) > 0 {
 			if err = t.native.SetImage(opts.Icon, opts.IconIsTemplate); err != nil {
+				// The icon is not returned, so nothing could remove it.
+				t.native.Destroy()
+				t.native = nil
 				return
 			}
 		}
@@ -1006,6 +1011,13 @@ func (t *Tray) PopUpMenu() {
 // Bounds returns the position of the icon on screen. macOS shows a menu bar
 // item on each display: Bounds is the one the user last clicked, so a window
 // placed against it, as a flyout, goes on the display the user clicked.
+//
+// Bounds is empty where the icon has no place on screen to report: on
+// Linux, whose panels never say where their icons are, and on Windows for
+// an icon the user keeps in the notification area's overflow while that
+// flyout is closed. An empty Bounds does not mean the icon is gone: MyGo
+// adds every icon again when the notification area restarts, so don't
+// rebuild the tray on it.
 func (t *Tray) Bounds() Rectangle {
 	return onMainValue(func() Rectangle {
 		if t.native == nil {
@@ -1026,8 +1038,9 @@ func (t *Tray) Destroy() {
 }
 
 // OnClick is called when the icon is clicked and it has no menu. On Linux
-// it is the panel's activation as well: GNOME's AppIndicator extension
-// sends it for a double click, and opens the menu for a single one after
+// it is the panel's activation (StatusNotifierItem's Activate): KDE
+// Plasma, waybar and quickshell send it for a click, GNOME's AppIndicator
+// extension for a double click, opening the menu for a single one after
 // the double click time. While nothing listens the icon answers no
 // activation, so its menu still opens on the first click.
 func (t *Tray) OnClick(fn func()) func() {
@@ -1054,8 +1067,8 @@ func (t *Tray) OnRightClick(fn func()) (off func()) { return t.onRight.add(fn, f
 // bar, as AppKit tints its items (by the system's appearance, or the
 // wallpaper under a translucent menu bar), or the Windows taskbar, in
 // the system's mode, which may differ from the apps'. On Linux, where
-// AppIndicator tells nothing of the panel, it is the desktop's color
-// scheme (the settings portal's color-scheme), false without a portal.
+// panels tell nothing of their theme, it is the desktop's color scheme
+// (the settings portal's color-scheme), false without a portal.
 //
 // A template icon (TrayOptions.IconIsTemplate) follows the bar by itself:
 // Dark is for an icon in color, as one drawing its measures in theirs,
@@ -1133,6 +1146,22 @@ func NotificationsSupported() bool {
 	return onMainValue(func() bool { return backend().NotificationsSupported() })
 }
 
+// NotificationSendersSupported reports whether the running app can display
+// sender avatars via NotificationOptions.Sender (macOS communication
+// notifications). It is read-only and never requests permission or shows a
+// notification. On platforms without communication notifications it returns
+// false.
+func NotificationSendersSupported() bool {
+	needsApp("NotificationSendersSupported")
+	return onMainValue(func() bool {
+		b := backend()
+		if sb, ok := b.(interface{ NotificationSendersSupported() bool }); ok {
+			return sb.NotificationSendersSupported()
+		}
+		return notificationSendersSupported(b)
+	})
+}
+
 // WebViewAvailable reports whether the system webview is there, and so
 // whether a window showing a web page can work: WKWebView on macOS,
 // WebKitGTK on Linux, the WebView2 Runtime on Windows. A window showing
@@ -1161,6 +1190,8 @@ func NotificationsSupported() bool {
 // which leaves WebView2 out, reports false.
 func WebViewAvailable() bool { return backend().WebViewAvailable() }
 
+var notificationImagesOnce sync.Once
+
 // NewNotification creates a notification; call Show to display it.
 func NewNotification(opts NotificationOptions) *Notification {
 	id := opts.ID
@@ -1170,7 +1201,7 @@ func NewNotification(opts NotificationOptions) *Notification {
 	}
 	opts.Image = slices.Clone(opts.Image)
 	if len(opts.Image) > 0 {
-		linkNotificationImages()
+		notificationImagesOnce.Do(linkNotificationImages)
 	}
 	if opts.Sender != nil {
 		sender := *opts.Sender

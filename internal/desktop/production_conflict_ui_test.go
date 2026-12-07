@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"time"
+
 	"fmt"
 	"image/color"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"silverwing-go/internal/production"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -28,12 +31,12 @@ func TestProductionConflictDetailsAndUniformActions(t *testing.T) {
 				b.RetainedWorktrees = []string{"C:/synthetic/old workspaces/" + strings.Repeat("a", 96), "C:/synthetic/old workspaces/second"}
 				s.releaseUnit.state.production.batches[0] = b
 				s.win = &mygo.Window{}
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Row(c).Fill().AlignItems(ui.Stretch).Background(p.bg).Children(func() { s.sidebar(c, p, true); s.renderProductionPage(c, p) })
-					s.renderConfirmationDialog(c, p)
-					s.renderProductionWorktreesDialog(c, p)
-				}, width, 1300)
+				tester := ui.NewTesterWith(func() {
+					p := setTheme(dark)
+					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch), style.Background(p.bg)).Children(func() { s.sidebar(p, true); s.renderProductionPage(p) })
+					s.renderConfirmationDialog(p)
+					s.renderProductionWorktreesDialog(p)
+				}, float32(width), float32(1300), ui.TesterOptions{Now: time.Now()})
 				tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
 				if tester.HasText(b.Intent.Merge.Worktree) || tester.HasText(b.RetainedWorktrees[0]) || tester.HasText(b.Intent.Merge.Conflicts[0]) {
 					t.Fatal("technical details should start collapsed")
@@ -65,8 +68,8 @@ func TestProductionConflictDetailsAndUniformActions(t *testing.T) {
 				if !ok || files.H <= 0 || files.H > 200 || files.X+files.W > float32(width) || !tester.HasText(b.Intent.Merge.Worktree) {
 					t.Fatalf("expanded file area is missing or unbounded: %+v", files)
 				}
-				tester.Move(files.X+files.W/2, files.Y+files.H/2)
-				tester.Scroll(files.X+files.W/2, files.Y+files.H/2, 0, 4000)
+				tester.MoveTo(ui.Point{X: files.X + files.W/2, Y: files.Y + files.H/2})
+				tester.Scroll(ui.Point{X: files.X + files.W/2, Y: files.Y + files.H/2}, 0, 4000)
 				last, found := tester.Find(b.Intent.Merge.Conflicts[23])
 				files, _ = tester.Find("冲突文件列表")
 				if !found || last.Y < files.Y || last.Y+last.H > files.Y+files.H+1 {
@@ -96,6 +99,7 @@ func TestProductionConflictDetailsAndUniformActions(t *testing.T) {
 					t.Fatal("keyboard could not collapse conflict details")
 				}
 				s.openProductionWorktrees(v, b)
+				s.publishProductionPresentation()
 				tester.Frame()
 				if !tester.HasText(b.RetainedWorktrees[0]) || !tester.HasText(b.RetainedWorktrees[1]) {
 					t.Fatal("retained workspace paths cannot be inspected")
@@ -196,6 +200,7 @@ func TestProductionConflictBuildReasonAndFailureFeedback(t *testing.T) {
 			t.Fatal("current conflict hid the previous Tag build result")
 		}
 		v.Busy, v.ActiveAction = true, "production.abort-merge"
+		s.publishProductionPresentation()
 		tester.Frame()
 		if !tester.HasText("正在撤回合并…") || !tester.HasText("请等待当前合并撤回完成。") {
 			t.Fatal("aborting operation still presented as an idle conflict")

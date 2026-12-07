@@ -8,6 +8,7 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -57,11 +58,11 @@ func TestMarkdownCommentImageViewerClosesOnRequirementSelection(t *testing.T) {
 	}
 	currentTab := s.tab
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill().Children(func() {
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			for _, item := range s.requirementUnit.state.requirements {
-				s.requirementListItem(c, p, item, true)
+				s.requirementListItem(p, item, true)
 			}
 		})
 	}, 640, 320)

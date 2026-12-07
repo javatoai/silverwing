@@ -267,7 +267,7 @@ func (a *App) RequireOptionalCLI(ctx context.Context, tool string) error {
 	case status.Ready():
 		return nil
 	case status.Phase == OptionalCLIDisabled:
-		return fmt.Errorf("%s CLI 未启用，请在「工具与连接 → 命令行与账号」中启用", optionalCLIName(tool))
+		return fmt.Errorf("%s CLI 未启用，请在「设置 → 命令行与账号」中启用", optionalCLIName(tool))
 	case status.Error != "":
 		return fmt.Errorf("%s CLI 不可用：%s", optionalCLIName(tool), status.Error)
 	default:

@@ -11,9 +11,18 @@ func newBackend() platform.Backend { return darwin.New() }
 
 func enableNotificationSenders() { darwin.EnableNotificationSenders() }
 
+func notificationSendersSupported(b platform.Backend) bool {
+	db, ok := b.(*darwin.Backend)
+	return ok && darwin.NotificationSendersSupported(db)
+}
+
 func linkNotificationImages() { darwin.LinkNotificationImages() }
 
 func linkContentRules() { darwin.LinkContentRules() }
+
+func linkDownloadControls(progress platform.DownloadProgress) func(platform.Page, string, string, platform.DownloadAction) error {
+	return darwin.LinkDownloadControls(progress)
+}
 
 func linkNowPlaying() { darwin.LinkNowPlaying() }
 

@@ -1,72 +1,71 @@
 package desktop
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
-func settingsCard(c *ui.Context, p palette, title, description string, children func()) {
-	settingsCardWithActions(c, p, title, description, nil, children)
+func settingsCard(p palette, title, description string, children func()) {
+	settingsCardWithActions(p, title, description, nil, children)
 }
 
-func settingsCardWithActions(c *ui.Context, p palette, title, description string, headerActions, children func()) {
-	settingsCardLayout(c, p, title, description, headerActions, children, false)
+func settingsCardWithActions(p palette, title, description string, headerActions, children func()) {
+	settingsCardLayout(p, title, description, headerActions, children, false)
 }
 
 // Task Codex views also use settingsCard. Opt settings pages in explicitly so
 // their compact help never changes task content or its original descriptions.
-func settingsHelpCard(c *ui.Context, p palette, title, description string, children func()) {
-	settingsHelpCardWithActions(c, p, title, description, nil, children)
+func settingsHelpCard(p palette, title, description string, children func()) {
+	settingsHelpCardWithActions(p, title, description, nil, children)
 }
 
-func settingsHelpCardWithActions(c *ui.Context, p palette, title, description string, headerActions, children func()) {
-	settingsCardLayout(c, p, title, description, headerActions, children, true)
+func settingsHelpCardWithActions(p palette, title, description string, headerActions, children func()) {
+	settingsCardLayout(p, title, description, headerActions, children, true)
 }
 
-func settingsCardLayout(c *ui.Context, p palette, title, description string, headerActions, children func(), compactHelp bool) {
-	ui.Column(c).FillWidth().Padding(16).Gap(12).Background(p.surface).Border(1, p.line).Radius(12).Children(func() {
+func settingsCardLayout(p palette, title, description string, headerActions, children func(), compactHelp bool) {
+	ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(12), s.Background(p.surface), s.BorderWidth(1), s.BorderColor(p.line), s.Radius(12)).Children(func() {
 		hasHeading := title != "" || description != ""
 		heading := func() {
 			if compactHelp {
-				settingsHelpLabel(c, p, title, description, 14, 600)
+				settingsHelpLabel(p, title, description, 14, 600)
 				return
 			}
 			if title != "" {
-				label(c, title, 14, p.text).FontWeight(600).Wrap()
+				label(title, 14, p.text).Style(s.FontWeight(600), s.Wrap(true))
 			}
 			if description != "" {
-				label(c, description, 11, p.muted).LineHeight(1.45).Wrap()
+				label(description, 11, p.muted).Style(s.LineHeight(1.45), s.Wrap(true))
 			}
 		}
 		if hasHeading && headerActions == nil {
-			ui.Column(c).Gap(4).Children(heading)
+			ui.Column().Style(s.Gap(4)).Children(heading)
 		} else if hasHeading || headerActions != nil {
-			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Start).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Start)).Children(func() {
 				if hasHeading {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(heading)
+					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(heading)
 				} else {
-					ui.Spacer(c)
+					ui.Spacer()
 				}
-				ui.Box(c).Shrink(0).Children(headerActions)
+				ui.Box().Style(s.NoShrink(true)).Children(headerActions)
 			})
 		}
 		if hasHeading || headerActions != nil {
-			ui.Divider(c)
+			ui.Divider()
 		}
 		children()
 	})
 }
 
-func settingsCardAction(c *ui.Context, p palette, key, image, text string) bool {
-	button := ui.ButtonBase(c.Key(key)).Row().Shrink(0).Height(28).Padding(0, 10).Gap(5).
-		AlignItems(ui.Center).Radius(8).Border(1, p.line).Background(p.surface).Label(text).FocusRing(true)
-	if button.Hovered() {
-		button.Background(p.soft)
-	}
-	button.Children(func() {
+func settingsCardAction(p palette, key, image, text string) ui.Element {
+	return ui.ButtonBase().Key(key).Style(s.Direction(s.Horizontal), s.NoShrink(true), s.Height(28), s.Padding(0, 10), s.Gap(5),
+		s.Align(s.Center), s.Radius(8), s.BorderWidth(1), s.BorderColor(p.line), s.Background(p.surface), s.Hover(s.Background(p.soft))).
+		Label(text).FocusRing(true).Children(func() {
 		if image != "" {
-			icon(c, image, 14, p.text)
+			icon(image, 14, p.text)
 		}
-		label(c, text, 12, p.text).NoWrap()
+		label(text, 12, p.text).Style(s.NoWrap(true))
 	})
-	return button.Clicked()
 }
 
 var settingsAppearanceIcon = func() *ui.SVG {
@@ -77,19 +76,19 @@ var settingsAppearanceIcon = func() *ui.SVG {
 	return icon
 }()
 
-func settingsAppearanceCard(c *ui.Context, p palette, children func()) {
-	ui.Column(c).FillWidth().Padding(20).Gap(12).Background(p.surface).Border(1, p.line).Radius(12).Children(func() {
-		ui.Row(c).Gap(11).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Width(38).Height(38).Radius(10).Background(p.selected).Center().Children(func() {
-				ui.Icon(c, settingsAppearanceIcon).Width(20).Height(20).Shrink(0).TextColor(p.blue)
+func settingsAppearanceCard(p palette, children func()) {
+	ui.Column().Style(s.Width(s.Fill), s.Padding(20), s.Gap(12), s.Background(p.surface), s.BorderWidth(1), s.BorderColor(p.line), s.Radius(12)).Children(func() {
+		ui.Row().Style(s.Gap(11), s.Align(s.Center)).Children(func() {
+			ui.Box().Style(s.Width(38), s.Height(38), s.Radius(10), s.Background(p.selected), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+				ui.Icon(settingsAppearanceIcon).Style(s.Width(20), s.Height(20), s.NoShrink(true), s.TextColor(p.blue))
 			})
-			label(c, "外观", 16, p.text).FontWeight(600)
+			label("外观", 16, p.text).Style(s.FontWeight(600))
 		})
-		ui.Divider(c)
+		ui.Divider()
 		children()
 	})
 }
 
-func settingsMuted(c *ui.Context, p palette, text string) {
-	label(c, text, 11, p.muted).LineHeight(1.45)
+func settingsMuted(p palette, text string) {
+	label(text, 11, p.muted).Style(s.LineHeight(1.45))
 }

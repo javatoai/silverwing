@@ -4,21 +4,21 @@ import (
 	"encoding/json"
 	"strconv"
 
-	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 )
 
-func (s *app) settingsOptionalCLISwitch(c *ui.Context, p palette, tool, title string, enabled bool) {
+func (s *app) settingsOptionalCLISwitch(p palette, tool, title string) {
 	key := "optional-cli-" + tool
-	value, pending := s.settingsConfigSwitchInput(key, enabled)
-	settingsConfigSwitchRow(c, p, key, "启用 "+title, "发送飞书消息。", value, pending || s.busy, func() {
-		s.saveSettingsConfigFields(application.ConfigFieldsUpdate{ObjectFields: map[string]map[string]json.RawMessage{
-			"optionalCLIs": {tool: json.RawMessage(strconv.FormatBool(*value))},
-		}})
+	settingsSwitchRowWithControl(p, "启用 "+title, "发送飞书消息。", func() {
+		s.settingsBoundSwitchControl(key, "启用 "+title, false, func() bool { return s.optionalCLIScope(tool).enabled }, func(value bool) {
+			s.saveSettingsConfigFields(application.ConfigFieldsUpdate{ObjectFields: map[string]map[string]json.RawMessage{
+				"optionalCLIs": {tool: json.RawMessage(strconv.FormatBool(value))},
+			}})
+		}).Disabled(func() bool { s.observeSettingsView(); return s.busy })
 	})
 }
 
-func (s *app) settingsOptionalCLIStatus(c *ui.Context, p palette, tool string) {
+func (s *app) settingsOptionalCLIStatus(p palette, tool string) {
 	status := s.optionalCLIStatus(tool)
 	state, color := "检测中…", p.muted
 	switch status.Phase {
@@ -29,14 +29,14 @@ func (s *app) settingsOptionalCLIStatus(c *ui.Context, p palette, tool string) {
 	case application.OptionalCLIDisabled:
 		state = "已停用"
 	}
-	settingsToolStatusRow(c, p, "命令状态", state, color)
+	settingsToolStatusRow(p, "命令状态", state, color)
 	if status.Version != "" {
-		settingsToolStatusRow(c, p, "版本", status.Version, p.text)
+		settingsToolStatusRow(p, "版本", status.Version, p.text)
 	}
 	if status.Source != "" {
-		settingsToolStatusRow(c, p, "来源", cliStatusSourceLabel(status.Source), p.text)
+		settingsToolStatusRow(p, "来源", cliStatusSourceLabel(status.Source), p.text)
 	}
 	if status.Error != "" {
-		settingsToolStatusRow(c, p, "检测错误", status.Error, p.amber)
+		settingsToolStatusRow(p, "检测错误", status.Error, p.amber)
 	}
 }

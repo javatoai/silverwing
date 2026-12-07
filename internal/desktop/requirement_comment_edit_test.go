@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -119,12 +120,12 @@ func TestCommentEditorNativeLayoutConflictPendingAndEscape(t *testing.T) {
 						state.operation = "publish"
 						state.progress = domain.CommentPublishProgress{Stage: "上传图片", Completed: 1, Total: 3}
 					}
-					tester := ui.NewTester(func(c *ui.Context) {
-						p := setTheme(c, dark)
-						ui.Column(c).Fill().Background(p.bg)
-						s.renderRequirementCommentComposer(c, p)
-						s.renderConfirmationDialog(c, p)
-					}, width, 900)
+					tester := ui.NewTester(func() {
+						p := setTheme(dark)
+						ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.bg))
+						s.renderRequirementCommentComposer(p)
+						s.renderConfirmationDialog(p)
+					}, float32(width), 900)
 					for _, text := range []string{"编辑评论", "添加图片", "粘贴截图", "添加附件"} {
 						if !tester.HasText(text) {
 							t.Fatal("missing", text)
@@ -173,15 +174,16 @@ func TestCommentEditorConfirmationCancelAndReload(t *testing.T) {
 	state.body = "本地修改"
 	state.draft.Content = state.body
 	state.draft.Edit.Conflict = true
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill()
-		s.renderRequirementCommentComposer(c, p)
-		s.renderConfirmationDialog(c, p)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
+		s.renderRequirementCommentComposer(p)
+		s.renderConfirmationDialog(p)
 	}, 960, 900)
 	if err := tester.Click("放弃修改"); err != nil {
 		t.Fatal(err)
 	}
+	s.publishConfirmationDialog()
 	tester.Frame()
 	if !tester.Focused("取消") {
 		t.Fatal("discard confirmation did not focus cancel")
@@ -193,6 +195,10 @@ func TestCommentEditorConfirmationCancelAndReload(t *testing.T) {
 	if err := tester.Click("重新载入原评论"); err != nil {
 		t.Fatal(err)
 	}
+	if s.confirmationDialog == nil {
+		t.Fatalf("reload did not request confirmation: running=%t dirty=%t busy=%t operation=%q", state.running, state.dirty, s.settingsUnit.state.settingsPickerBusy, state.operation)
+	}
+	s.publishConfirmationDialog()
 	tester.Frame()
 	if err := tester.Click("重新载入"); err != nil {
 		t.Fatal(err)
@@ -226,11 +232,9 @@ func TestCommentCardsOfferEditForOtherAuthorsAndReplies(t *testing.T) {
 				reader := s.requirementReader(taskID, creation.url)
 				parent := "other-comment"
 				s.updateRequirementReaderComments(reader, application.RequirementComments{Comments: []domain.RequirementComment{{ID: "other-comment", AuthorKey: "other", Content: "他人评论"}, {ID: "reply-comment", AuthorKey: "another", Content: "回复正文", ParentID: &parent}, {Content: "没有编号"}}})
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, false)
-					s.beginOverflowMenuFrame()
-					ui.Column(c).Fill().Children(func() { s.renderRequirementCommentList(c, p, reader) })
-					s.endOverflowMenuFrame()
+				tester := ui.NewTester(func() {
+					p := setTheme(false)
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderRequirementCommentList(p, reader) })
 				}, 960, 900)
 				if err := tester.Click("评论操作 " + id); err != nil {
 					t.Fatal(err)
@@ -265,17 +269,16 @@ func TestCommentEditorExistingImageTopLayerZoomAndEscape(t *testing.T) {
 				state.draft.Content = state.body
 				state.draft.Images = []domain.CommentDraftAsset{{ID: "original", Name: "原图.png", OriginalURL: originalURL, LocalPath: path}}
 				bitmap := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 320, 180)))
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Column(c).Fill().Background(p.bg)
-					s.renderMarkdownBitmapViewer(c, p)
+				seedMarkdownReadyImages(t, s, s.ensureCommentMarkdownEditor(state), bitmap)
+				tester := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.bg))
+					s.renderMarkdownBitmapViewer(p)
 					s.observeRequirementCommentComposers()
-					s.renderRequirementCommentComposer(c, p)
-					s.renderCommentDraftBitmapViewer(c, p)
-					s.renderConfirmationDialog(c, p)
-				}, width, 900)
-				seedMarkdownReadyImages(t, s, state.markdown, bitmap)
-				tester.Frame()
+					s.renderRequirementCommentComposer(p)
+					s.renderCommentDraftBitmapViewer(p)
+					s.renderConfirmationDialog(p)
+				}, float32(width), 900)
 				if !tester.HasText("图片前文") || !tester.HasText("图片后文") {
 					t.Fatal("image positions lost in preview")
 				}
@@ -290,13 +293,14 @@ func TestCommentEditorExistingImageTopLayerZoomAndEscape(t *testing.T) {
 				viewer.media.imageExpandedLoading = false
 				viewer.media.imageExpandedError = ""
 				viewer.media.imageInfo.Width, viewer.media.imageInfo.Height = 320, 180
+				s.refreshDesktop()
 				tester.Frame()
 				canvas, ok := tester.Find("图片画布")
 				if !ok {
 					t.Fatal("no image canvas")
 				}
 				zoom := viewer.media.imageZoom
-				tester.Scroll(canvas.X+canvas.W/2, canvas.Y+canvas.H/2, 0, -120)
+				tester.Scroll(ui.Point{X: canvas.X + canvas.W/2, Y: canvas.Y + canvas.H/2}, 0, -120)
 				if viewer.media.imageZoom <= zoom {
 					t.Fatal("edit image wheel zoom did not work")
 				}

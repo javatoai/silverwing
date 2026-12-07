@@ -12,6 +12,7 @@ import (
 	"silverwing-go/internal/editor"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,10 +22,13 @@ const (
 )
 
 type csvSelectionState struct {
-	identity                string
 	anchorRow, anchorColumn int
 	extentRow, extentColumn int
 	dragging                bool
+}
+
+func emptyCSVSelection() csvSelectionState {
+	return csvSelectionState{anchorRow: -1, anchorColumn: -1, extentRow: -1, extentColumn: -1}
 }
 
 func (s *app) prepareDocumentFind() {
@@ -99,44 +103,57 @@ func (f *documentFindState) preparePreview(path, kind, source string) {
 	f.syntaxKey, f.syntaxText, f.syntaxSpans = "", "", nil
 }
 
-func (s *app) renderDocumentFindBar(c *ui.Context, p palette) {
-	if s.materialsTextPreviewVisible() || s.materialsTextEditingVisible() {
-		return
-	}
-	f := s.ensureDocumentFindState()
-	if !s.materialsUnit.state.documentFindOpen {
-		return
-	}
-	pdf := s.currentPDFDocumentFind()
-	count, status := len(f.hits), documentFindStatus(f)
-	if pdf != nil {
-		count, status = len(pdf.searchResults), pdfDocumentFindStatus(pdf)
-	}
-	ui.Row(c).Height(38).Shrink(0).Padding(0, 12).Gap(7).Background(p.soft).AlignItems(ui.Center).Children(func() {
-		input := ui.TextInput(c.Key("document-find-input"), &s.materialsUnit.state.documentSearch).Grow(1).MinWidth(90).MaxWidth(250).Height(30).Placeholder("查找正文").Label("查找正文").Bind(&f.focus)
-		input.OnChange(func() {
-			if pdf != nil {
-				s.changePDFDocumentFindQuery(pdf, s.materialsUnit.state.documentSearch)
-				return
+func (s *app) renderDocumentFindBar(p palette) {
+	changes := s.desktopState().changes
+	ui.Show(func() bool {
+		changes.Get()
+		return s.materialsUnit.state.documentFindOpen && !s.materialsTextPreviewVisible() && !s.materialsTextEditingVisible()
+	}, func() {
+		f := s.ensureDocumentFindState()
+		query := ui.NewSignal(s.materialsUnit.state.documentSearch)
+		status := func() string {
+			changes.Get()
+			if pdf := s.currentPDFDocumentFind(); pdf != nil {
+				return pdfDocumentFindStatus(pdf)
 			}
-			f.set(f.identity, s.materialsUnit.state.documentSearch, f.blocks)
+			return documentFindStatus(f)
+		}
+		disabled := func() bool {
+			changes.Get()
+			f.revision()
+			if pdf := s.currentPDFDocumentFind(); pdf != nil {
+				return len(pdf.searchResults) == 0
+			}
+			return len(f.hits) == 0
+		}
+		ui.Row().Style(style.Height(38), style.NoShrink(true), style.Padding(0, 12), style.Gap(7),
+			style.Background(p.soft), style.Align(style.Center),
+		).Children(func() {
+			input := ui.TextInput(query).Placeholder("查找正文")
+			input.Element.Key("document-find-input").Style(style.Grow(1), style.MinWidth(90), style.MaxWidth(250), style.Height(30)).
+				Label("查找正文")
+			f.bindField(input)
+			input.OnChange(func() {
+				s.materialsUnit.state.documentSearch = query.Peek()
+				if pdf := s.currentPDFDocumentFind(); pdf != nil {
+					s.changePDFDocumentFindQuery(pdf, query.Peek())
+				} else {
+					f.set(f.identity, query.Peek(), f.blocks)
+				}
+				s.refreshDesktop()
+			}).OnSubmit(func() { s.moveDocumentFind(1) })
+			input.OnShortcut(0, ui.KeyEscape, s.closeDocumentFind)
+			iconButton("document-find-previous", "chevron-left", "上一个结果 · Shift+F3", p).Disabled(disabled).
+				OnClick(func() { s.moveDocumentFind(-1) })
+			iconButton("document-find-next", "chevron", "下一个结果 · F3", p).Disabled(disabled).
+				OnClick(func() { s.moveDocumentFind(1) })
+			ui.Text(status).Style(style.FontSize(11), style.TextColor(p.muted), style.NoWrap(true))
+			ui.Show(func() bool { f.revision(); return f.truncated }, func() {
+				label("仅统计前 10,000 处", 10, p.amber).Style(style.NoWrap(true))
+			})
+			ui.Spacer()
+			iconButton("document-find-close", "close", "关闭查找", p).OnClick(s.closeDocumentFind)
 		})
-		input.OnSubmit(func() { s.moveDocumentFind(1) })
-		input.OnShortcut(0, ui.KeyEscape, func() { s.closeDocumentFind() })
-		if iconButtonDisabled(c, "document-find-previous", "chevron-left", "上一个结果 · Shift+F3", p, count == 0).Clicked() {
-			s.moveDocumentFind(-1)
-		}
-		if iconButtonDisabled(c, "document-find-next", "chevron", "下一个结果 · F3", p, count == 0).Clicked() {
-			s.moveDocumentFind(1)
-		}
-		label(c, status, 11, p.muted).NoWrap()
-		if f.truncated {
-			label(c, "仅统计前 10,000 处", 10, p.amber).NoWrap()
-		}
-		ui.Spacer(c)
-		if iconButton(c, "document-find-close", "close", "关闭查找", p).Clicked() {
-			s.closeDocumentFind()
-		}
 	})
 }
 
@@ -202,122 +219,110 @@ func parseCSVDocument(source string) ([][]string, error) {
 
 func csvFindKey(row, column int) string { return fmt.Sprintf("csv:%d:%d", row, column) }
 
-func (s *app) renderCSVPreview(c *ui.Context, p palette, source string) {
-	f := s.ensureDocumentFindState()
-	rows, parseErr := f.csvRows, f.csvErr
-	if f.previewSource != source {
-		var err error
-		rows, err = parseCSVDocument(source)
-		parseErr = ""
-		if err != nil {
-			parseErr = err.Error()
-		}
-	}
-	if parseErr != "" {
-		s.renderDetectedMaterialsText(c, p)
+func (s *app) renderCSVPreview(p palette, source string) {
+	c := ui.Current()
+	find := s.ensureDocumentFindState()
+	find.preparePreview(s.materialsUnit.state.documentPath, s.materialsUnit.state.documentKind, source)
+	rows := find.csvRows
+	if find.csvErr != "" {
+		s.renderDetectedMaterialsText(p)
 		return
 	}
-	if len(rows) == 0 {
+	columns := 0
+	for _, row := range rows {
+		columns = max(columns, len(row))
+	}
+	if columns == 0 {
 		return
 	}
-	ui.ScrollHorizontal(c).TrackScroll(s.readingScrollState("csv-horizontal")).FillWidth().Children(func() {
-		cacheIdentity := fmt.Sprintf("%s\x00%s\x00%d\x00%d", s.materialsUnit.state.documentPath, source, len(rows), len(rows[0]))
-		root := ui.Column(c).Key("csv-grid-" + filepath.Clean(s.materialsUnit.state.documentPath))
-		selection := ui.Local(root, "selection", func() csvSelectionState {
-			return csvSelectionState{anchorRow: -1, anchorColumn: -1, extentRow: -1, extentColumn: -1}
-		})
-		if selection.identity != cacheIdentity {
-			*selection = csvSelectionState{identity: cacheIdentity, anchorRow: -1, anchorColumn: -1, extentRow: -1, extentColumn: -1}
-		}
-		columns := 0
-		for _, row := range rows {
-			columns = maxInt(columns, len(row))
-		}
-		if columns < 1 {
-			return
-		}
-		inside := root.HandleInput(func(event ui.InputEvent) bool {
-			cellAt := func(x, y float32) (int, int) {
-				// Input coordinates are already relative to the scrolled grid.
-				// Persisted reading state is optional and must not be dereferenced.
-				row := int(maxFloat32(y, 0) / csvPreviewRowHeight)
-				column := int(maxFloat32(x, 0) / csvPreviewCellWidth)
-				return minInt(row, len(rows)-1), minInt(column, columns-1)
+
+	scroll := s.readingScrollState("csv-horizontal")
+	s.watchReadingScroll(scroll)
+	ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill)).TrackScroll(scroll).Children(func() {
+		selection := ui.NewSignal(emptyCSVSelection())
+		copySelection := func() {
+			current := selection.Peek()
+			if csvSelectionValid(current) {
+				s.copyTextToClipboard(c, csvSelectedFragment(rows, current), "")
 			}
-			switch event.Kind {
-			case ui.InputPointerDown:
-				if event.Button != 0 {
+		}
+		root := ui.Column().Key("csv-grid-"+filepath.Clean(s.materialsUnit.state.documentPath)).
+			Style(style.Width(float32(columns)*csvPreviewCellWidth), style.NoShrink(true)).
+			Focusable().
+			OnPointer(func(event ui.PointerEvent) {
+				current := selection.Peek()
+				// The event position is already in the scrolled grid's local coordinates.
+				row := min(int(max(event.Y, 0)/csvPreviewRowHeight), len(rows)-1)
+				column := min(int(max(event.X, 0)/csvPreviewCellWidth), columns-1)
+				switch event.Kind {
+				case ui.PointerPress:
+					if event.Button != 0 {
+						return
+					}
+					current = csvSelectionState{anchorRow: row, anchorColumn: column, extentRow: row, extentColumn: column, dragging: true}
+				case ui.PointerMove, ui.PointerRelease:
+					if !current.dragging || event.Button != 0 {
+						return
+					}
+					current.extentRow, current.extentColumn = row, column
+					current.dragging = event.Kind != ui.PointerRelease
+				case ui.PointerCancel:
+					current.dragging = false
+				}
+				selection.Set(current)
+			}).
+			OnKey(func(event ui.KeyEvent) bool {
+				switch {
+				case event.Key == ui.KeyC && event.Mods&(ui.Ctrl|ui.Super) != 0:
+					copySelection()
+					return true
+				case event.Key == ui.KeyEscape && csvSelectionValid(selection.Peek()):
+					selection.Set(emptyCSVSelection())
+					return true
+				}
+				return false
+			}).
+			OnEditCommand(func(name string, run bool) bool {
+				if name != "copy" || !csvSelectionValid(selection.Peek()) {
 					return false
 				}
-				row, column := cellAt(event.X, event.Y)
-				selection.anchorRow, selection.anchorColumn = row, column
-				selection.extentRow, selection.extentColumn = row, column
-				selection.dragging = true
-				// The native pointer dispatcher focuses this Focusable grid before
-				// delivering input; the build-only root Element is expired here.
+				if run {
+					copySelection()
+				}
 				return true
-			case ui.InputPointerMove:
-				if selection.dragging {
-					row, column := cellAt(event.X, event.Y)
-					selection.extentRow, selection.extentColumn = row, column
-					return true
-				}
-			case ui.InputPointerUp:
-				if selection.dragging {
-					row, column := cellAt(event.X, event.Y)
-					selection.extentRow, selection.extentColumn = row, column
-					selection.dragging = false
-					return true
-				}
-			case ui.InputKeyDown:
-				if (event.Mods&ui.Ctrl != 0 || event.Mods&ui.Super != 0) && event.Key == ui.KeyC {
-					if csvSelectionValid(*selection) {
-						s.copyTextToClipboard(c.Services(), csvSelectedFragment(rows, *selection), "")
-					}
-					return true
-				}
-				if event.Key == ui.KeyEscape && csvSelectionValid(*selection) {
-					selection.anchorRow, selection.anchorColumn = -1, -1
-					selection.extentRow, selection.extentColumn = -1, -1
-					return true
-				}
-			}
-			return false
-		})
-		inside.Focusable().ContextMenu(func(menu *ui.Menu) {
-			if menu.Item("复制").Disabled(!csvSelectionValid(*selection)).Chosen() {
-				s.copyTextToClipboard(c.Services(), csvSelectedFragment(rows, *selection), "")
-			}
-		})
-		inside.FillWidth().Children(func() {
+			}).
+			ContextMenu(func(menu *ui.Menu) {
+				menu.Item("复制").Disabled(!csvSelectionValid(selection.Peek())).OnClick(copySelection)
+			})
+		root.Children(func() {
 			for rowIndex, row := range rows {
-				line := ui.Row(c).Height(csvPreviewRowHeight).Shrink(0).Gap(0)
-				line.Children(func() {
+				ui.Row().Style(style.Height(csvPreviewRowHeight), style.NoShrink(true), style.Gap(0)).Children(func() {
 					for column := 0; column < columns; column++ {
 						value := ""
 						if column < len(row) {
 							value = row[column]
 						}
-						selected := csvCellSelected(*selection, rowIndex, column)
-						cell := ui.Box(c).Width(csvPreviewCellWidth).Height(csvPreviewRowHeight).Padding(8, 10).Border(1, p.line)
-						if selected {
-							cell.Background(p.selected)
-						}
+						key := csvFindKey(rowIndex, column)
+						cell := ui.Box().Style(
+							style.Width(csvPreviewCellWidth), style.Height(csvPreviewRowHeight), style.NoShrink(true),
+							style.Padding(8, 10), style.BorderWidth(1), style.BorderColor(p.line),
+							style.When(func() bool { return csvCellSelected(selection.Get(), rowIndex, column) }, style.Background(p.selected)),
+						)
 						cell.Children(func() {
-							color := p.text
+							content := ui.Spans(func() []ui.Span {
+								spans := find.spans(key, value, 0, p.text, nil)
+								if len(spans) == 0 {
+									return []ui.Span{{Text: " "}}
+								}
+								return spans
+							}).Style(style.Width(style.Fill), style.FontSize(11), style.SingleLine(true))
 							if rowIndex == 0 {
-								color = p.text
+								content.Style(style.FontWeight(600))
 							}
-							spans := f.spans(csvFindKey(rowIndex, column), value, 0, color, nil)
-							if len(spans) == 0 {
-								spans = []ui.Span{{Text: " "}}
-							}
-							text := ui.RichText(c, spans...).FillWidth().FontSize(11).SingleLine()
-							if rowIndex == 0 {
-								text.FontWeight(600)
-							}
-							if f.shouldReveal(csvFindKey(rowIndex, column)) {
-								cell.ScrollIntoView()
+						})
+						ui.Watch(find.revision, func(_, _ uint64) {
+							if find.shouldReveal(key) {
+								cell.ScrollIntoView(ui.ScrollIntoViewOptions{})
 							}
 						})
 					}
@@ -733,7 +738,7 @@ func markdownTableFindKey(partID uint64, row, column int) string {
 	return fmt.Sprintf("markdown-table:%d:%d:%d", partID, row, column)
 }
 
-func renderMarkdownCodeSearch(c *ui.Context, f *documentFindState, p palette, partID uint64, content string, zoom float32) {
+func renderMarkdownCodeSearch(f *documentFindState, p palette, partID uint64, content string, zoom float32) {
 	key := markdownCodeFindKey(partID)
 	offset := 0
 	for offset < len(content) {
@@ -748,14 +753,19 @@ func renderMarkdownCodeSearch(c *ui.Context, f *documentFindState, p palette, pa
 			lineEnd--
 		}
 		line := content[offset:lineEnd]
-		spans := f.spans(key, line, offset, p.text, nil)
-		if len(spans) == 0 {
-			spans = []ui.Span{{Text: " "}}
-		}
-		e := ui.RichText(c, spans...).FillWidth().Font("Consolas, monospace").FontSize(scaleMarkdownSize(14, zoom)).LineHeight(1.5).NoWrap().Selectable()
-		if f.shouldRevealRange(key, offset, maxInt(offset+1, lineEnd)) {
-			e.ScrollIntoView()
-		}
+		lineOffset, revealEnd := offset, max(offset+1, lineEnd)
+		e := ui.Spans(func() []ui.Span {
+			spans := f.spans(key, line, lineOffset, p.text, nil)
+			if len(spans) == 0 {
+				return []ui.Span{{Text: " "}}
+			}
+			return spans
+		}).Style(style.Width(style.Fill), style.Font("Consolas, monospace"), style.FontSize(scaleMarkdownSize(14, zoom)), style.LineHeight(1.5), style.NoWrap(true)).Selectable()
+		ui.Watch(f.revision, func(_, _ uint64) {
+			if f.shouldRevealRange(key, lineOffset, revealEnd) {
+				e.ScrollIntoView(ui.ScrollIntoViewOptions{})
+			}
+		})
 		if end == len(content) {
 			break
 		}

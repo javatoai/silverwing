@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 )
 
@@ -21,6 +22,7 @@ const (
 // form/module that issued the request, even when the user switches forms while
 // repository.choices is in flight.
 type taskRepositoryPickerState struct {
+	viewRevision                 *ui.Signal[uint64]
 	repositoryID, repositoryRoot string
 	branchOpen, remoteOpen       bool
 	query                        string
@@ -48,6 +50,12 @@ type taskRepositoryChoiceRequest struct {
 	serviceID, moduleID  string
 	repositoryID, remote string
 	requestKey           string
+}
+
+func (p *taskRepositoryPickerState) publishView() {
+	if p.viewRevision != nil {
+		p.viewRevision.Update(func(value uint64) uint64 { return value + 1 })
+	}
 }
 
 func (p *taskRepositoryPickerState) ensureMaps() {
@@ -144,7 +152,7 @@ func (s *app) runTaskRepositoryChoicesRead(ctx context.Context, action applicati
 	if s.win == nil {
 		return
 	}
-	s.win.Update(func() {
+	s.postDesktop(s.win, func() {
 		s.applyTaskRepositoryChoices(action, result, err)
 	})
 }
@@ -211,6 +219,7 @@ func (s *app) applyTaskRepositoryChoices(action application.Action, result appli
 	if request.requestKey == "" || !requestCurrent || request.repositoryID == "" || request.repositoryID != repositoryID {
 		return true
 	}
+	defer picker.publishView()
 	data := mapData(result.Data)
 	if result.Data != nil && !sameTaskRepositoryPath(s.repositoryRootPath(request.repositoryID), dataString(data, "rootPath")) {
 		clearTaskRepositoryPickerLoading(picker, request.remote, request.requestKey)
@@ -245,6 +254,9 @@ func (s *app) applyTaskRepositoryChoices(action application.Action, result appli
 	if request.remote == "" {
 		picker.remotesLoaded = true
 		picker.remotesError = ""
+		if force, _ := payload["force"].(bool); force && picker.implicitRemote() != "" {
+			s.requestTaskRepositoryChoices(request.owner, request.token, request.taskID, request.serviceID, request.moduleID, request.repositoryID, picker.implicitRemote(), true)
+		}
 	} else {
 		picker.branchesLoaded[request.remote] = true
 		picker.branchesLoadedAt[request.remote] = time.Now()
@@ -258,10 +270,13 @@ func applyTaskRepositoryChoiceData(picker *taskRepositoryPickerState, request ta
 		return
 	}
 	picker.ensureMaps()
-	if request.remote == "" && data["remotes"] != nil {
-		picker.remotes = mapsString(data["remotes"])
-		picker.remotesLoaded = true
-		picker.remotesError = ""
+	if data["remotes"] != nil {
+		remotes := mapsString(data["remotes"])
+		if request.remote == "" || !picker.remotesLoaded && !picker.remotesLoading && len(remotes) > 0 {
+			picker.remotes = remotes
+			picker.remotesLoaded = true
+			picker.remotesError = ""
+		}
 	}
 	if request.remote != "" && data["branches"] != nil {
 		branches := make([]string, 0)
@@ -411,17 +426,6 @@ func taskRemoteBranchRef(remote, value string) string {
 	return remote + "/" + strings.TrimSpace(value)
 }
 
-func filterTaskRepositoryBranches(branches []string, query string) []string {
-	query = strings.ToLower(strings.TrimSpace(query))
-	filtered := make([]string, 0, len(branches))
-	for _, branch := range branches {
-		if query == "" || strings.Contains(strings.ToLower(branch), query) {
-			filtered = append(filtered, branch)
-		}
-	}
-	return filtered
-}
-
 func taskRepositoryBranchChoicesExpired(picker *taskRepositoryPickerState, remote string) bool {
 	if picker == nil || !picker.branchesLoaded[remote] {
 		return true
@@ -456,17 +460,15 @@ func sameTaskRepositoryPathOrEmpty(left, right string) bool {
 	return sameTaskRepositoryPath(left, right)
 }
 
-func taskRepositoryRemotePickerVisible(picker *taskRepositoryPickerState, remote string) bool {
-	if picker == nil {
-		return false
+func (p *taskRepositoryPickerState) implicitRemote() string {
+	if !p.remotesLoaded || p.remotesError != "" {
+		return ""
 	}
-	if picker.remotesError != "" {
-		return true
-	}
-	if !picker.remotesLoaded {
-		return false
-	}
-	return len(picker.remotes) != 1 || !strings.EqualFold(picker.remotes[0], remote)
+	return soleGitRemote(p.remotes)
+}
+
+func taskRepositoryRemotePickerVisible(picker *taskRepositoryPickerState) bool {
+	return picker != nil && (picker.remotesError != "" || picker.remotesLoaded && picker.implicitRemote() == "")
 }
 
 func actionString(values map[string]any, key string) string {

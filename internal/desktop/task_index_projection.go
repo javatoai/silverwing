@@ -153,7 +153,7 @@ func taskIndexStatusGroup(status string) taskIndexGroup {
 		return taskIndexGroupDevelopment
 	case "待提测", "待测试", "测试中", "TESTING", "待验收":
 		return taskIndexGroupTesting
-	case "已验收", "DONE", "CLOSED", "已终止":
+	case "已验收", "DONE", "CLOSED", "已终止", "已完成":
 		return taskIndexGroupComplete
 	default:
 		return taskIndexGroupUnknown

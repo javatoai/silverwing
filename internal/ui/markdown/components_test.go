@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	markdownui "silverwing-go/internal/ui/markdown"
 )
@@ -12,7 +13,9 @@ func TestReaderIsIndependentAndDoesNotChangeSource(t *testing.T) {
 	source := "# 标题\r\n\r\n| 名称 | 内容 |\r\n|---|---|\r\n| 甲 | **乙** |\r\n\r\n[链接](https://example.com)\r\n"
 	reader := markdownui.NewReaderState(markdownui.Document{ID: "reader", Source: source})
 	t.Cleanup(reader.Close)
-	view := ui.NewTester(func(c *ui.Context) { markdownui.MarkdownReader(c, reader, markdownui.ReaderOptions{}).Fill() }, 650, 500)
+	view := ui.NewTester(func() {
+		markdownui.MarkdownReader(reader, markdownui.ReaderOptions{}).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 650, 500)
 	for _, text := range []string{"标题", "名称", "甲", "乙", "链接"} {
 		if !view.HasText(text) {
 			t.Fatalf("missing %q in %v", text, view.Texts())
@@ -36,8 +39,8 @@ func TestLiveTableEditsOneCellAndUndoRestoresOriginalBytes(t *testing.T) {
 	native.SetSelection(at, at)
 	native.Focus()
 	var changes []markdownui.Snapshot
-	view := ui.NewTester(func(c *ui.Context) {
-		markdownui.MarkdownEditor(c, state, markdownui.EditorOptions{OnChange: func(s markdownui.Snapshot) { changes = append(changes, s) }}).Fill()
+	view := ui.NewTester(func() {
+		markdownui.MarkdownEditor(state, markdownui.EditorOptions{OnChange: func(s markdownui.Snapshot) { changes = append(changes, s) }}).Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 700, 500)
 	if view.HasText("| A | B |") || !view.HasText("甲") {
 		t.Fatalf("active table expanded into source: %v", view.Texts())
@@ -80,7 +83,9 @@ func TestTableNavigationAndStructuralCharacters(t *testing.T) {
 	at := strings.Index(source, "甲") + len("甲")
 	native.SetSelection(at, at)
 	native.Focus()
-	view := ui.NewTester(func(c *ui.Context) { markdownui.MarkdownEditor(c, state, markdownui.EditorOptions{}).Fill() }, 700, 500)
+	view := ui.NewTester(func() {
+		markdownui.MarkdownEditor(state, markdownui.EditorOptions{}).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 700, 500)
 	view.Type("|")
 	if !strings.Contains(state.Snapshot().Source, "甲\\|") {
 		t.Fatalf("pipe escaped incorrectly: %q", state.Snapshot().Source)
@@ -157,7 +162,9 @@ func TestLiveLinkClickEditsLabelAndDestinationWithoutSourceMode(t *testing.T) {
 	defer state.Close()
 	state.NativeState().SetSelection(0, 0)
 	state.NativeState().Focus()
-	view := ui.NewTester(func(c *ui.Context) { markdownui.MarkdownEditor(c, state, markdownui.EditorOptions{}).Fill() }, 700, 500)
+	view := ui.NewTester(func() {
+		markdownui.MarkdownEditor(state, markdownui.EditorOptions{}).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 700, 500)
 	if view.HasText(source) {
 		t.Fatal("active link paragraph expanded source")
 	}
@@ -191,12 +198,16 @@ func TestLiveLinkControlClickAndCancelDoNotMutate(t *testing.T) {
 	state := markdownui.NewEditorState(markdownui.Document{ID: "reference", Source: source})
 	defer state.Close()
 	var navigated string
-	view := ui.NewTester(func(c *ui.Context) {
-		markdownui.MarkdownEditor(c, state, markdownui.EditorOptions{ReaderOptions: markdownui.ReaderOptions{OnNavigate: func(target markdownui.LinkTarget) { navigated = target.URL }}}).Fill()
+	view := ui.NewTester(func() {
+		markdownui.MarkdownEditor(state, markdownui.EditorOptions{ReaderOptions: markdownui.ReaderOptions{OnNavigate: func(target markdownui.LinkTarget) { navigated = target.URL }}}).Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 700, 500)
-	if err := view.ClickWith(ui.Ctrl, "链接"); err != nil {
-		t.Fatal(err)
+	link, ok := view.Find("链接")
+	if !ok {
+		t.Fatal("missing Markdown link")
 	}
+	point := ui.Point{X: link.X + link.W/2, Y: link.Y + link.H/2}
+	view.Press(point, ui.Ctrl)
+	view.Release(point)
 	if navigated != "https://example.com" || view.HasText("编辑链接") {
 		t.Fatalf("direct navigation: %q %v", navigated, view.Texts())
 	}
@@ -236,11 +247,11 @@ func TestTableCompositionAndReadOnlyEditor(t *testing.T) {
 	at := strings.Index(source, "甲") + len("甲")
 	state.NativeState().SetSelection(at, at)
 	state.NativeState().Focus()
-	readOnly := false
+	readOnly := ui.NewSignal(false)
 	changes := 0
 	var composing []bool
-	view := ui.NewTester(func(c *ui.Context) {
-		markdownui.MarkdownEditor(c, state, markdownui.EditorOptions{ReadOnly: readOnly, OnChange: func(markdownui.Snapshot) { changes++ }, OnCompositionChanged: func(value bool) { composing = append(composing, value) }}).Fill()
+	view := ui.NewTester(func() {
+		markdownui.MarkdownEditor(state, markdownui.EditorOptions{ReadOnlyWhen: readOnly.Get, OnChange: func(markdownui.Snapshot) { changes++ }, OnCompositionChanged: func(value bool) { composing = append(composing, value) }}).Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 700, 500)
 	view.Compose("中😀", 2)
 	if state.Snapshot().Source != source || changes != 0 || !state.Snapshot().Composing {
@@ -256,7 +267,7 @@ func TestTableCompositionAndReadOnlyEditor(t *testing.T) {
 	if !strings.Contains(state.Snapshot().Source, "甲中😀") || changes != 1 || len(composing) != 2 || !composing[0] || composing[1] {
 		t.Fatalf("commit %q %d %v", state.Snapshot().Source, changes, composing)
 	}
-	readOnly = true
+	readOnly.Set(true)
 	view.Frame()
 	before := state.Snapshot().Source
 	view.Type("拒绝写入")
@@ -271,10 +282,10 @@ func TestSharedReaderFindAndSourceSearch(t *testing.T) {
 	second := markdownui.NewReaderState(markdownui.Document{ID: "second", Source: "second needle"})
 	defer second.Close()
 	find := &markdownui.FindController{Query: "needle"}
-	view := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			markdownui.MarkdownReader(c, first, markdownui.ReaderOptions{Find: find}).Grow(1)
-			markdownui.MarkdownReader(c, second, markdownui.ReaderOptions{Find: find}).Grow(1)
+	view := ui.NewTester(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			markdownui.MarkdownReader(first, markdownui.ReaderOptions{Find: find}).Style(style.Grow(1))
+			markdownui.MarkdownReader(second, markdownui.ReaderOptions{Find: find}).Style(style.Grow(1))
 		})
 	}, 700, 500)
 	view.Frame()
@@ -288,6 +299,7 @@ func TestSharedReaderFindAndSourceSearch(t *testing.T) {
 	first.SetDocument(markdownui.Document{ID: "first", Source: "[label](https://example.com/private-address)"})
 	first.SetMode(markdownui.Source)
 	find.Query = "private-address"
+	find.Refresh()
 	view.Frame()
 	if find.MatchCount() != 1 {
 		t.Fatalf("source URL not searchable: %d", find.MatchCount())

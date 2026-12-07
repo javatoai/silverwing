@@ -2,19 +2,31 @@ package desktop
 
 import "github.com/egoist/mygo/ui"
 
-func (f *nativeRichTextField) handleInput(c *ui.Context, event ui.InputEvent) bool {
-	return f.handleInputWithClipboard(c, event, nativeRichTextClipboard{
-		read: func() string {
-			if c == nil {
-				return ""
-			}
-			return c.ReadClipboard()
-		},
-		write: func(value string) {
-			if c != nil {
-				c.WriteClipboard(value)
-			}
-		},
+func (f *nativeRichTextField) handleNativeKey(event ui.KeyEvent) bool {
+	return f.handleInput(ui.InputEvent{Kind: ui.InputKeyDown, Key: event.Key, Code: event.Code,
+		Physical: event.Physical, Mods: event.Mods, Repeat: event.Repeat})
+}
+
+func (f *nativeRichTextField) Command(command string, run bool) bool {
+	if run {
+		return f.handleInput(ui.InputEvent{Kind: ui.InputCommand, Text: command})
+	}
+	switch command {
+	case "copy", "cut", "delete":
+		return f.selection.Range.Start != f.selection.Range.End
+	case "paste", "selectAll":
+		return true
+	case "undo", "redo":
+		return f.onCommand != nil
+	default:
+		return false
+	}
+}
+
+func (f *nativeRichTextField) handleInput(event ui.InputEvent) bool {
+	clipboard := ui.Current().Clipboard()
+	return f.handleInputWithClipboard(event, nativeRichTextClipboard{
+		read: clipboard.Text, write: clipboard.SetText,
 	})
 }
 
@@ -23,17 +35,26 @@ type nativeRichTextClipboard struct {
 	write func(string)
 }
 
-func (f *nativeRichTextField) handleInputWithClipboard(c *ui.Context, event ui.InputEvent, clipboard nativeRichTextClipboard) bool {
-	if event.Kind == ui.InputCommand || event.Kind == ui.InputKeyDown {
-		if f.onCommand != nil && f.onCommand(c, event) {
-			return true
-		}
+func (f *nativeRichTextField) handleInputWithClipboard(event ui.InputEvent, clipboard nativeRichTextClipboard) bool {
+	if f.onCommand != nil && f.onCommand(event) {
+		return true
 	}
 	switch event.Kind {
-	case ui.InputPointerDown:
-		if event.Button != 0 || f.layout == nil {
-			return false
-		}
+	case ui.InputCommand:
+		return f.handleCommand(event.Text, clipboard)
+	case ui.InputKeyDown:
+		return f.handleKey(event, clipboard)
+	default:
+		return false
+	}
+}
+
+func (f *nativeRichTextField) handlePointer(event ui.PointerEvent) {
+	if event.Button != 0 || f.layout == nil {
+		return
+	}
+	switch event.Kind {
+	case ui.PointerPress:
 		if f.onPointerDown != nil {
 			f.onPointerDown()
 		}
@@ -44,26 +65,14 @@ func (f *nativeRichTextField) handleInputWithClipboard(c *ui.Context, event ui.I
 		}
 		f.pointerDown = true
 		f.setPositions(anchor, position)
-		return true
-	case ui.InputPointerMove:
-		if !f.pointerDown || event.Button != 0 || f.layout == nil {
-			return false
+	case ui.PointerMove:
+		if f.pointerDown {
+			position := f.layout.PositionAt(ui.Point{X: event.X - nativeRichTextInsetX, Y: event.Y - nativeRichTextInsetY})
+			f.setPositions(f.anchorPosition(), position)
 		}
-		position := f.layout.PositionAt(ui.Point{X: event.X - nativeRichTextInsetX, Y: event.Y - nativeRichTextInsetY})
-		f.setPositions(f.anchorPosition(), position)
-		return true
-	case ui.InputPointerUp:
-		if event.Button == 0 && f.pointerDown {
-			f.pointerDown = false
-			return true
-		}
-		return false
-	case ui.InputCommand:
-		return f.handleCommand(event.Text, clipboard)
-	case ui.InputKeyDown:
-		return f.handleKey(event, clipboard)
+	case ui.PointerRelease, ui.PointerCancel:
+		f.pointerDown = false
 	}
-	return false
 }
 
 func (f *nativeRichTextField) handleCommand(command string, clipboard nativeRichTextClipboard) bool {
@@ -280,6 +289,7 @@ func (f *nativeRichTextField) caretPosition() ui.TextCaretPosition {
 }
 
 func (f *nativeRichTextField) notifySelection() {
+	f.schedulePresentation()
 	if f.onSelection != nil {
 		f.onSelection(f.selection.Range.Start, f.selection.Range.End)
 	}

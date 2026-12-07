@@ -56,7 +56,7 @@ func TestProductionOldReleasePromptUsesContinueAsDefault(t *testing.T) {
 			if !s.maybePromptOldProductionRelease(v, b) {
 				t.Fatal("old release did not open a reminder")
 			}
-			tester := ui.NewTester(func(c *ui.Context) { s.renderConfirmationDialog(c, setTheme(c, false)) }, 960, 630)
+			tester := ui.NewTesterWith(func() { s.renderConfirmationDialog(setTheme(false)) }, float32(960), float32(630), ui.TesterOptions{Now: time.Now()})
 			if !tester.Focused("继续发布") || !tester.HasText("检测到旧发布，是否清空旧发布并开启新发布？") ||
 				!tester.HasText(b.Target.ServiceName) || !tester.HasText(b.ReleaseBranch) || !tester.HasText(productionHistoryCreated(b)) {
 				t.Fatalf("reminder missing context or safe focus: %v", tester.Texts())

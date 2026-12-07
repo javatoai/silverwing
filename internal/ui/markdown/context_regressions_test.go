@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
@@ -62,7 +63,7 @@ func TestRemovingLinkKeepsOriginalBlockAndInlinePresentation(t *testing.T) {
 			}
 			state := NewEditorState(Document{ID: "unlink-context", Source: source})
 			defer state.Close()
-			view := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, state, EditorOptions{}).Fill() }, 700, 400)
+			view := ui.NewTester(func() { MarkdownEditor(state, EditorOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 700, 400)
 			dialog := &linkEdit{open: true, version: state.Snapshot().Version, start: in.Start, end: in.End, rawLabel: fixture.label}
 			state.applyLink(dialog, true)
 			if dialog.errorText != "" {
@@ -98,7 +99,7 @@ func TestEditorPreviewRoundtripDoesNotReseizeSettledFindSelection(t *testing.T) 
 					t.Fatal(err)
 				}
 				state.native.Focus()
-				view := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, state, EditorOptions{}).Fill() }, 700, 400)
+				view := ui.NewTester(func() { MarkdownEditor(state, EditorOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 700, 400)
 				view.Key(ui.Cmd, ui.KeyF)
 				if err := view.Click("查找正文"); err != nil {
 					t.Fatal(err)
@@ -141,7 +142,7 @@ func TestEditorPreviewContextMenuEntersSharedSourceEditor(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.reader.find.Query, state.reader.find.Open = "body", true
-	view := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, state, EditorOptions{}).Fill() }, 700, 400)
+	view := ui.NewTester(func() { MarkdownEditor(state, EditorOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 700, 400)
 	view.Frame()
 	state.native.SetSelection(4, 4)
 	if err := view.RightClick("body"); err != nil {

@@ -171,13 +171,16 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
     func setTabBadge(_ c: SetTabBadgeCall) {
         Navigation.shared.tabs[c.id]?.viewControllers?[safe: c.index]?.tabBarItem.badgeValue = c.badge.isEmpty ? nil : c.badge
     }
+    func setTabTitle(_ c: SetTabTitleCall) {
+        Navigation.shared.setTabTitle(c.id, index: c.index, title: c.title)
+    }
     func closeTabs(_ c: CloseTabsCall) { Navigation.shared.closeTabs(c.id) }
     func pushWindow(_ c: PushWindowCall) {
         guard let p = windows[c.parent], let w = windows[c.child] else { return }
-        Navigation.shared.push(w, over: p, title: c.title, animated: c.animated)
+        Navigation.shared.push(w, over: p, title: c.title, animated: c.animated, hideTabs: c.hideTabs)
     }
     func setStack(_ c: SetStackCall) -> SetStackReply {
-        if let w = windows[c.id] { Navigation.shared.setStack(w, titles: c.titles, keys: c.keys) }
+        if let w = windows[c.id] { Navigation.shared.setStack(w, titles: c.titles, keys: c.keys, hideTabs: c.hideTabs) }
         return SetStackReply()
     }
     func stackShown(_ c: StackShownCall) { windows[c.id].map { Navigation.shared.stackShown($0) } }
@@ -213,7 +216,11 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
             case .success(let v):
                 Go.send(Event.asyncResult(req: c.req, result: (v as? String) ?? "", error: ""))
             case .failure(let e):
-                Go.send(Event.asyncResult(req: c.req, result: "", error: e.localizedDescription))
+                // The exception's own message, as "SyntaxError: …", which Eval
+                // looks for to run a script of statements as a function body;
+                // the description is WebKit's "A JavaScript exception occurred".
+                let msg = (e as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String
+                Go.send(Event.asyncResult(req: c.req, result: "", error: msg ?? e.localizedDescription))
             }
         }
     }
@@ -604,11 +611,13 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
     func surface(_ id: Int) -> SurfaceWindow? { windows[id] as? SurfaceWindow }
 
     func requestFrame(_ c: RequestFrameCall) { surface(c.id)?.requestFrame() }
+    func setFrameRate(_ c: SetFrameRateCall) { surface(c.id)?.setFrameRate(c.fps) }
     func setTextInput(_ c: SetTextInputCall) { surface(c.id)?.setTextInput(c) }
     func setCursor(_ c: SetCursorCall) { surface(c.id)?.setCursor(c.cursor) }
     func accessibilityChanged(_ c: AccessibilityChangedCall) { surface(c.id)?.accessibilityChanged(focus: c.focus) }
     func announce(_ c: AnnounceCall) { UIAccessibility.post(notification: .announcement, argument: c.text) }
     func showMenu(_ c: ShowMenuCall) { surface(c.id)?.showMenu(c) }
+    func hideMenu(_ c: HideMenuCall) { surface(c.id)?.hideMenu() }
     // iOS's back is the swipe from the edge the content handles itself.
     func setBackAvailable(_ c: SetBackAvailableCall) {}
     func showMagnifier(_ c: ShowMagnifierCall) { surface(c.id)?.showMagnifier(c) }
@@ -617,6 +626,7 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
     func textMetrics(_ c: TextMetricsCall) -> TextMetricsReply { TextMetricsReply() }
     func measureText(_ c: MeasureTextCall) -> MeasureTextReply { MeasureTextReply() }
     func textAdvances(_ c: TextAdvancesCall) -> TextAdvancesReply { TextAdvancesReply() }
+    func measureTextRun(_ c: MeasureTextRunCall) -> MeasureTextRunReply { MeasureTextRunReply() }
     func drawText(_ c: DrawTextCall) -> DrawTextReply { DrawTextReply() }
     func registerFont(_ c: RegisterFontCall) -> RegisterFontReply { RegisterFontReply() }
 }

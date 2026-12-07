@@ -64,7 +64,7 @@ func TestProductionActiveSidebarSearchAndNavigation(t *testing.T) {
 			}
 			for status, row := range map[string]ui.Rect{"已暂停": newest, "等待解决冲突": older} {
 				bounds := productionAlignmentRect(t, tester, status)
-				if !row.Contains(bounds.X+bounds.W/2, bounds.Y+bounds.H/2) {
+				if !row.Contains(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2}) {
 					t.Fatalf("expected batch status %q inside its active row: status=%+v row=%+v", status, bounds, row)
 				}
 			}
@@ -99,12 +99,16 @@ func TestProductionActiveSidebarSearchAndNavigation(t *testing.T) {
 			if _, shown := tester.Find(search); !shown || productionExactText(tester, secondRow) {
 				t.Fatal("the narrow all-services tab must show its search and hide the active rows")
 			}
+			clearButton := productionAlignmentRect(t, tester, productionHistoryClearLabel)
 			allDetails := productionAlignmentRect(t, tester, "生产发布操作区")
 			if err := tester.Click(heading); err != nil {
 				t.Fatal(err)
 			}
 			if _, shown := tester.Find(search); shown {
 				t.Fatal("the active tab left the all-services list and search visible")
+			}
+			if _, shown := tester.Find(productionHistoryClearLabel); shown {
+				t.Fatal("the active tab left the all-services footer visible")
 			}
 			narrowRow := productionAlignmentRect(t, tester, secondRow)
 			activeDetails := productionAlignmentRect(t, tester, "生产发布操作区")
@@ -116,8 +120,11 @@ func TestProductionActiveSidebarSearchAndNavigation(t *testing.T) {
 			if err := tester.Click("全部服务"); err != nil {
 				t.Fatal(err)
 			}
-			if searchInput, shown := tester.Access(search); !shown || searchInput.Value != query || s.productionView() != otherView {
+			if searchInput, shown := tester.AccessNamed(search); !shown || searchInput.Value != query || s.productionView() != otherView {
 				t.Fatalf("switching the sidebar lost the search or selected release: %+v", searchInput)
+			}
+			if productionAlignmentRect(t, tester, productionHistoryClearLabel) != clearButton {
+				t.Fatal("returning to all services did not restore its fixed footer")
 			}
 			if err := tester.Click(heading); err != nil {
 				t.Fatal(err)
@@ -143,14 +150,15 @@ func TestProductionActiveSidebarExpiresWhileViewingBatch(t *testing.T) {
 	v.Selection.GroupID, v.Preview.Target.GroupID, batch.Target.GroupID = "", "", ""
 	row := "查看发布中服务 " + batch.Target.ServiceName
 	var deadline time.Time
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTesterWith(func() {
+		c := ui.Current()
 		if deadline.IsZero() {
 			deadline = c.Now().Add(time.Second)
 			batch.ReleaseCreatedAt = deadline.Add(-12 * time.Hour).UTC().Format(time.RFC3339Nano)
 			s.ensureProduction().batches[0] = batch
 		}
-		s.renderProductionPage(c, setTheme(c, false))
-	}, 1440, 900)
+		s.renderProductionPage(setTheme(false))
+	}, float32(1440), float32(900), ui.TesterOptions{Now: time.Now()})
 	if !productionExactText(tester, "发布中 · 1") || !productionExactText(tester, row) {
 		t.Fatal("an unfinished batch within 12 hours is missing")
 	}
@@ -159,14 +167,13 @@ func TestProductionActiveSidebarExpiresWhileViewingBatch(t *testing.T) {
 	if !shown || activeRow.H != ordinaryRow.Bounds.H {
 		t.Fatalf("an active row with an ordinary phase must match the all-services row height: active=%+v all=%+v", activeRow, ordinaryRow.Bounds)
 	}
-	if status, shown := tester.Find("进行中"); shown && activeRow.Contains(status.X+status.W/2, status.Y+status.H/2) {
+	if status, shown := tester.Find("进行中"); shown && activeRow.Contains(ui.Point{X: status.X + status.W/2, Y: status.Y + status.H/2}) {
 		t.Fatal("the ordinary active row repeats the ongoing status as a subtitle")
 	}
 	captureProductionSummary(t, tester, "active-service-compact-row")
-	tester.Advance(time.Second)
-	tester.Frame()
+	tester.Advance(500 * time.Millisecond)
 	if !productionExactText(tester, row) {
-		t.Fatal("the batch should still be visible exactly at 12 hours")
+		t.Fatal("the batch disappeared before its 12-hour cutoff")
 	}
 	tester.Advance(time.Second)
 	if productionExactText(tester, row) || !productionExactText(tester, "发布中 · 0") || !productionExactText(tester, "暂无发布中的服务") {

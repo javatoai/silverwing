@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 )
@@ -140,20 +141,20 @@ func TestMaterialsSettingsRefinementLayout(t *testing.T) {
 				scope := application.MaterialsGitScope(s.snapshot.Home, cfg)
 				s.materialsUnit.state.materialsGit.scope = scope
 				s.materialsUnit.state.materialsGitBranches = &materialsGitBranchesState{scope: scope, loaded: true, branches: []string{cfg.MaterialsGitSync.Branch, "master"}}
-				paths := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Scroll(c).Fill().Padding(24).Gap(14).Background(p.bg).Children(func() { s.settingsPaths(c, p) })
-				}, width, 1000)
+				paths := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(24), style.Gap(14), style.Background(p.bg)).Children(func() { s.settingsPaths(p) })
+				}, float32(width), 1000)
 				assertSettingsVisibleBounds(t, paths, "默认展开目录层级", width, 1000)
 				for _, text := range []string{"飞书同步目标", "默认展开二级目录文件夹", "Lark CLI"} {
 					if paths.HasText(text) {
 						t.Fatalf("retired setting visible: %s", text)
 					}
 				}
-				tt := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Scroll(c).Fill().Padding(24).Gap(14).Background(p.bg).Children(func() { s.settingsMaterialsGitSync(c, p) })
-				}, width, 1000)
+				tt := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(24), style.Gap(14), style.Background(p.bg)).Children(func() { s.settingsMaterialsGitSync(p) })
+				}, float32(width), 1000)
 				for _, text := range []string{"Git 自动同步", "Git 仓库地址", "选择同步分支", "同步周期（分钟）"} {
 					assertSettingsVisibleBounds(t, tt, text, width, 1000)
 				}

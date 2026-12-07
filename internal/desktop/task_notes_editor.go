@@ -10,6 +10,7 @@ import (
 	markdownui "silverwing-go/internal/ui/markdown"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	codeeditor "github.com/egoist/mygo/ui/editor"
 )
@@ -366,7 +367,8 @@ func (s *app) ensureTaskLocalMarkdown(d *taskLocalNoteDraft) *markdownEditorStat
 	return state
 }
 
-func (s *app) renderTaskLocalNote(c *ui.Context, p palette) {
+func (s *app) renderTaskLocalNote(p palette) {
+	c := ui.Current()
 	d := s.ensureTaskLocalNote()
 	if d == nil {
 		return
@@ -379,45 +381,54 @@ func (s *app) renderTaskLocalNote(c *ui.Context, p palette) {
 		}
 		notes.localActiveKey, d.refreshPending = d.key, true
 	}
-	if d.refreshPending && !s.busy {
-		s.requestTaskLocalNoteRead(d, false)
-	}
-	ui.Column(c).Grow(1).MinHeight(0).Padding(18).Gap(8).Background(p.surface).Children(func() {
-		ui.Row(c).FillWidth().Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			if d.loaded {
-				s.renderInstructionSaveStatus(c, p, d.key)
-			}
-			ui.Spacer(c)
-			s.overflowMenu(c, p, "local-notes-more-"+d.taskID, "更多文档操作", false, func(menu *overflowMenuBuilder) {
-				if menu.Item("save", "立即保存 · Ctrl+S").Icon("save").Disabled(!d.loaded).Chosen() {
-					s.saveTaskLocalNote(d)
-				}
-				if menu.Item("reload", "重新读取说明").Icon("refresh").Disabled(s.busy || d.reading).Chosen() {
-					s.reloadTaskLocalNote(d)
-				}
-				if menu.Item("copy", "复制说明").Icon("copy").Disabled(!d.loaded).Chosen() {
-					s.copyTextToClipboard(c.Services(), d.text(), "已复制任务说明")
-				}
-				if menu.Item("reveal", "显示文件位置").Icon("folder").Disabled(!d.exists || s.systemRevealBusy()).Chosen() {
-					s.act("system.reveal", d.taskID, "", "", d.path, "", nil)
-				}
-			})
-		})
-		if d.readError != "" {
-			ui.Row(c).FillWidth().Gap(8).Children(func() {
-				label(c, d.readError, 12, p.amber).Grow(1).Wrap()
-				if action(c, "task-notes-read-retry", "refresh", "重试读取", p, false) {
+	changed := s.desktopState().changes
+	ui.Watch(func() bool {
+		changed.Get()
+		return d.refreshPending && !s.busy
+	}, func(ready, _ bool) {
+		if ready {
+			c.Post(func() {
+				if s.taskLocalNoteCurrent(d) && d.refreshPending && !s.busy {
 					s.requestTaskLocalNoteRead(d, false)
 				}
 			})
 		}
-		if !d.loaded {
-			label(c, "正在读取任务说明…", 12, p.muted)
-			return
-		}
-		notes.activeKey, notes.activeKind, notes.activeTab, notes.activeContent = d.key, "task-local", taskRulesNoteTab, d.text()
-		state := s.ensureTaskLocalMarkdown(d)
-		notes.activeMarkdown = state
-		s.renderSettingsInstructionMarkdown(c, p, state, 0)
+	})
+	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Padding(18), style.Gap(8), style.Background(p.surface)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+			s.renderInstructionSaveStatus(p, d.key)
+			ui.Spacer()
+			s.overflowMenu(p, "local-notes-more-"+d.taskID, "更多文档操作", false, func(menu *overflowMenuBuilder) {
+				menu.Item("save", "立即保存 · Ctrl+S").Icon("save").Disabled(!d.loaded).OnChoose(func() {
+					s.saveTaskLocalNote(d)
+				})
+				menu.Item("reload", "重新读取说明").Icon("refresh").Disabled(s.busy || d.reading).OnChoose(func() {
+					s.reloadTaskLocalNote(d)
+				})
+				menu.Item("copy", "复制说明").Icon("copy").Disabled(!d.loaded).OnChoose(func() {
+					s.copyTextToClipboard(c, d.text(), "已复制任务说明")
+				})
+				menu.Item("reveal", "显示文件位置").Icon("folder").Disabled(!d.exists || s.systemRevealBusy()).OnChoose(func() {
+					s.act("system.reveal", d.taskID, "", "", d.path, "", nil)
+				})
+			})
+		})
+		readError := func() string { changed.Get(); return d.readError }
+		ui.Show(func() bool { return readError() != "" }, func() {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+				ui.Text(readError).Style(style.FontSize(12), style.TextColor(p.amber), style.Grow(1), style.Wrap(true))
+				action("task-notes-read-retry", "refresh", "重试读取", p, false).
+					OnClick(func() { s.requestTaskLocalNoteRead(d, false) })
+			})
+		})
+		isLoaded := func() bool { changed.Get(); return d.loaded }
+		ui.Show(isLoaded, func() {
+			notes.activeKey, notes.activeKind, notes.activeTab, notes.activeContent = d.key, "task-local", taskRulesNoteTab, d.text()
+			state := s.ensureTaskLocalMarkdown(d)
+			notes.activeMarkdown = state
+			s.renderSettingsInstructionMarkdown(p, state, 0)
+		}, func() {
+			label("正在读取任务说明…", 12, p.muted)
+		})
 	})
 }

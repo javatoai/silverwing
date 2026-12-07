@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -97,11 +98,12 @@ func TestHiddenLinkStartCaretIsActuallyPainted(t *testing.T) {
 			}
 			state.SetSelection(at, at)
 			state.Focus()
-			view := ui.NewTester(func(c *ui.Context) {
+			view := ui.NewTester(func() {
+				c := ui.Current()
 				theme := ui.LightTheme()
-				theme.Accent = ui.Hex("#ff00ff")
+				theme.Accent = s.Hex("#ff00ff")
 				c.SetTheme(theme)
-				Editor(c, state, EditorOptions{InPlaceTables: true, RenderedLinks: true, Options: &Options{Theme: &Theme{Link: ui.Hex("#008800")}}}).Fill()
+				Editor(state, EditorOptions{InPlaceTables: true, RenderedLinks: true, Options: &Options{Theme: &Theme{Link: s.Hex("#008800")}}}).Style(s.Width(s.Fill), s.Height(s.Fill))
 			}, 700, 400)
 			if test.tab {
 				view.Key(0, ui.KeyTab)

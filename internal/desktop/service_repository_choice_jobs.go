@@ -139,14 +139,14 @@ func (s *app) startServiceRepositoryChoiceRead(action application.Action) {
 		completeServiceRepositoryChoiceRead(jobs, request, nil)
 		return
 	}
-	win.Invalidate()
+	s.refreshDesktop()
 	go func() {
 		result, err := backend.Dispatch(request.ctx, request.action)
 		if request.ctx.Err() != nil {
 			err = errors.Join(request.ctx.Err(), err)
 		}
 		if !win.IsDestroyed() {
-			win.Update(func() { s.finishServiceRepositoryChoiceRead(jobs, request, result, err) })
+			s.postDesktop(win, func() { s.finishServiceRepositoryChoiceRead(jobs, request, result, err) })
 		}
 		completeServiceRepositoryChoiceRead(jobs, request, err)
 	}()

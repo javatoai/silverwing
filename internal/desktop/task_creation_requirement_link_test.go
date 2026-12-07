@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 )
@@ -36,7 +35,7 @@ func (b *taskCreationLinkBackend) Dispatch(ctx context.Context, action applicati
 	return application.ActionResult{}, ctx.Err()
 }
 
-func taskCreationLinkFixture(t *testing.T) (*app, *ui.Tester, *taskCreationLinkBackend) {
+func taskCreationLinkFixture(t *testing.T) (*app, *taskCreationTestView, *taskCreationLinkBackend) {
 	t.Helper()
 	s, tester := taskCreationCompactFixture(t, 1100, false, 1)
 	s.initTaskCreation("新建任务", "", "")
@@ -48,6 +47,7 @@ func taskCreationLinkFixture(t *testing.T) (*app, *ui.Tester, *taskCreationLinkB
 		confirmed: true, state: application.RequirementIdentityAuthenticated, identity: backend.account,
 	}
 	t.Cleanup(s.closeTaskCreationRequirements)
+	tester.Publish()
 	tester.Frame()
 	form.requirements.candidatesLoaded = true
 	form.requirements.candidates = []taskCreationRequirementCandidate{
@@ -84,6 +84,7 @@ func TestTaskCreationDirectRequirementLinkRead(t *testing.T) {
 		request := form.requirements.metadataRequest
 		s.finishTaskCreationRequirementRead(request, application.ActionResult{}, errors.New(reason))
 		request.cancel()
+		tester.Publish()
 		tester.Frame()
 		if !tester.HasText("读取需求失败："+reason) || form.draft.MetadataLoading {
 			t.Fatalf("failure omitted original reason %q: %v", reason, tester.Texts())
@@ -99,6 +100,7 @@ func TestTaskCreationDirectRequirementLinkRead(t *testing.T) {
 	result := application.ActionResult{Data: application.RequirementContent{ID: "7143084336", Title: title, URL: taskCreationOpaqueLink}}
 	s.finishTaskCreationRequirementRead(request, result, nil)
 	request.cancel()
+	tester.Publish()
 	tester.Frame()
 	payload, err := s.taskCreationPayload()
 	if err != nil || payload["requirementLink"] != taskCreationOpaqueLink || payload["folderName"] != "手填任务名" || payload["featureBranch"] != "feature/manual" {
@@ -116,6 +118,7 @@ func TestTaskCreationDirectRequirementLinkRead(t *testing.T) {
 	result.Data = application.RequirementContent{Title: title, URL: taskCreationOpaqueLink, Stale: true, RefreshError: "连接中断"}
 	s.finishTaskCreationRequirementRead(request, result, nil)
 	request.cancel()
+	tester.Publish()
 	tester.Frame()
 	if !tester.HasText(title) || !tester.HasText("读取需求失败：连接中断") {
 		t.Fatalf("cached title and failed-refresh reason should both be visible: %v", tester.Texts())
@@ -138,6 +141,7 @@ func TestTaskCreationDirectLinkStartsAINamingAfterRead(t *testing.T) {
 			form := s.taskUnit.state.taskCreation
 			form.config.AIRequirementNamingEnabled = tc.enabled
 			form.config.DefaultBranchPrefix = "feature/{num}_{ai}"
+			tester.Publish()
 			tester.Frame()
 			form.requirements.candidatesLoaded = true
 			compactCreationEdit(t, tester, "需求链接或搜索", taskCreationOpaqueLink)
@@ -147,6 +151,7 @@ func TestTaskCreationDirectLinkStartsAINamingAfterRead(t *testing.T) {
 				request := form.requirements.metadataRequest
 				s.finishTaskCreationRequirementRead(request, application.ActionResult{Data: content}, nil)
 				request.cancel()
+				tester.Publish()
 				tester.Frame()
 			}
 			finishRead(application.RequirementContent{Title: title, Stale: true, RefreshError: "网络超时"})
@@ -187,6 +192,7 @@ func TestTaskCreationDirectLinkStartsAINamingAfterRead(t *testing.T) {
 				FolderName: suggestedName, BranchSuffix: "payment_pool",
 			}}, nil)
 			request.cancel()
+			tester.Publish()
 			tester.Frame()
 			if form.aiPending || form.draft.TaskName != wantName || form.draft.Branch != wantBranch {
 				t.Fatalf("unexpected form after naming: %+v", form.draft)
@@ -218,6 +224,7 @@ func TestTaskCreationLinkReadRetiresOldLinkAccountAndForm(t *testing.T) {
 	newBackend := &taskCreationLinkBackend{account: "account-b", started: backend.started}
 	s.backend = newBackend
 	s.requirementUnit.state.requirementIdentityJobs.identity = newBackend.account
+	tester.Publish()
 	tester.Frame()
 	waitTaskCreationLinkRead(t, newBackend, otherLink, false)
 	current := state.metadataRequest

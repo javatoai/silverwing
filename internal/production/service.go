@@ -307,10 +307,21 @@ func (s *Service) Inspect(ctx context.Context, selection Selection) (Preview, er
 	return p, err
 }
 
+func (s *Service) soleRemote(ctx context.Context, target Target) string {
+	result, err := s.Git.RunContext(ctx, target.Repository, 10*time.Second, true, true, "remote")
+	if err == nil && result.ExitCode == 0 && strings.TrimSpace(result.Stdout) == target.Remote {
+		return target.Remote
+	}
+	return ""
+}
+
 // A write preparation needs one observation, not the display-only build status
 // and baseline diff. All consumers of that preparation reuse these same refs.
 func (s *Service) observe(ctx context.Context, t Target, c domain.AppConfig, release string, details bool) (Preview, error) {
 	p := Preview{Target: t, ObservedAt: timestamp(), ProductionStatus: unknownStatus()}
+	if details {
+		p.SoleRemote = s.soleRemote(ctx, t)
+	}
 	EmitProgress(ctx, Progress{Selection: t.Selection, Step: 1, State: "running", Message: "读取线上版本及远端引用"})
 	refs, err := s.remoteRefs(ctx, t)
 	if err != nil {

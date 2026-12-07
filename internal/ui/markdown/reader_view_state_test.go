@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	code "github.com/egoist/mygo/ui/editor"
 )
@@ -13,7 +14,8 @@ import (
 func TestReaderViewStateRoundTripAcrossResourceRelease(t *testing.T) {
 	document := Document{ID: "task-files:a:note", Path: "note.md", Source: strings.Repeat("line with content\n\n", 300)}
 	state := NewReaderState(document)
-	state.scroll.X, state.scroll.Y, state.zoom = 12, 180, 1.5
+	state.restorePreviewScroll(12, 180)
+	state.zoom = 1.5
 	state.SetMode(Source)
 	state.ensureSourceView()
 	state.sourceView.SetScrollPosition(code.ScrollPosition{X: 24, Y: 240})
@@ -76,7 +78,7 @@ func TestReaderViewStateExplicitRevealWinsAfterRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.RevealLocation(2, "")
-	_ = ui.NewTester(func(c *ui.Context) { MarkdownReader(c, state, ReaderOptions{}).Fill() }, 600, 300)
+	_ = ui.NewTester(func() { MarkdownReader(state, ReaderOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 600, 300)
 	selection := state.sourceView.Selection()
 	if selection.Anchor != len("read-only line\n") || selection.Head != selection.Anchor || !state.sourceView.ReadOnly {
 		t.Fatal("restored viewport overrode an explicit file location", selection)

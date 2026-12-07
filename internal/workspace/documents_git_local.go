@@ -3,12 +3,27 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"silverwing-go/internal/domain"
+	"silverwing-go/internal/process"
 )
+
+const documentsCheckoutMismatch = "本地 Git 元数据与所选仓库目录不一致"
+
+var errDocumentsCheckoutMismatch = errors.New(documentsCheckoutMismatch)
+
+type documentsMetadataReadError struct {
+	message string
+	cause   error
+}
+
+func (e *documentsMetadataReadError) Error() string { return e.message }
+func (e *documentsMetadataReadError) Unwrap() error { return e.cause }
 
 type LocalDocumentsCheckout struct {
 	Root, RemoteName, URL, Branch string
@@ -56,20 +71,64 @@ func (s *MaterialsGitSyncService) verifyDocumentsCheckoutRoot(ctx context.Contex
 	if !cloned {
 		return errors.New("请选择已克隆的独立 Git 仓库根目录")
 	}
-	for _, item := range []struct{ arg, expected string }{
-		{"--show-toplevel", scope.Root},
-		{"--absolute-git-dir", filepath.Join(scope.Root, ".git")},
-		{"--git-common-dir", filepath.Join(scope.Root, ".git")},
+	metadata := filepath.Join(scope.Root, ".git")
+	for _, item := range []struct{ label, arg, expected string }{
+		{"工作区根目录", "--show-toplevel", scope.Root},
+		{"Git 元数据目录", "--absolute-git-dir", metadata},
+		{"Git 公共目录", "--git-common-dir", metadata},
 	} {
-		value, err := s.managedRead(ctx, scope, "rev-parse", "--path-format=absolute", item.arg)
-		if err != nil || !samePath(strings.TrimSpace(value.Stdout), item.expected) {
-			if ctx.Err() != nil || errors.Is(err, ErrMaterialsGitScopeChanged) {
-				return err
-			}
-			return errors.New("本地 Git 元数据与所选仓库目录不一致")
+		if err := s.verifyDocumentsCheckoutPath(ctx, scope, item.label, item.arg, item.expected); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func (s *MaterialsGitSyncService) verifyDocumentsCheckoutPath(ctx context.Context, scope MaterialsGitScope, label, arg, expected string) error {
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		var value process.Result
+		err := s.checkRemoteScope(ctx)
+		if err == nil {
+			value, err = s.Git.runReadBudget(ctx, scope.Root, 10*time.Second, 64*1024, "rev-parse", "--path-format=absolute", arg)
+		}
+		if process.IsCleanupFailure(err) {
+			return fmt.Errorf("读取%s失败（git rev-parse %s）\n%w", label, arg, err)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, ErrMaterialsGitScopeChanged) {
+			return err
+		}
+		if err == nil {
+			path := strings.TrimRight(value.Stdout, "\r\n")
+			if filepath.IsAbs(path) && !strings.ContainsRune(path, 0) {
+				if samePath(path, expected) {
+					return nil
+				}
+				if !strings.ContainsAny(path, "\r\n") {
+					return fmt.Errorf("%w（%s，git rev-parse %s）\n预期路径 %s\n实际路径 %s", errDocumentsCheckoutMismatch, label, arg, expected, path)
+				}
+			}
+			err = errors.New("Git 未返回有效的绝对路径")
+		}
+		if attempt == attempts {
+			detail := []rune(err.Error())
+			if len(detail) > 1024 {
+				detail = append(detail[:1024], '…')
+			}
+			return &documentsMetadataReadError{
+				message: fmt.Sprintf("读取%s失败（git rev-parse %s，已尝试 %d 次）\n%s", label, arg, attempt, string(detail)),
+				cause:   err,
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt) * 100 * time.Millisecond):
+		}
+	}
 }
 
 func (s *MaterialsGitSyncService) localDocumentsRemote(ctx context.Context, scope MaterialsGitScope) (string, string, error) {

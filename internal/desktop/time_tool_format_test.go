@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/tools"
 )
@@ -17,8 +18,8 @@ func TestTimeToolNumericCopyRoundTripAndFriendlyError(t *testing.T) {
 		toolsUnit: toolsController{state: toolsState{tools: state}},
 		page:      "tools",
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(12).Children(func() { s.renderTimeTool(c, setTheme(c, false), state) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() { s.renderTimeTool(setTheme(false), state) })
 	}, 980, 720)
 	if err := tester.Click("复制日期"); err != nil {
 		t.Fatal(err)
@@ -37,6 +38,7 @@ func TestTimeToolNumericCopyRoundTripAndFriendlyError(t *testing.T) {
 			t.Fatal(err)
 		}
 		state.timeInput, state.timeResult, state.timeHasData = timestamp, result, true
+		s.publishDeveloperToolChange()
 		tester.Frame()
 		if !tester.HasText(result.Formatted) {
 			t.Fatal("converted numeric date was reformatted differently in the UI")
@@ -53,6 +55,7 @@ func TestTimeToolNumericCopyRoundTripAndFriendlyError(t *testing.T) {
 		t.Fatal("invalid date was accepted")
 	}
 	state.timeError, state.timeHasData = err.Error(), false
+	s.publishDeveloperToolChange()
 	tester.Frame()
 	if !tester.HasText("无法识别日期时间，请输入有效日期或时间戳") {
 		t.Fatal("user-facing Chinese error missing")

@@ -9,9 +9,9 @@ import (
 
 // The codes of line endings that lineEnds keeps, a byte for each.
 const (
-	endLF   byte = 'n' // \n
-	endCRLF byte = 'c' // \r\n
-	endCR   byte = 'r' // \r
+	endLF   byte = 'n'  // \n
+	endCRLF byte = '\n' // \r\n; use the rope's newline count for source offsets
+	endCR   byte = 'r'  // \r
 )
 
 // ending returns the bytes a line ending code stands for.
@@ -192,6 +192,18 @@ func (e lineEnds) dominant() string {
 		}
 	}
 	return ending(best)
+}
+
+// mixed reports whether the line breaks have more than one ending.
+func (e lineEnds) mixed() bool {
+	lf := e.codes.Len() - e.crlf - e.cr
+	kinds := 0
+	for _, n := range []int{lf, e.crlf, e.cr} {
+		if n > 0 {
+			kinds++
+		}
+	}
+	return kinds > 1
 }
 
 // convert returns e with every line ending code.

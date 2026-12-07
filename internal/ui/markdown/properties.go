@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	code "github.com/egoist/mygo/ui/editor"
 	md "github.com/egoist/mygo/ui/markdown"
@@ -34,10 +35,13 @@ type PropertiesState struct {
 	model              *markdowntext.Properties
 	dialog             *propertyTagDialog
 	viewportWidth      float32
+	widthView          *ui.Signal[float32]
+	dialogView         *ui.Signal[*propertyTagDialog]
 }
 type propertyTagDialog struct {
 	open, focus                     bool
 	change                          TagChange
+	anchor                          ui.Element
 	value, originalValue, errorText string
 }
 
@@ -52,6 +56,7 @@ type PropertiesOptions struct {
 	OnTagChange        func(TagChange) error
 	OnViewSource       func()
 	OnInteraction      func()
+	CopyProperty       func(*ui.Context, string)
 }
 
 func NewPropertiesState(document Document) *PropertiesState {
@@ -70,137 +75,133 @@ func (s *PropertiesState) setDocument(id, source string) {
 	s.model = markdowntext.ParseProperties(source)
 }
 
+func (s *PropertiesState) setViewportWidth(width float32) {
+	s.viewportWidth = width
+	if s.widthView != nil {
+		s.widthView.Set(width)
+	}
+}
+
 // MarkdownProperties is shared by reading/editing and can be embedded by hosts.
 // It never reads/writes files, changes dates, or serializes the document.
-func MarkdownProperties(c *ui.Context, s *PropertiesState, o PropertiesOptions) ui.Element {
+func MarkdownProperties(s *PropertiesState, o PropertiesOptions) ui.Element {
 	if s == nil {
-		return ui.Box(c).Height(0)
+		return ui.Box().Style(style.Height(0))
 	}
 	s.setDocument(o.DocumentID, o.Source)
-	if d := s.dialog; d != nil && !d.open && pendingPropertyTagInput(d) {
-		d.open = true
+	if s.widthView == nil {
+		s.widthView = ui.NewSignal(s.viewportWidth)
 	}
-	root := ui.Column(c.Key("properties-" + o.DocumentID)).FillWidth().MinWidth(0).HandleInput(func(event ui.InputEvent) bool {
-		if o.OnInteraction != nil && (event.Kind == ui.InputPointerDown || event.Kind == ui.InputKeyDown || event.Kind == ui.InputText || event.Kind == ui.InputCommand) {
-			o.OnInteraction()
-		}
-		return false
-	})
-	if s.viewportWidth > 0 {
-		root.MaxWidth(s.viewportWidth)
+	if s.dialogView == nil {
+		s.dialogView = ui.NewSignal(s.dialog)
 	}
 	m := s.model
 	if m == nil {
-		return root.Height(0)
+		return ui.Box().Style(style.Height(0))
 	}
-	th := c.Theme()
-	root.Gap(6).Padding(10, 12).Margin(0, 0, 12, 0).Radius(8).Background(th.SurfaceHover)
-	available := root.Bounds().W
-	if s.viewportWidth > 0 && (available <= 0 || s.viewportWidth < available) {
-		available = s.viewportWidth
+	c := ui.Current()
+	windowSize := c.Size()
+	root := ui.Column().Key("properties-"+o.DocumentID).Style(
+		style.Width(style.Fill), style.MinWidth(0), style.Gap(6), style.Padding(10, 12), style.Margin(0, 0, 12, 0),
+		style.Radius(8), style.Background(style.Palette.SurfaceHover),
+		style.MaxWidth(func() style.Length {
+			if width := s.widthView.Get(); width > 0 {
+				return style.Px(width)
+			}
+			return style.Auto
+		}),
+	)
+	if o.OnInteraction != nil {
+		root.OnPointer(func(event ui.PointerEvent) {
+			if event.Kind == ui.PointerPress {
+				o.OnInteraction()
+			}
+		}).OnKey(func(ui.KeyEvent) bool { o.OnInteraction(); return false })
 	}
-	if available <= 0 {
-		available, _ = c.Size()
+	available := func() float32 {
+		width := root.Size().Get().Width
+		if width <= 0 {
+			width = windowSize.Get().Width
+		}
+		if host := s.widthView.Get(); host > 0 {
+			width = min(width, host)
+		}
+		return width
 	}
 	editable := !o.ReadOnly && o.OnTagChange != nil && m.TagsEditable
-	if !editable {
-		s.dialog = nil
-	}
-	var tagAnchor ui.Element
-	hasTagAnchor := false
-	openTag := func(anchor ui.Element, action TagAction, index int, value string) {
+	openTag := func(anchor ui.Element, action TagAction, index int, value, errorText string) {
 		if pendingPropertyTagInput(s.dialog) {
-			s.dialog.open, s.dialog.focus = true, true
 			return
 		}
 		if o.OnInteraction != nil {
 			o.OnInteraction()
 		}
-		tagAnchor, hasTagAnchor = anchor, true
-		s.dialog = &propertyTagDialog{open: true, focus: true, value: value, originalValue: value, change: TagChange{DocumentID: o.DocumentID, Version: o.Version, Action: action, Index: index}}
+		s.dialog = &propertyTagDialog{open: true, anchor: anchor, value: value, originalValue: value, errorText: errorText,
+			change: TagChange{DocumentID: o.DocumentID, Version: o.Version, Action: action, Index: index}}
+		s.dialogView.Set(s.dialog)
 	}
+	bg := style.LightDark(style.Hex("#f3efff"), style.Hex("#352b49"))
+	ink := style.LightDark(style.Hex("#7047c7"), style.Hex("#d2bcff"))
 	root.Children(func() {
-		ui.Text(c, "文档属性").FontSize(12).FontWeight(600).TextColor(th.Text)
-		ui.Box(c).FillWidth().Height(1).Background(th.Border)
-		ui.Row(c.Key("properties-tags")).Hidden(len(m.Tags) == 0 && !editable).FillWidth().MinWidth(0).Wrap().GapX(6).GapY(6).AlignItems(ui.Center).Children(func() {
-			for i, tag := range m.Tags {
-				bg, ink := ui.Hex("#f3efff"), ui.Hex("#7047c7")
-				if th.Dark {
-					bg, ink = ui.Hex("#352b49"), ui.Hex("#d2bcff")
-				}
-				chip := ui.Row(c.Key(fmt.Sprintf("property-tag-%d", i))).Radius(999).Background(bg).MinWidth(0).Shrink(1).MaxWidth(max(float32(40), min(float32(480), available-24))).AlignItems(ui.Center)
-				chip.Children(func() {
-					body := ui.ButtonBase(c.Key("tag-text")).Padding(3, 8).MinWidth(0).Shrink(1).Label("标签：" + tag).Tooltip(tag)
-					body.Children(func() { ui.Text(c, strings.ReplaceAll(tag, "/", " / ")).FontSize(12).TextColor(ink).Wrap().MinWidth(0) })
-					if editable {
-						if body.Clicked() {
-							openTag(chip, RenameTag, i, tag)
+		ui.Text("文档属性").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(style.Palette.Text))
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(style.Palette.Border))
+		if len(m.Tags) > 0 || editable {
+			ui.Row().Key("properties-tags").Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true),
+				style.GapX(6), style.GapY(6), style.Align(style.Center)).Children(func() {
+				for i, tag := range m.Tags {
+					chip := ui.Row().Key(fmt.Sprintf("property-tag-%d", i)).Style(
+						style.Radius(999), style.Background(bg), style.MinWidth(0), style.Shrink(1), style.Align(style.Center),
+						style.MaxWidth(func() style.Length { return style.Px(max(40, min(480, available()-24))) }),
+					)
+					edit := func() { openTag(chip, RenameTag, i, tag, "") }
+					remove := func() {
+						if pendingPropertyTagInput(s.dialog) {
+							return
 						}
-						body.OnShortcut(0, ui.KeyEnter, func() { openTag(chip, RenameTag, i, tag) }).OnShortcut(0, ui.KeySpace, func() { openTag(chip, RenameTag, i, tag) })
-						remove := func() {
-							if pendingPropertyTagInput(s.dialog) {
-								s.dialog.open, s.dialog.focus = true, true
-								return
-							}
-							if o.OnInteraction != nil {
-								o.OnInteraction()
-							}
-							if err := o.OnTagChange(TagChange{DocumentID: o.DocumentID, Version: o.Version, Action: RemoveTag, Index: i}); err != nil {
-								openTag(chip, RenameTag, i, tag)
-								s.dialog.errorText = err.Error()
-							}
+						if o.OnInteraction != nil {
+							o.OnInteraction()
 						}
-						x := ui.ButtonBase(c.Key("tag-remove")).Padding(4, 5).MinHeight(22).Radius(999).Label("删除标签：" + tag).Tooltip("删除标签").Children(func() { ui.Icon(c, propertyIcons["x"]).Size(10, 10).TextColor(ink) })
-						if x.Clicked() {
-							remove()
-						}
-						x.OnShortcut(0, ui.KeyEnter, remove).OnShortcut(0, ui.KeySpace, remove)
-					}
-				})
-				if d := s.dialog; d != nil && d.change.Action != AddTag && d.change.Index == i {
-					tagAnchor, hasTagAnchor = chip, true
-				}
-				chip.ContextMenu(func(menu *ui.Menu) {
-					if menu.Item("复制标签").Chosen() {
-						c.WriteClipboard(tag)
-					}
-					if editable {
-						if menu.Item("编辑标签").Chosen() {
-							openTag(chip, RenameTag, i, tag)
-						}
-						if menu.Item("删除标签").Chosen() {
-							if pendingPropertyTagInput(s.dialog) {
-								s.dialog.open, s.dialog.focus = true, true
-								return
-							}
-							if err := o.OnTagChange(TagChange{DocumentID: o.DocumentID, Version: o.Version, Action: RemoveTag, Index: i}); err != nil {
-								openTag(chip, RenameTag, i, tag)
-								s.dialog.errorText = err.Error()
-							}
+						if err := o.OnTagChange(TagChange{DocumentID: o.DocumentID, Version: o.Version, Action: RemoveTag, Index: i}); err != nil {
+							openTag(chip, RenameTag, i, tag, err.Error())
 						}
 					}
-				})
-			}
-			if editable {
-				b := ui.ButtonBase(c.Key("property-add-tag")).Padding(4, 7).Radius(5).Label("添加标签")
-				b.Children(func() {
-					ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, propertyIcons["plus"]).Size(12, 12).TextColor(th.TextMuted)
-						ui.Text(c, "添加标签").FontSize(12).TextColor(th.TextMuted)
+					chip.Children(func() {
+						body := ui.ButtonBase().Key("tag-text").Style(style.Padding(3, 8), style.MinWidth(0), style.Shrink(1)).
+							Label("标签：" + tag).Tooltip(tag).Children(func() {
+							ui.Text(strings.ReplaceAll(tag, "/", " / ")).Style(style.FontSize(12), style.TextColor(ink), style.MinWidth(0))
+						})
+						if editable {
+							body.OnClick(edit).OnShortcut(0, ui.KeyEnter, edit).OnShortcut(0, ui.KeySpace, edit)
+							ui.ButtonBase().Key("tag-remove").Style(style.Padding(4, 5), style.MinHeight(22), style.Radius(999)).
+								Label("删除标签："+tag).Tooltip("删除标签").OnClick(remove).
+								OnShortcut(0, ui.KeyEnter, remove).OnShortcut(0, ui.KeySpace, remove).Children(func() {
+								ui.Icon(propertyIcons["x"]).Style(style.Width(10), style.Height(10), style.TextColor(ink))
+							})
+						}
 					})
-				})
-				if d := s.dialog; d != nil && d.change.Action == AddTag {
-					tagAnchor, hasTagAnchor = b, true
+					chip.ContextMenu(func(menu *ui.Menu) {
+						menu.Item("复制标签").OnClick(func() { c.WriteClipboard(tag) })
+						if editable {
+							menu.Item("编辑标签").OnClick(edit)
+							menu.Item("删除标签").OnClick(remove)
+						}
+					})
 				}
-				if b.Clicked() {
-					openTag(b, AddTag, len(m.Tags), "")
+				if editable {
+					b := ui.ButtonBase().Key("property-add-tag").Style(style.Padding(4, 7), style.Radius(5)).Label("添加标签")
+					add := func() { openTag(b, AddTag, len(m.Tags), "", "") }
+					b.OnClick(add).OnShortcut(0, ui.KeyEnter, add).OnShortcut(0, ui.KeySpace, add).Children(func() {
+						ui.Row().Style(style.Gap(3), style.Align(style.Center)).Children(func() {
+							ui.Icon(propertyIcons["plus"]).Style(style.Width(12), style.Height(12), style.TextColor(style.Palette.TextMuted))
+							ui.Text("添加标签").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+						})
+					})
 				}
-				b.OnShortcut(0, ui.KeyEnter, func() { openTag(b, AddTag, len(m.Tags), "") }).OnShortcut(0, ui.KeySpace, func() { openTag(b, AddTag, len(m.Tags), "") })
-			}
-		})
+			})
+		}
 		for _, field := range m.Fields {
 			if field.Name != "tags" {
-				renderPropertyField(c, field, available >= 420)
+				renderPropertyField(field, func() bool { return available() >= 420 }, o.CopyProperty)
 			}
 		}
 		if !m.TagsEditable && o.OnViewSource != nil {
@@ -208,78 +209,102 @@ func MarkdownProperties(c *ui.Context, s *PropertiesState, o PropertiesOptions) 
 			if o.ReadOnly {
 				label = "查看属性源码"
 			}
-			if ui.Button(c, label).Clicked() {
-				o.OnViewSource()
-			}
+			ui.Button(label).OnClick(o.OnViewSource)
 		}
 	})
-	if d := s.dialog; d != nil && d.open && editable && hasTagAnchor {
-		windowWidth, _ := c.Size()
-		ui.Popover(c, tagAnchor, &d.open, func() {
-			ui.Column(c.Key("property-tag-editor")).Width(min(float32(320), max(float32(140), windowWidth-24))).Padding(12).Gap(8).Children(func() {
-				title := "编辑标签"
-				if d.change.Action == AddTag {
-					title = "添加标签"
-				}
-				ui.Text(c, title).FontSize(13).FontWeight(600)
-				input := ui.TextInput(c.Key("property-tag-value"), &d.value).FillWidth().Height(32).Label("标签名称").Placeholder("例如：业务/订单支付")
-				if d.focus {
-					input.Focus()
-					d.focus = false
-				}
-				apply := func(action TagAction) {
-					change := d.change
-					change.Action, change.Value = action, d.value
-					if err := o.OnTagChange(change); err != nil {
-						d.errorText = err.Error()
-						return
-					}
-					d.open = false
-					s.dialog = nil
-				}
-				input.OnShortcut(0, ui.KeyEnter, func() { apply(d.change.Action) }).OnShortcut(0, ui.KeyEscape, func() { d.open = false; s.dialog = nil })
-				if d.errorText != "" {
-					ui.Text(c, d.errorText).FontSize(12).TextColor(th.Danger).Wrap()
-				}
-				ui.Row(c).Gap(6).FillWidth().Children(func() {
-					if d.change.Action != AddTag && ui.Button(c, "删除").Clicked() {
-						apply(RemoveTag)
-					}
-					ui.Spacer(c)
-					if ui.Button(c, "取消").Clicked() {
-						d.open = false
-						s.dialog = nil
-					}
-					if ui.Button(c, "保存").Clicked() {
-						apply(d.change.Action)
-					}
-				})
-			})
+	if editable {
+		ui.DynamicOn(s.dialogView.Get, func(d *propertyTagDialog) {
+			if d == nil || d.change.DocumentID != o.DocumentID {
+				return
+			}
+			anchor := d.anchor
+			if !anchor.Valid() {
+				anchor = root
+			}
+			s.renderTagPopover(anchor, d, o)
 		})
 	}
 	return root
 }
-func renderPropertyField(c *ui.Context, field markdowntext.PropertyField, wide bool) {
-	th := c.Theme()
-	row := ui.Column(c.Key("property-field-" + field.Name)).FillWidth().MinWidth(0).Gap(2)
-	if wide {
-		row.Row().AlignItems(ui.Start).Gap(12)
+
+func (s *PropertiesState) renderTagPopover(anchor ui.Element, d *propertyTagDialog, o PropertiesOptions) {
+	size := ui.Current().Size()
+	open, value, errorText := ui.NewSignal(true), ui.NewSignal(d.value), ui.NewSignal(d.errorText)
+	dismiss := func() {
+		d.open = false
+		s.dialog = nil
+		s.dialogView.Set(nil)
 	}
-	row.Children(func() {
-		label := ui.Text(c, propertyFieldName(field.Name)).FontSize(12).TextColor(th.TextMuted).Wrap().MinWidth(0)
-		if wide {
-			label.Width(120).Shrink(0).Padding(3, 0)
+	apply := func(action TagAction) {
+		change := d.change
+		change.Action, change.Value = action, d.value
+		if err := o.OnTagChange(change); err != nil {
+			d.errorText = err.Error()
+			errorText.Set(d.errorText)
+			return
 		}
-		ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Start).Children(func() {
-			ui.Text(c, field.Value).FontSize(13).TextColor(th.Text).Wrap().Grow(1).MinWidth(0).Padding(3, 0).Selectable()
-			copyValue := func() { c.WriteClipboard(field.Value) }
-			copyButton := ui.ButtonBase(c.Key("copy")).Row().Size(24, 24).Shrink(0).Radius(4).
-				AlignItems(ui.Center).Justify(ui.Center).Label("复制属性 " + field.Name).Tooltip("复制属性值")
-			copyButton.Children(func() { ui.Icon(c, propertyIcons["copy"]).Size(13, 13).TextColor(th.TextMuted) })
-			copyButton.OnShortcut(0, ui.KeyEnter, copyValue).OnShortcut(0, ui.KeySpace, copyValue)
-			if copyButton.Clicked() {
-				copyValue()
+		dismiss()
+	}
+	ui.Popover(anchor, open, func(panel ui.Element) {
+		panel.Style(style.Padding(12))
+		ui.Column().Key("property-tag-editor").Style(
+			style.Width(func() style.Length { return style.Px(min(320, max(140, size.Get().Width-24))) }), style.Gap(8),
+		).Children(func() {
+			title := "编辑标签"
+			if d.change.Action == AddTag {
+				title = "添加标签"
 			}
+			ui.Text(title).Style(style.FontSize(13), style.FontWeight(600))
+			input := ui.TextInput(value).Placeholder("例如：业务/订单支付").Key("property-tag-value").
+				Label("标签名称").Style(style.Width(style.Fill), style.Height(32)).
+				OnChange(func() { d.value = value.Peek() })
+			input.AutoFocus()
+			input.OnShortcut(0, ui.KeyEnter, func() { apply(d.change.Action) }).OnShortcut(0, ui.KeyEscape, dismiss)
+			ui.Show(func() bool { return errorText.Get() != "" }, func() {
+				ui.Text(errorText).Style(style.FontSize(12), style.TextColor(style.Palette.Danger))
+			})
+			ui.Row().Style(style.Gap(6), style.Width(style.Fill)).Children(func() {
+				if d.change.Action != AddTag {
+					ui.Button("删除").OnClick(func() { apply(RemoveTag) })
+				}
+				ui.Spacer()
+				ui.Button("取消").OnClick(dismiss)
+				ui.Button("保存").OnClick(func() { apply(d.change.Action) })
+			})
+		})
+	}, ui.Placement{Side: ui.SideBottom, Offset: 4})
+	ui.Watch(open.Get, func(value, _ bool) {
+		d.open = value
+		if !value {
+			if pendingPropertyTagInput(d) {
+				open.Set(true)
+			} else {
+				dismiss()
+			}
+		}
+	})
+}
+
+func renderPropertyField(field markdowntext.PropertyField, wide func() bool, copyProperty func(*ui.Context, string)) {
+	c := ui.Current()
+	ui.Column().Key("property-field-"+field.Name).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(2),
+		style.When(wide, style.Direction(style.Horizontal), style.Align(style.Start), style.Gap(12)),
+	).Children(func() {
+		ui.Text(propertyFieldName(field.Name)).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted), style.MinWidth(0),
+			style.When(wide, style.Width(120), style.NoShrink(true), style.Padding(3, 0)))
+		ui.Row().Style(style.Grow(1), style.MinWidth(0), style.Gap(8), style.Align(style.Start)).Children(func() {
+			ui.Text(field.Value).Style(style.FontSize(13), style.TextColor(style.Palette.Text), style.Grow(1), style.MinWidth(0), style.Padding(3, 0)).Selectable()
+			ui.ButtonBase().Key("copy").Style(style.NoShrink(true), style.Radius(4), style.Align(style.Center),
+				style.Justify(style.Center), style.Width(24), style.Height(24)).
+				Label("复制属性 " + field.Name).Tooltip("复制属性值").OnClick(func() {
+				if copyProperty != nil {
+					copyProperty(c, field.Value)
+				} else {
+					c.WriteClipboard(field.Value)
+				}
+			}).Children(func() {
+				ui.Icon(propertyIcons["copy"]).Style(style.Width(13), style.Height(13), style.TextColor(style.Palette.TextMuted))
+			})
 		})
 	})
 }
@@ -296,7 +321,7 @@ func propertyFieldName(key string) string {
 	return key
 }
 
-func (s *ReaderState) configureProperties(native *md.Options, edit func(TagChange) error, version func() uint64) {
+func (s *ReaderState) configureProperties(native *md.Options, edit func(TagChange) error, version func() uint64, copyProperty func(*ui.Context, string), readOnlyWhen ...func() bool) {
 	state := &s.properties
 	state.setDocument(s.document.ID, s.document.Source)
 	native.SourcePrefix = func(source string) int {
@@ -307,10 +332,10 @@ func (s *ReaderState) configureProperties(native *md.Options, edit func(TagChang
 		return state.model.End
 	}
 	base := native.Block
-	native.Block = func(c *ui.Context, doc *parser.Document, i int) bool {
+	native.Block = func(doc *parser.Document, i int) bool {
 		if doc.Block(i).Kind != parser.SourcePrefix {
 			if base != nil {
-				return base(c, doc, i)
+				return base(doc, i)
 			}
 			return false
 		}
@@ -318,7 +343,11 @@ func (s *ReaderState) configureProperties(native *md.Options, edit func(TagChang
 		if version != nil {
 			v = version()
 		}
-		MarkdownProperties(c, state, PropertiesOptions{DocumentID: s.document.ID, Source: doc.Source(), Version: v, ReadOnly: edit == nil, OnTagChange: edit, OnInteraction: s.propertiesInteraction, OnViewSource: func() {
+		readOnly := edit == nil
+		if len(readOnlyWhen) > 0 {
+			readOnly = readOnly || readOnlyWhen[0]()
+		}
+		MarkdownProperties(state, PropertiesOptions{DocumentID: s.document.ID, Source: doc.Source(), Version: v, ReadOnly: readOnly, OnTagChange: edit, OnInteraction: s.propertiesInteraction, CopyProperty: copyProperty, OnViewSource: func() {
 			if s.onModeChanged != nil {
 				s.onModeChanged(Source)
 			} else {

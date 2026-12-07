@@ -1,6 +1,7 @@
 package markdownui
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"strings"
 	"testing"
@@ -8,8 +9,10 @@ import (
 
 func dailyPublicEditor(source string) (*EditorState, *ui.Tester) {
 	state := NewEditorState(Document{ID: "daily", Source: source, Path: "D:/synthetic/daily.md"})
-	view := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { MarkdownEditor(c, state, EditorOptions{}).Fill() })
+	view := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			MarkdownEditor(state, EditorOptions{}).Style(style.Width(style.Fill), style.Height(style.Fill))
+		})
 	}, 900, 600)
 	state.native.Focus()
 	view.Frame()

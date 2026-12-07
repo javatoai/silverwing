@@ -14,8 +14,8 @@ import (
 
 func TestLarkSettingsHaveNoGroupOrContactsControls(t *testing.T) {
 	s := newSettingsCLITabsTestApp(t)
-	v := ui.NewTester(func(c *ui.Context) {
-		s.renderSettingsCLI(c, setTheme(c, false), "lark", "Lark CLI", "larkExecutablePath")
+	v := ui.NewTester(func() {
+		s.renderSettingsCLI(setTheme(false), "lark", "Lark CLI", "larkExecutablePath")
 	}, 1000, 760)
 	for _, text := range []string{"通知配置", "测试联系人", "上线分支通知群", "添加联系人", "保存通知配置"} {
 		if v.HasText(text) {
@@ -70,7 +70,7 @@ func TestSettingsCLITabsIsolateAndRemember(t *testing.T) {
 			t.Run(fmt.Sprintf("%d/dark=%t", width, dark), func(t *testing.T) {
 				s := newSettingsCLITabsTestApp(t)
 				s.dark = dark
-				v := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, dark)) }, width, 854)
+				v := ui.NewTester(func() { s.settingsScreen(setTheme(dark)) }, float32(width), 854)
 				if s.currentSettingsCLITool() != "git" {
 					t.Fatal("first entry did not default to Git")
 				}
@@ -117,7 +117,7 @@ func TestSettingsCLITabsIsolateAndRemember(t *testing.T) {
 func TestSettingsCLITabsKeepDraftAndScroll(t *testing.T) {
 	s := newSettingsCLITabsTestApp(t)
 	s.navigateSettingsPage("cli-codex", "")
-	v := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1100, 760)
+	v := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1100, 760)
 	found := false
 	for range 40 {
 		v.Key(0, ui.KeyTab)
@@ -146,11 +146,12 @@ func TestSettingsCLITabsKeepDraftAndScroll(t *testing.T) {
 	}
 	config, _ := json.Marshal(map[string]any{"meegleProjects": projects})
 	s.settingsUnit.state.configJSON = string(config)
+	s.publishSettingsView()
 	v.Frame()
 	before, _ := v.Find("Meegle")
-	v.Scroll(800, 620, 0, 500)
+	v.Scroll(ui.Point{X: 800, Y: 620}, 0, 500)
 	meegleScroll := s.settingsUnit.state.settingsContentScrolls[s.settingsContentKey()]
-	position := meegleScroll.Y
+	position := meegleScroll.Y()
 	if position <= 0 {
 		t.Fatal("long Meegle content did not scroll")
 	}
@@ -162,13 +163,13 @@ func TestSettingsCLITabsKeepDraftAndScroll(t *testing.T) {
 		t.Fatal(err)
 	}
 	codexScroll := s.settingsUnit.state.settingsContentScrolls[s.settingsContentKey()]
-	if codexScroll == meegleScroll || codexScroll.Y != 0 || *s.input("setting:codexExecutablePath", "") != "fixture-unsaved-cli" || !entry.pending {
+	if codexScroll == meegleScroll || codexScroll.Y() != 0 || *s.input("setting:codexExecutablePath", "") != "fixture-unsaved-cli" || !entry.pending {
 		t.Fatal("CLI tabs shared scroll state or discarded pending input")
 	}
 	if err := v.Click("Meegle"); err != nil {
 		t.Fatal(err)
 	}
-	if s.settingsUnit.state.settingsContentScrolls[s.settingsContentKey()] != meegleScroll || meegleScroll.Y != position {
+	if s.settingsUnit.state.settingsContentScrolls[s.settingsContentKey()] != meegleScroll || meegleScroll.Y() != position {
 		t.Fatal("returning to Meegle lost its reading position")
 	}
 }
@@ -183,13 +184,13 @@ func TestSettingsCLITabsSearchRoutesAndDependencies(t *testing.T) {
 				t.Fatal("missing CLI path search result", query)
 			}
 			s.openSettingsSearchResult(matches[0])
-			v := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1100, 760)
+			v := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1100, 760)
 			v.Frame()
 			if s.currentSettingsCLITool() != tool || s.settingsUnit.state.settingsSearchPending || !v.HasText(query) {
 				t.Fatal("search did not select/reveal correct CLI", tool)
 			}
 			s.navigateSettingsPage("basic", "")
-			v = ui.NewTester(func(c *ui.Context) { s.settingsCLIDependency(c, setTheme(c, false), tool, "fixture dependency") }, 800, 400)
+			v = ui.NewTester(func() { s.settingsCLIDependency(setTheme(false), tool, "fixture dependency") }, 800, 400)
 			if err := v.Click("配置 " + settingsCLITitle(tool)); err != nil {
 				t.Fatal(err)
 			}
@@ -205,7 +206,7 @@ func TestSettingsCLITabsLoadAndRevealIgnoreInactiveJobs(t *testing.T) {
 	s.navigateSettingsPage("cli-codex", "")
 	s.toolsUnit.state.cliJobs = &cliJobState{requests: map[string]*cliJobRequest{"status:meegle": {tool: "meegle"}}}
 	s.openSettingsSearchResult(settingsSearchEntry{"cli-codex", "Codex CLI 状态", ""})
-	v := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1100, 760)
+	v := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1100, 760)
 	v.Frame()
 	if s.settingsUnit.state.settingsSearchPending {
 		t.Fatal("inactive CLI job blocked current search reveal")

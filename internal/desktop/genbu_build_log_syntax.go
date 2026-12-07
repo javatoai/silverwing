@@ -86,8 +86,14 @@ func genbuBuildLogSummary(summary string) code.TokenKind {
 	}
 }
 
-func genbuBuildLogTheme(p palette) *code.Theme {
+func genbuBuildLogTheme(dark bool) *code.Theme {
+	p := colors(dark)
 	theme := textEditorTheme(p)
+	native := nativeDesktopTheme(dark)
+	theme.Text = native.Resolve(theme.Text)
+	theme.Background = native.Resolve(theme.Background)
+	theme.ActiveLine = native.Resolve(theme.ActiveLine)
+	theme.Tokens[buildLogMuted].Color = native.Resolve(theme.Tokens[buildLogMuted].Color)
 	theme.Tokens[buildLogInfo].Color = p.blue.Mix(p.muted, .35)
 	theme.Tokens[buildLogSuccess].Color = p.green
 	theme.Tokens[buildLogWarning].Color = p.amber

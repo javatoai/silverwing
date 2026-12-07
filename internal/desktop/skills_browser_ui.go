@@ -8,6 +8,7 @@ import (
 
 	"silverwing-go/internal/application"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -366,150 +367,193 @@ func browserHasFile(files []map[string]any, path string) bool {
 	return false
 }
 
-func (s *app) renderSkillsBrowser(c *ui.Context, p palette) {
+func (s *app) renderSkillsBrowser(p palette) {
 	state := s.ensureSkillsBrowser()
-	if !s.loading && !state.catalogLoaded && !state.loadingCatalog && state.error == "" {
-		s.requestSkillsCatalog()
-	}
-	ui.Column(c.Key("skills-browser-content")).Grow(1).MinHeight(0).MinWidth(0).Gap(8).Children(func() {
-		if state.error != "" {
-			ui.Row(c).Padding(8, 10).Background(p.amberBg).Radius(7).Children(func() { label(c, state.error, 11, p.amber).Wrap() })
+	changes := s.desktopState().changes
+	ui.Watch(changes.Get, func(_, _ uint64) {
+		if !s.loading && !state.catalogLoaded && !state.loadingCatalog && state.error == "" {
+			s.requestSkillsCatalog()
 		}
-		s.renderSkillsBrowserPanes(c, p, state)
+	})
+	ui.Column().Key("skills-browser-content").Style(style.Grow(1), style.MinHeight(0), style.MinWidth(0), style.Gap(8)).Children(func() {
+		message := func() string { changes.Get(); return state.error }
+		ui.Show(func() bool { return message() != "" }, func() {
+			ui.Row().Style(style.Padding(8, 10), style.Background(p.amberBg), style.Radius(7)).Children(func() {
+				ui.Text(message).Style(style.FontSize(11), style.TextColor(p.amber), style.Wrap(true))
+			})
+		})
+		s.renderSkillsBrowserPanes(p, state)
 	})
 }
 
-func (s *app) renderSkillsBrowserList(c *ui.Context, p palette, state *skillsBrowserState) {
-	ui.Column(c).FillWidth().FillHeight().MinWidth(0).MinHeight(0).Background(p.surface).Padding(10, 8).Gap(7).Children(func() {
-		ui.Row(c).Height(34).Gap(6).AlignItems(ui.Center).Children(func() {
-			label(c, "已安装", 12, p.text).FontWeight(600).Grow(1)
-			label(c, fmt.Sprint(len(state.skills)), 10, p.muted)
-			s.overflowMenu(c, p, "skills-browser-more", "更多本机 Skill 操作", state.pendingRemove != "", func(m *overflowMenuBuilder) {
-				if m.Item("refresh", "刷新本机 Skills").Icon("refresh").Disabled(state.loadingCatalog || state.pendingRemove != "").Chosen() {
-					s.requestSkillsCatalog()
-				}
-				if state.selectedDirectory != "" {
-					m.Separator()
-					if m.Item("uninstall", "备份并卸载当前 Skill").Icon("delete").Disabled(state.pendingRemove != "").Dangerous().Chosen() {
-						nameCopy, directoryCopy := state.selectedSkillName, state.selectedDirectory
-						s.confirmNative("卸载 Skill？", "将从本机 Skill 目录删除此 Skill。SilverWing 会先创建可恢复备份；不会删除任何 Skill 来源配置。", nameCopy, func() {
+func (s *app) renderSkillsBrowserList(p palette, state *skillsBrowserState) {
+	changes := s.desktopState().changes
+	items := func() []map[string]any {
+		changes.Get()
+		return state.skills
+	}
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Background(p.surface), style.Padding(10, 8), style.Gap(7)).Children(func() {
+		ui.Row().Style(style.Height(34), style.Gap(6), style.Align(style.Center)).Children(func() {
+			label("已安装", 12, p.text).Style(style.FontWeight(600), style.Grow(1))
+			ui.Text(func() string { return fmt.Sprint(len(items())) }).Style(style.FontSize(10), style.TextColor(p.muted))
+			ui.DynamicOn(func() bool {
+				changes.Get()
+				return state.pendingRemove != ""
+			}, func(removing bool) {
+				s.overflowMenu(p, "skills-browser-more", "更多本机 Skill 操作", removing, func(menu *overflowMenuBuilder) {
+					menu.Item("refresh", "刷新本机 Skills").Icon("refresh").Disabled(state.loadingCatalog || state.pendingRemove != "").OnChoose(s.completeMaterialsAction(s.requestSkillsCatalog))
+					if state.selectedDirectory == "" {
+						return
+					}
+					name, directory := state.selectedSkillName, state.selectedDirectory
+					menu.Separator()
+					menu.Item("uninstall", "备份并卸载当前 Skill").Icon("delete").Disabled(state.pendingRemove != "").Dangerous().OnChoose(s.completeMaterialsAction(func() {
+						s.confirmNative("卸载 Skill？", "将从本机 Skill 目录删除此 Skill。SilverWing 会先创建可恢复备份；不会删除任何 Skill 来源配置。", name, func() {
 							id := s.nextSkillsBrowserRequest(state)
 							state.pendingRemove = id
-							s.act("skills.remove", "", "", "", "", "", map[string]any{"directoryName": directoryCopy, "confirmed": true, "browserRequestID": id})
+							s.act("skills.remove", "", "", "", "", "", map[string]any{"directoryName": directory, "confirmed": true, "browserRequestID": id})
 						})
-					}
-				}
+					}))
+				})
 			})
 		})
-		if state.loadingCatalog && !state.catalogLoaded {
-			label(c, "正在读取本机 Skills…", 11, p.muted).Wrap()
-			return
-		}
-		if state.error != "" && !state.catalogLoaded {
-			label(c, "读取失败，请从标题栏更多菜单重试。", 11, p.muted).Wrap()
-			return
-		}
-		if len(state.skills) == 0 {
-			label(c, "没有检测到带 SKILL.md 的 Skill 目录。", 11, p.muted).Wrap()
-			return
-		}
-		ui.Scroll(c.Key("skills-browser-list")).Grow(1).MinHeight(0).FillWidth().Gap(3).Children(func() {
-			for index, skill := range state.skills {
-				directory := mapString(skill, "directoryName")
-				name := mapString(skill, "name")
-				selected := directory == state.selectedDirectory
-				render := func() {
-					button := ui.ButtonBase(c.Key(fmt.Sprintf("skills-browser-skill-%d-%s", index, directory))).Row().FillWidth().MinHeight(54).Padding(8, 9).Gap(8).Radius(7).Label(name)
-					if s.page == "settings" {
-						button.Grow(1).MinWidth(0)
-					}
-					if selected {
-						button.Background(p.selected)
-					} else if button.Hovered() {
-						button.Background(p.soft)
-					}
-					button.Children(func() {
-						icon(c, "skills", 17, p.muted)
-						ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-							label(c, name, 11, p.text).FontWeight(500).SingleLine()
-							if s.page != "settings" {
-								label(c, mapString(skill, "description"), 9, p.muted).SingleLine()
-							}
-							label(c, extensionOwnershipLabel(mapString(skill, "ownership")), 8, p.muted).SingleLine()
-							origin := skillInstalledOriginText(skill)
-							label(c, origin, 8, p.muted).SingleLine().Tooltip(origin)
-						})
-					})
-					if button.Clicked() {
-						s.selectBrowserSkill(skill)
-						state.layout.compactPane = skillsBrowserDirectoryPane
-					}
-					if s.page == "settings" && mapString(skill, "description") != "" {
-						settingsHelp(c, p, name, mapString(skill, "description"))
-					}
-				}
-				if s.page == "settings" {
-					ui.Row(c.Key(fmt.Sprintf("skills-browser-row-%d-%s", index, directory))).FillWidth().MinWidth(0).Gap(4).AlignItems(ui.Center).Children(render)
-				} else {
-					render()
-				}
+		message := func() string {
+			changes.Get()
+			switch {
+			case state.loadingCatalog && !state.catalogLoaded:
+				return "正在读取本机 Skills…"
+			case state.error != "" && !state.catalogLoaded:
+				return "读取失败，请从标题栏更多菜单重试。"
+			case len(state.skills) == 0:
+				return "没有检测到带 SKILL.md 的 Skill 目录。"
+			default:
+				return ""
 			}
+		}
+		ui.Show(func() bool { return message() != "" }, func() {
+			ui.Text(message).Style(style.FontSize(11), style.TextColor(p.muted), style.Wrap(true))
+		}, func() {
+			ui.ScrollView().Key("skills-browser-list").Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Gap(3)).Children(func() {
+				ui.ForStore(items, func(skill map[string]any) string { return mapString(skill, "directoryName") }, func(item *ui.Store[map[string]any]) {
+					s.renderLocalSkillRow(p, state, item)
+				})
+			})
 		})
 	})
 }
 
-func (s *app) renderSkillsBrowserPreview(c *ui.Context, p palette, state *skillsBrowserState) {
-	ui.Column(c).Grow(1).FillWidth().MinWidth(0).MinHeight(0).Background(p.surface).Padding(8).Gap(6).Children(func() {
-		ui.Row(c).Height(36).Gap(8).AlignItems(ui.Center).Children(func() {
-			label(c, firstNonEmpty(state.selectedPath, "预览"), 12, p.text).FontWeight(600).Grow(1).SingleLine().Tooltip(state.selectedPath)
-			if state.previewLoaded {
-				if state.previewMarkdown && state.markdown != nil {
-					s.renderReadonlyMarkdownReaderActions(c, p, state.markdown, func(menu *overflowMenuBuilder) {
-						if menu.Item("copy-markdown", "复制 Markdown 源码").Icon("copy").Chosen() {
-							s.copyTextToClipboard(c.Services(), state.preview, "")
-						}
-						if menu.Item("copy-path", "复制文件路径").Icon("file").Chosen() {
-							s.copyTextToClipboard(c.Services(), filepath.Join(state.root, state.selectedDirectory, filepath.FromSlash(state.selectedPath)), "")
-						}
-					})
-				} else {
-					if iconButton(c, "skills-browser-copy", "copy", "复制文件内容", p).Clicked() {
-						s.copyTextToClipboard(c.Services(), state.preview, "")
-					}
-					if iconButton(c, "skills-browser-copy-path", "file", "复制文件路径", p).Clicked() {
-						s.copyTextToClipboard(c.Services(), filepath.Join(state.root, state.selectedDirectory, filepath.FromSlash(state.selectedPath)), "")
-					}
-				}
+func (s *app) renderLocalSkillRow(p palette, state *skillsBrowserState, item *ui.Store[map[string]any]) {
+	changes := s.desktopState().changes
+	directory := mapString(item.Peek(), "directoryName")
+	name := func() string { return mapString(item.Get(), "name") }
+	selected := func() bool {
+		changes.Get()
+		return directory == state.selectedDirectory
+	}
+	inSettings := s.page == "settings"
+	button := ui.ButtonBase().Key("skills-browser-skill-"+directory).Label(name).
+		Style(style.Direction(style.Horizontal), style.Width(style.Fill), style.MinHeight(54), style.Padding(8, 9), style.Gap(8), style.Radius(7),
+			style.Hover(style.Background(p.soft)), style.When(selected, style.Background(p.selected)))
+	if inSettings {
+		button.Style(style.MinWidth(0))
+	}
+	button.OnClick(s.completeMaterialsAction(func() {
+		s.selectBrowserSkill(item.Peek())
+		state.layout.compactPane = skillsBrowserDirectoryPane
+	})).Children(func() {
+		if !inSettings {
+			icon("skills", 17, p.muted)
+		}
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+			ui.Text(name).Style(style.FontSize(11), style.TextColor(p.text), style.FontWeight(500), style.SingleLine(true))
+			if !inSettings {
+				ui.Text(func() string { return mapString(item.Get(), "description") }).Style(style.FontSize(9), style.TextColor(p.muted), style.SingleLine(true))
 			}
-			if state.loadingPreview {
-				label(c, "读取中…", 10, p.muted)
+			ui.Text(func() string { return extensionOwnershipLabel(mapString(item.Get(), "ownership")) }).Style(style.FontSize(8), style.TextColor(p.muted), style.SingleLine(true))
+			origin := func() string { return skillInstalledOriginText(item.Get()) }
+			ui.Text(origin).Style(style.FontSize(8), style.TextColor(p.muted), style.SingleLine(true)).Tooltip(origin)
+		})
+	})
+}
+
+func (s *app) renderSkillsBrowserPreview(p palette, state *skillsBrowserState) {
+	ctx := ui.Current()
+	changes := s.desktopState().changes
+	clipboard := materialsTextClipboard{ctx.Clipboard()}
+	type previewOwner struct {
+		directory, path string
+		loaded          bool
+		markdown        *markdownEditorState
+	}
+	current := func() previewOwner {
+		changes.Get()
+		var markdown *markdownEditorState
+		if state.previewMarkdown {
+			markdown = state.markdown
+		}
+		return previewOwner{state.selectedDirectory, state.selectedPath, state.previewLoaded, markdown}
+	}
+	ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Background(p.surface), style.Padding(8), style.Gap(6)).Children(func() {
+		ui.Row().Style(style.Height(36), style.Gap(8), style.Align(style.Center)).Children(func() {
+			title := func() string { return firstNonEmpty(current().path, "预览") }
+			ui.Text(title).Style(style.FontSize(12), style.TextColor(p.text), style.FontWeight(600), style.Grow(1), style.SingleLine(true)).
+				Tooltip(func() string { return current().path })
+			ui.DynamicOn(current, func(owner previewOwner) {
+				if !owner.loaded {
+					return
+				}
+				copy := func(path bool) func() {
+					return s.completeMaterialsAction(func() {
+						if state.selectedDirectory != owner.directory || state.selectedPath != owner.path || !state.previewLoaded {
+							return
+						}
+						value := state.preview
+						if path {
+							value = filepath.Join(state.root, owner.directory, filepath.FromSlash(owner.path))
+						}
+						s.copyTextToClipboard(clipboard, value, "")
+					})
+				}
+				if owner.markdown != nil {
+					s.renderReadonlyMarkdownReaderActions(p, owner.markdown, func(menu *overflowMenuBuilder) {
+						menu.Item("copy-markdown", "复制 Markdown 源码").Icon("copy").OnChoose(copy(false))
+						menu.Item("copy-path", "复制文件路径").Icon("file").OnChoose(copy(true))
+					})
+					return
+				}
+				iconButton("skills-browser-copy", "copy", "复制文件内容", p).OnClick(copy(false))
+				iconButton("skills-browser-copy-path", "file", "复制文件路径", p).OnClick(copy(true))
+			})
+			ui.Show(func() bool {
+				changes.Get()
+				return state.loadingPreview
+			}, func() { label("读取中…", 10, p.muted) })
+		})
+		message := func() string { changes.Get(); return state.fileError }
+		ui.Show(func() bool { return message() != "" }, func() {
+			ui.Text(message).Style(style.FontSize(11), style.TextColor(p.amber), style.Wrap(true))
+		})
+		ui.DynamicOn(current, func(owner previewOwner) {
+			switch {
+			case owner.directory == "":
+				emptyPanel(p, "选择本机 Skill", "左侧显示当前用户目录中可识别的 Skills。")
+			case owner.path == "":
+				label("请选择文件查看内容。", 11, p.muted)
+			case !owner.loaded:
+				ui.Show(func() bool { return message() == "" }, func() {
+					label("选择文件后在此预览；不会执行 Skill 内容。", 11, p.muted)
+				})
+			case owner.markdown != nil:
+				ui.Box().Key("skills-browser-markdown-preview").Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8)).Children(func() {
+					s.renderReadonlyMarkdownReaderContent(p, owner.markdown)
+				})
+			default:
+				ui.DynamicOn(func() string {
+					changes.Get()
+					return state.preview
+				}, func(_ string) { s.renderSkillsCodeReader(p, state) })
 			}
 		})
-		if state.fileError != "" {
-			label(c, state.fileError, 11, p.amber).Wrap()
-			if !state.previewLoaded {
-				return
-			}
-		}
-		if state.selectedDirectory == "" {
-			emptyPanel(c, p, "选择本机 Skill", "左侧显示当前用户目录中可识别的 Skills。")
-			return
-		}
-		if state.selectedPath == "" {
-			label(c, "请选择文件查看内容。", 11, p.muted)
-			return
-		}
-		if !state.previewLoaded {
-			label(c, "选择文件后在此预览；不会执行 Skill 内容。", 11, p.muted)
-			return
-		}
-		if state.previewMarkdown && state.markdown != nil {
-			ui.Box(c.Key("skills-browser-markdown-preview")).Grow(1).FillWidth().MinWidth(0).MinHeight(0).Background(p.surface).Border(1, p.line).Radius(8).Children(func() {
-				s.renderReadonlyMarkdownReaderContent(c, p, state.markdown)
-			})
-		} else {
-			s.renderSkillsCodeReader(c, p, state)
-		}
 	})
 }
 

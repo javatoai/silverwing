@@ -120,7 +120,7 @@ func (s *app) updateTagGenbuProbe(request *tagGenbuAutoProbeRequest, win tagGenb
 		return
 	}
 	updated := make(chan struct{})
-	win.Update(func() {
+	s.postDesktop(win, func() {
 		defer close(updated)
 		if s.tagGenbuAutoProbeRequestRelevant(request) {
 			apply()

@@ -35,7 +35,7 @@ func (s *app) markdownClipboardContent(ctx context.Context) (markdownui.Clipboar
 }
 
 func (s *app) importMarkdownResources(state *markdownEditorState, ctx context.Context, request markdownui.ImportRequest, complete func(markdownui.ImportResult, error)) {
-	if state == nil || state.componentEditor == nil || !s.markdownEditorIsCurrent(state) || !s.materialsMarkdownWritable(state.path) || s.win == nil || s.win.IsDestroyed() {
+	if state == nil || state.componentEditor == nil || !s.markdownEditorIsCurrent(state) || !s.materialsMarkdownWritable(state.path) || s.backend == nil || s.win == nil || s.win.IsDestroyed() {
 		complete(markdownui.ImportResult{}, errors.New("当前文档不可导入图片"))
 		return
 	}
@@ -46,6 +46,16 @@ func (s *app) importMarkdownResources(state *markdownEditorState, ctx context.Co
 	}
 	taskID := state.taskID
 	owner, identity, path, win, backend := state.componentEditor, state.liveIdentity, state.path, s.win, s.backend
+	if snapshot := owner.Snapshot(); snapshot.DocumentID != request.DocumentID || snapshot.Version != request.Version ||
+		snapshot.Composing || request.DocumentPath != path || owner.Mode() != markdownui.Live {
+		complete(markdownui.ImportResult{}, markdownui.ErrStale)
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	files := append([]string(nil), request.Files...)
+	imagePNG := append([]byte(nil), request.ImagePNG...)
 	documentRelative := path
 	if filepath.IsAbs(documentRelative) {
 		var err error
@@ -77,12 +87,15 @@ func (s *app) importMarkdownResources(state *markdownEditorState, ctx context.Co
 	}
 	go func() {
 		result := markdownui.ImportResult{}
-		var err error
-		files := append([]string(nil), request.Files...)
-		if request.Pick {
+		err := ctx.Err()
+		if err == nil && request.Pick {
 			files, err = mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: "插入本地图片", DefaultPath: scope.root, Multiple: true, Filters: []mygo.FileFilter{{Name: "图片", Extensions: []string{"png", "jpg", "jpeg", "gif", "webp"}}}})
+			imagePNG = nil
 		}
-		if err == nil && (len(files) > 0 || len(request.ImagePNG) > 0) {
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err == nil && (len(files) > 0 || len(imagePNG) > 0) {
 			mkdir := action("document.mkdir")
 			mkdir.Path = filepath.Dir(directory)
 			mkdir.Payload["name"] = folder
@@ -102,8 +115,8 @@ func (s *app) importMarkdownResources(state *markdownEditorState, ctx context.Co
 			for _, file := range files {
 				inputs = append(inputs, documents.ClipboardPayload{Files: []string{file}})
 			}
-			if len(files) == 0 && len(request.ImagePNG) > 0 {
-				inputs = append(inputs, documents.ClipboardPayload{ImagePNG: request.ImagePNG})
+			if len(files) == 0 && len(imagePNG) > 0 {
+				inputs = append(inputs, documents.ClipboardPayload{ImagePNG: imagePNG})
 			}
 			for _, input := range inputs {
 				if err != nil {
@@ -143,10 +156,23 @@ func (s *app) importMarkdownResources(state *markdownEditorState, ctx context.Co
 		if win.IsDestroyed() {
 			return
 		}
-		win.Update(func() {
-			if state.componentEditor != owner || state.closed || state.detached || state.readOnly || state.liveIdentity != identity || state.path != path || !s.markdownEditorIsCurrent(state) || !s.materialsMarkdownWritable(path) || owner.Snapshot().Version != request.Version {
+		s.postDesktop(win, func() {
+			if win.IsDestroyed() {
+				return
+			}
+			if state.componentEditor != owner || state.closed || state.detached || state.readOnly || state.liveIdentity != identity ||
+				state.path != path || !s.markdownEditorIsCurrent(state) || !s.materialsFileScopeMatches(scope) ||
+				!s.materialsMarkdownWritable(path) || owner.Mode() != markdownui.Live {
 				complete(markdownui.ImportResult{}, fmt.Errorf("%w：图片导入结果未写入已变化的文档", markdownui.ErrStale))
 				return
+			}
+			snapshot := owner.Snapshot()
+			if snapshot.DocumentID != request.DocumentID || snapshot.Version != request.Version || snapshot.Composing {
+				complete(markdownui.ImportResult{}, fmt.Errorf("%w：图片导入结果未写入已变化的文档", markdownui.ErrStale))
+				return
+			}
+			if err == nil {
+				err = ctx.Err()
 			}
 			complete(result, err)
 		})
@@ -282,7 +308,10 @@ func (s *app) importInstructionMarkdownResources(state *markdownEditorState, ctx
 		if win.IsDestroyed() {
 			return
 		}
-		win.Update(func() {
+		s.postDesktop(win, func() {
+			if win.IsDestroyed() {
+				return
+			}
 			if !s.instructionMarkdownImportCurrent(state, owner) {
 				complete(markdownui.ImportResult{}, fmt.Errorf("%w：图片导入结果未写入已变化的说明", markdownui.ErrStale))
 				return

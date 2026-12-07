@@ -143,7 +143,7 @@ func (s *app) startRequirementSprintCatalogRefresh() {
 		result, err := executeRequirementListJob(backend, request)
 		if !window.IsDestroyed() {
 			updated := make(chan struct{})
-			window.Update(func() {
+			s.postDesktop(window, func() {
 				defer close(updated)
 				s.finishRequirementSprintCatalogJob(request, result, err)
 			})

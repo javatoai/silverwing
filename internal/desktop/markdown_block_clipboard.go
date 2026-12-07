@@ -8,7 +8,7 @@ import (
 
 // Block selections copy their exact Markdown, rather than a rendered fragment.
 // The same typed clipboard boundary reports Windows failures before any edit.
-func (s *app) handleMarkdownBlockClipboard(c *ui.Context, state *markdownEditorState, event ui.InputEvent) bool {
+func (s *app) handleMarkdownBlockClipboard(state *markdownEditorState, event ui.InputEvent) bool {
 	if state.doc.Snapshot().Selection == nil {
 		return false
 	}
@@ -20,7 +20,7 @@ func (s *app) handleMarkdownBlockClipboard(c *ui.Context, state *markdownEditorS
 		return true
 	}
 	if command == "copy" || command == "cut" {
-		if err := s.writeMarkdownRichClipboard(c, application.RichClipboardContent{Text: state.doc.SelectedSource()}); err != nil {
+		if err := s.writeMarkdownRichClipboard(application.RichClipboardContent{Text: state.doc.SelectedSource()}); err != nil {
 			s.lastError = err.Error()
 			return true
 		}
@@ -33,7 +33,7 @@ func (s *app) handleMarkdownBlockClipboard(c *ui.Context, state *markdownEditorS
 		}
 		return true
 	}
-	content, err := s.readMarkdownRichClipboard(c)
+	content, err := s.readMarkdownRichClipboard()
 	if err != nil {
 		s.lastError = err.Error()
 		return true

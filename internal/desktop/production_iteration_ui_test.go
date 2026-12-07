@@ -16,20 +16,20 @@ import (
 	"silverwing-go/internal/production"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func productionIterationTester(s *app, width int, dark bool) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, dark)
-		ui.MenuScope(c, s.popupMenuScope())
-		ui.Row(c).Fill().Background(p.bg).AlignItems(ui.Stretch).Children(func() { s.renderProductionPage(c, p) })
-		s.renderProductionDiffDialog(c, p)
-		s.renderProductionWorktreesDialog(c, p)
-		s.renderProductionHistoryDialog(c, p)
-		s.renderConfirmationDialog(c, p)
-		ui.ThemedMenus(c, s.popupMenuScope())
-	}, width, 900)
+	return ui.NewTesterWith(func() {
+		p := setTheme(dark)
+		ui.Current().SetMenuPresentation(ui.PopoverMenus)
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.bg), style.Align(style.Stretch)).Children(func() { s.renderProductionPage(p) })
+		s.renderProductionDiffDialog(p)
+		s.renderProductionWorktreesDialog(p)
+		s.renderProductionHistoryDialog(p)
+		s.renderConfirmationDialog(p)
+	}, float32(width), float32(900), ui.TesterOptions{Now: time.Now()})
 }
 
 func TestProductionCompactServiceLabelsDoNotChangeWithSearch(t *testing.T) {
@@ -40,8 +40,15 @@ func TestProductionCompactServiceLabelsDoNotChangeWithSearch(t *testing.T) {
 	}
 	other := productionServiceChoice{Service: application.Service{ID: "other", GroupID: "other", Name: "国外服务"}}
 	s.releaseUnit.state.production.choices = append(s.releaseUnit.state.production.choices, other)
-	*s.input("production-service-query", "") = "示例服务"
-	tester = productionIterationTester(s, 960, false)
+	s.publishProductionPresentation()
+	tester.Frame()
+	if !tester.HasText("国外服务") {
+		t.Fatal("the second service did not appear in the unfiltered list")
+	}
+	if err := tester.Focus("搜索生产发布服务"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("示例服务")
 	if !tester.HasText("示例服务") || tester.HasText("国外服务") {
 		t.Fatal("filter changed flat service presentation or did not filter")
 	}
@@ -55,6 +62,7 @@ func TestProductionEndBatchOnlyAvailableForActiveBatch(t *testing.T) {
 		t.Fatal("active release header is missing the end action or exposes a manual baseline")
 	}
 	v.Busy = true
+	s.publishProductionPresentation()
 	tester.Frame()
 	if err := tester.Click("结束批次"); err != nil || s.confirmationDialog != nil {
 		t.Fatal("busy batch exposed the end confirmation")
@@ -62,6 +70,7 @@ func TestProductionEndBatchOnlyAvailableForActiveBatch(t *testing.T) {
 	v.Busy = false
 	s.ensureProduction().batches = nil
 	v.BatchID = ""
+	s.publishProductionPresentation()
 	tester.Frame()
 	if tester.HasText("结束批次") || !tester.HasText("重新检查") {
 		t.Fatal("unstarted release must show baseline inspection without an end action")
@@ -215,7 +224,7 @@ func TestProductionManyMergesRemainFlatAndActionsReachable(t *testing.T) {
 			}
 			s.releaseUnit.state.production.batches[0] = b
 			tester := productionIterationTester(s, width, dark)
-			tester.SetSize(width, 5000)
+			tester.Resize(float32(width), float32(5000))
 			if !tester.HasText("已合并：feature/iteration-119") || !tester.HasText("已合并：feature/iteration-000") || tester.HasText("合并记录 ·") {
 				t.Fatal("successful merge history is still collapsed or truncated")
 			}
@@ -225,8 +234,8 @@ func TestProductionManyMergesRemainFlatAndActionsReachable(t *testing.T) {
 					t.Fatalf("history displaced %s: %+v", control, rect)
 				}
 			}
-			tester.SetSize(width, 900)
-			tester.Scroll(float32(width-140), 500, 0, 6000)
+			tester.Resize(float32(width), float32(900))
+			tester.Scroll(ui.Point{X: float32(width - 140), Y: 500}, 0, 6000)
 			for _, control := range []string{"合并到 release", "构建 Tag"} {
 				rect, ok := tester.Find(control)
 				if !ok || rect.Y < 0 || rect.Y+rect.H > 900 {

@@ -10,7 +10,6 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/tools"
 
-	"github.com/egoist/mygo/ui"
 	codeeditor "github.com/egoist/mygo/ui/editor"
 )
 
@@ -30,13 +29,12 @@ type jsonToolState struct {
 	findIndex              int
 	findChanged            bool
 	lines                  jsonNativeLines
-	scroll                 ui.ScrollState
+	scroll                 struct{ X, Y float32 }
 	native                 codeeditor.State
 	nativeSource           string
 	nativeVersion          uint64
 	nativeIndex            *jsonTextIndex
 	nativeIndexVersion     uint64
-	nativeNodeMenu         *jsonNodeCopyRequest
 	foldCache              map[int]tools.JSONSourceNode
 	foldCacheProjection    uint64
 	gutterLines            []int
@@ -61,10 +59,11 @@ type jsonToolState struct {
 // input map. Revisions are carried through asynchronous actions so an old
 // response can never replace a newer edit.
 type toolPageState struct {
-	activeTab     string
-	base64Tool    base64ToolState
-	qrTool        qrToolState
-	textCountTool textCountToolState
+	toolViewProjections map[*toolViewProjection]struct{}
+	activeTab           string
+	base64Tool          base64ToolState
+	qrTool              qrToolState
+	textCountTool       textCountToolState
 
 	jsonSource             string
 	jsonDoc                tools.JSONDocument
@@ -200,7 +199,8 @@ func (s *app) queueJSONValidation() {
 		if s.win == nil {
 			return
 		}
-		s.win.Update(func() {
+		s.postDesktop(s.win, func() {
+			defer s.publishDeveloperToolsView()
 			if s.toolsUnit.state.tools != state || state.jsonRevision != revision || state.jsonSource != source || ctx.Err() != nil {
 				return
 			}
@@ -252,7 +252,8 @@ func (s *app) queueTimeConversion() {
 		if s.win == nil {
 			return
 		}
-		s.win.Update(func() {
+		s.postDesktop(s.win, func() {
+			defer s.publishDeveloperToolsView()
 			if s.toolsUnit.state.tools != state || state.timeRevision != revision || state.timeInput != source || state.timeZone != zone || ctx.Err() != nil {
 				return
 			}
@@ -315,7 +316,8 @@ func (s *app) queueDiff() {
 		if s.win == nil {
 			return
 		}
-		s.win.Update(func() {
+		s.postDesktop(s.win, func() {
+			defer s.publishDeveloperToolsView()
 			if s.toolsUnit.state.tools != state || state.diffRevision != revision || state.diffLeft != left || state.diffRight != right ||
 				state.diffJSONMode != jsonMode || (jsonMode && state.diffJSONIgnore != ignore) || ctx.Err() != nil {
 				return

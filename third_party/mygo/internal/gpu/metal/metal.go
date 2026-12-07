@@ -141,6 +141,7 @@ var (
 	cfAbsoluteTimeGetCurrent      func() float64
 	cfRunLoopTimerCreate          func(alloc uintptr, fireDate, interval float64, flags uint64, order int, callout uintptr, ctx *cfTimerContext) uintptr
 	cfRunLoopTimerSetNextFireDate func(timer uintptr, date float64)
+	cfRunLoopTimerSetTolerance    func(timer uintptr, tolerance float64)
 	cfRunLoopAddTimer             uintptr
 	cfRunLoopGetMain              uintptr
 	cfRunLoopTimerInvalidate      uintptr
@@ -198,6 +199,7 @@ func load() error {
 		timeNow := sym(cf, "CFAbsoluteTimeGetCurrent")
 		timerCreate := sym(cf, "CFRunLoopTimerCreate")
 		timerSetNext := sym(cf, "CFRunLoopTimerSetNextFireDate")
+		timerSetTol := sym(cf, "CFRunLoopTimerSetTolerance")
 		cfRunLoopAddTimer = sym(cf, "CFRunLoopAddTimer")
 		cfRunLoopGetMain = sym(cf, "CFRunLoopGetMain")
 		cfRunLoopTimerInvalidate = sym(cf, "CFRunLoopTimerInvalidate")
@@ -216,6 +218,7 @@ func load() error {
 		purego.RegisterFunc(&cfAbsoluteTimeGetCurrent, timeNow)
 		purego.RegisterFunc(&cfRunLoopTimerCreate, timerCreate)
 		purego.RegisterFunc(&cfRunLoopTimerSetNextFireDate, timerSetNext)
+		purego.RegisterFunc(&cfRunLoopTimerSetTolerance, timerSetTol)
 		commonModes = *(*uintptr)(ptr(modes))
 		trimCallback = purego.NewCallback(func(timer, info uintptr) {
 			if r := trimTimers[info]; r != nil {
@@ -445,6 +448,7 @@ type Renderer struct {
 	// gamut, and layerWide that the layer's drawables hold them; wideErr
 	// is why they cannot.
 	wide, layerWide bool
+	layerReadable   bool
 	wideErr         error
 	// layer is the CAMetalLayer in superlayer, the view's.
 	layer, superlayer id
@@ -473,6 +477,9 @@ type Renderer struct {
 	video  videoState
 	// canvases are the textures canvases are drawn into.
 	canvases map[uint64]*canvasTexture
+	// atlases are the atlases of the frame being drawn, which mask and
+	// color hold: a canvas's scene may draw from its own (scene.Scene.Own).
+	atlases [2]*scene.Atlas
 	// blurred are the textures of the images the frame draws blurred
 	// (gpu.Builder.BlurredImage), the first used of them, and blurTmp the
 	// textures their passes go through; stopsTex is the texture of the
@@ -493,12 +500,15 @@ type Renderer struct {
 	checked bool
 
 	// lastRender is when the last frame drew; trimTimer trims the
-	// drawables once none has for a while, armed until it fires, and
-	// trimmed is whether it did.
+	// drawables once none has for a while, armed until it fires (at
+	// trimAt), and trimmed is whether it did. occluded tells that nothing
+	// of the window shows (SetOccluded): the while is shorter then.
 	lastRender         time.Time
 	trimTimer          uintptr
 	trimHandle         uintptr
+	trimAt             time.Time
 	trimArmed, trimmed bool
+	occluded           bool
 
 	// diff finds what changed since the last frame drawn, and ages what
 	// changed since each drawable was (see gpu.Ages); redrew is how much
@@ -538,9 +548,9 @@ func New(layer uintptr) (r *Renderer, err error) {
 		}
 		send(ml, "setDevice:", r.device)
 		send(ml, "setPixelFormat:", pixelFormatBGRA8Unorm)
-		// Effects read their backdrops from the drawable, which their
-		// passes sample then.
-		send(ml, "setFramebufferOnly:", 0)
+		// Framebuffer-only lets Apple Silicon compress drawables until a
+		// scene draws backdrop effects that sample from the drawable.
+		send(ml, "setFramebufferOnly:", 1)
 		// Two drawables are too few: on a ProMotion display, frames
 		// waited for one most of each refresh. Three, as Core
 		// Animation makes while a window animates, also let both instance
@@ -749,6 +759,21 @@ func (r *Renderer) setLayerWide(on bool) (changed bool) {
 	send(r.layer, "setColorspace:", space)
 	send(tx, "commit")
 	r.layerWide = on
+	return true
+}
+
+// setLayerReadable clears framebufferOnly once a scene draws backdrop effects
+// that sample from the drawable.
+func (r *Renderer) setLayerReadable(on bool) bool {
+	if !on || r.layerReadable || r.layer == 0 {
+		return false
+	}
+	tx := class("CATransaction")
+	send(tx, "begin")
+	send(tx, "setDisableActions:", 1)
+	send(r.layer, "setFramebufferOnly:", 0)
+	send(tx, "commit")
+	r.layerReadable = true
 	return true
 }
 
@@ -1202,6 +1227,7 @@ func (r *Renderer) prepare(s *scene.Scene) (cb id, built *scene.Scene, err error
 	if err := r.syncAtlas(&r.color, s.ColorAtlas, pixelFormatRGBA8Unorm); err != nil {
 		return 0, nil, err
 	}
+	r.atlases = [2]*scene.Atlas{s.MaskAtlas, s.ColorAtlas}
 	r.pipes.fallbacks = 0
 	r.used = 0
 	cb = send(r.queue, "commandBuffer")
@@ -1220,6 +1246,9 @@ func (r *Renderer) prepare(s *scene.Scene) (cb id, built *scene.Scene, err error
 		return 0, nil, err
 	}
 	r.b.Wide = r.cur.format == pixelFormatRGBA16Float
+	// The frames' builder replays what did not change since the last
+	// frame, as the Differ finds it (gpu.Builder.Differ).
+	r.b.Differ = &r.diff
 	if built, err = r.build(cb, s, &r.drawState); err != nil {
 		return 0, nil, err
 	}
@@ -1249,8 +1278,16 @@ func (r *Renderer) drawCanvas(cb id, c *scene.Image) error {
 		t.w, t.h = c.W, c.H
 	}
 	// In BGRA8, in sRGB, whatever the frame's format.
-	saved := r.cur
-	defer func() { r.cur = saved }()
+	saved, frame := r.cur, [2]texture{r.mask, r.color}
+	defer func() {
+		r.cur = saved
+		for i, a := range [2]*texture{&r.mask, &r.color} {
+			if a.tex != frame[i].tex {
+				release(&a.tex)
+			}
+			*a = frame[i]
+		}
+	}()
 	r.cur = &r.formats[0]
 	if r.cur.pipeline == 0 {
 		if err := r.makePipelines(r.cur); err != nil {
@@ -1259,6 +1296,21 @@ func (r *Renderer) drawCanvas(cb id, c *scene.Image) error {
 	}
 	cs := c.Scene
 	cs.Width, cs.Height = c.W, c.H
+	// A canvas that keeps its glyphs (scene.Scene.Own) draws them from
+	// atlases of its own, in textures made for this drawing, which the
+	// command buffer keeps until the frame is drawn.
+	if a := cs.MaskAtlas; a != nil && a != r.atlases[0] {
+		r.mask = texture{}
+		if err := r.syncAtlas(&r.mask, a, pixelFormatR8Unorm); err != nil {
+			return err
+		}
+	}
+	if a := cs.ColorAtlas; a != nil && a != r.atlases[1] {
+		r.color = texture{}
+		if err := r.syncAtlas(&r.color, a, pixelFormatRGBA8Unorm); err != nil {
+			return err
+		}
+	}
 	t.b.Wide = false
 	t.b.Opaque, t.b.Classes = r.b.Opaque, r.b.Classes
 	t.b.NoCull, t.b.NoShadowSplit, t.b.NoRingSplit, t.b.NoCornerSplit = r.b.NoCull, r.b.NoShadowSplit, r.b.NoRingSplit, r.b.NoCornerSplit
@@ -1385,6 +1437,10 @@ func (r *Renderer) drawBuilt(cb id, s *scene.Scene, target id, d *drawState, par
 	for i, b := range d.b.Batches {
 		sc := frameScissor(b.Scissor, s)
 		want := d.pipes[i]
+		if part != nil {
+			// Where its instances draw (gpu.Builder.BoundBatches).
+			sc = d.b.Within(i, sc)
+		}
 		if b.Count == 0 || sc.Empty() || want == 0 || !meets(sc, areas) {
 			continue
 		}
@@ -1779,6 +1835,7 @@ func (r *Renderer) render(s *scene.Scene) error {
 		r.cur = &r.formats[1]
 	}
 	changed := r.setLayerWide(r.wide)
+	changed = r.setLayerReadable(len(s.Effects) > 0) || changed
 	changed = r.fit(s.Width, s.Height, scale) || changed
 	// A frame changing the layer, or showing web views, which move with
 	// the window's other changes, presents with the Core Animation
@@ -1887,6 +1944,7 @@ func (r *Renderer) drawFrame(s *scene.Scene, damage []image.Rectangle, known boo
 		r.forgetFrames()
 		return 0, err
 	}
+	r.b.BoundBatches(r.diff.Bounds())
 	damage = r.pipelineDamage(damage, known)
 	r.ages.Add(damage, !known)
 	target := acquire()
@@ -2014,13 +2072,41 @@ func (r *Renderer) releaseTextures() {
 // go: about when the Metal driver frees its own memory of frames.
 const trimAfter = 2 * time.Second
 
+// occludedTrimAfter is that time while nothing of the window shows
+// (SetOccluded), as a background tab, a minimized window or one on
+// another Space: it draws nothing then but after input or for a capture,
+// so its drawables, as large as the window, go as soon as the frame it
+// drew as it went out of sight is done, rather than costing every window
+// out of sight two or three frames of memory (#2040). Long enough that
+// keys typed into a key window that others cover do not make them again
+// for each.
+const occludedTrimAfter = 500 * time.Millisecond
+
+// SetOccluded tells the renderer whether nothing of its window shows on
+// screen, so that it gives back its spare drawables occludedTrimAfter
+// after its last frame rather than trimAfter. The layer keeps the frame
+// it shows, which the Dock shows of a minimized window, Mission Control
+// and a Space sliding in show of the others, and captures of the window
+// see, until a frame drawn once some of it shows replaces it, whole and
+// at the window's size.
+func (r *Renderer) SetOccluded(on bool) {
+	if on == r.occluded {
+		return
+	}
+	r.occluded = on
+	if on && !r.trimmed && !r.lastRender.IsZero() {
+		r.armTrim()
+	}
+}
+
 // armTrim has the renderer's timer trim the drawables once it draws
-// nothing for trimAfter.
+// nothing for trimAfter, or occludedTrimAfter while occluded, unless it is
+// armed to fire sooner.
 func (r *Renderer) armTrim() {
 	// The timer fires on the main run loop, which on iOS is UIKit's
 	// thread, not the one drawing: the system's memory warnings trim there
 	// instead (Renderer.Trim).
-	if r.trimArmed || runtime.GOOS == "ios" {
+	if runtime.GOOS == "ios" {
 		return
 	}
 	if r.trimTimer == 0 {
@@ -2036,25 +2122,72 @@ func (r *Renderer) armTrim() {
 		mainLoop, _, _ := purego.SyscallN(cfRunLoopGetMain)
 		purego.SyscallN(cfRunLoopAddTimer, mainLoop, r.trimTimer, commonModes)
 	}
-	cfRunLoopTimerSetNextFireDate(r.trimTimer, cfAbsoluteTimeGetCurrent()+trimAfter.Seconds())
-	r.trimArmed = true
+	after := trimAfter
+	if r.occluded {
+		after = occludedTrimAfter
+	}
+	if at := time.Now().Add(after); !r.trimArmed || at.Before(r.trimAt) {
+		r.setTrimTimer(at)
+	}
 }
 
-// trimIfIdle trims the drawables if the window drew nothing for trimAfter,
-// and waits for that time otherwise.
+// setTrimTimer has the trim timer fire at at, with 10% tolerance so macOS
+// can coalesce the idle cleanup wakeup with other system wakeups.
+func (r *Renderer) setTrimTimer(at time.Time) {
+	r.trimAt, r.trimArmed = at, true
+	wait := time.Until(at).Seconds()
+	cfRunLoopTimerSetNextFireDate(r.trimTimer, cfAbsoluteTimeGetCurrent()+wait)
+	if cfRunLoopTimerSetTolerance != nil && wait > 0 {
+		cfRunLoopTimerSetTolerance(r.trimTimer, wait*0.1)
+	}
+}
+
+// trimIfIdle trims the drawables if the window drew nothing for the time
+// trimWait gives, and waits for the rest of it otherwise.
 func (r *Renderer) trimIfIdle() {
-	if wait := trimAfter - time.Since(r.lastRender); wait > 0 {
-		cfRunLoopTimerSetNextFireDate(r.trimTimer, cfAbsoluteTimeGetCurrent()+wait.Seconds())
+	r.trimArmed = false
+	if wait := trimWait(time.Since(r.lastRender), r.occluded, r.pending.cb != 0 || r.pre.busy()); wait > 0 {
+		r.setTrimTimer(time.Now().Add(wait))
 		return
 	}
-	r.trimArmed = false
 	cfRunLoopTimerSetNextFireDate(r.trimTimer, cfAbsoluteTimeGetCurrent()+1e9)
 	r.trim()
 }
 
-// trim gives back the drawables the layer does not show. Shrinking them
-// frees those, and Core Animation keeps showing the last frame; the next
-// makes them again at full size.
+// trimWait returns how long a renderer whose last frame drew since ago
+// waits yet before trimming its drawables, 0 for none: until trimAfter
+// after that frame, or occludedTrimAfter while nothing of the window shows
+// (occluded). A frame waiting for its drawable, or a drawable being
+// fetched (busy), puts it off by occludedTrimAfter: trimming would drop
+// that frame, which the window would then never show, as nothing asks
+// for another, or wait on the main thread for the fetch, which waits up
+// to a second for a drawable the display holds.
+func trimWait(since time.Duration, occluded, busy bool) time.Duration {
+	after := trimAfter
+	if occluded {
+		after = occludedTrimAfter
+	}
+	switch {
+	case since < after:
+		return after - since
+	case busy:
+		return occludedTrimAfter
+	}
+	return 0
+}
+
+// trim gives back the drawables the layer does not show, and what the
+// GPU's frames use. Core Animation keeps showing the last frame; the next
+// frame makes the drawables again at full size, and draws whole.
+//
+// Shrinking the drawables frees those of the old size once the layer
+// hands out one of the new size, which it may not do before: the
+// presenter fetches one, a pixel big, off the main thread, which the next
+// frame lets go of unpresented (#2040). The layer's contents, the frame
+// shown, stay: without them, a window minimized would show nothing in the
+// Dock, nor one covered in Mission Control or a capture, and a window
+// showing again, as a Space slides in, would show nothing until its next
+// frame, which comes once the window server told that it shows.
 func (r *Renderer) trim() {
 	if r.layer == 0 || r.trimmed {
 		return
@@ -2072,6 +2205,7 @@ func (r *Renderer) trim() {
 		msgSetSize(r.layer, sel("setDrawableSize:"), cgSize{1, 1})
 		send(tx, "commit")
 	})
+	r.pre.start(r.layer)
 	r.trimmed = true
 }
 

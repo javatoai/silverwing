@@ -17,12 +17,14 @@ class MyGoActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         DevLibrary.find(this)
+        HostImpl.applyNightMode(this)
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         lastConfig = Configuration(resources.configuration)
         HostImpl.restoring = HostImpl.restoring || savedInstanceState != null
         HostImpl.attach(this)
         HostImpl.applyBars()
+        HostImpl.activityCreated()
         holdSplash()
         val back = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {
@@ -49,11 +51,14 @@ class MyGoActivity : ComponentActivity() {
     /**
      * The system's splash stays until the window first draws: holding that back
      * until the app has drawn leaves no moment of an empty surface, black on a
-     * cold start. What shows no first frame goes on after a while.
+     * cold start, and on each Activity after it in a process kept alive, whose
+     * surfaces Go draws on anew (HostImpl.activityCreated). The surface's own
+     * draw waits for Go's frame on it too (SurfaceWindow's
+     * surfaceRedrawNeededAsync). What shows no first frame goes on after a while.
      */
     private fun holdSplash() {
         val content = findViewById<android.view.View>(android.R.id.content)
-        val until = android.os.SystemClock.uptimeMillis() + 4000
+        val until = android.os.SystemClock.uptimeMillis() + SurfaceWindow.FIRST_FRAME_WAIT_MS
         content.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 if (!HostImpl.drew && android.os.SystemClock.uptimeMillis() < until) return false
@@ -98,7 +103,14 @@ class MyGoActivity : ComponentActivity() {
         super.onStop()
     }
 
-    override fun onConfigurationChanged(c: Configuration) {
+    /** The app chose another night mode, below Android 12. */
+    fun nightModeChanged() {
+        if (HostImpl.applyNightMode(this)) onConfigurationChanged(Configuration(resources.configuration))
+    }
+
+    override fun onConfigurationChanged(config: Configuration) {
+        // The system's change brings the system's night mode back.
+        val c = if (HostImpl.applyNightMode(this)) Configuration(resources.configuration) else config
         super.onConfigurationChanged(c)
         val old = lastConfig
         lastConfig = Configuration(c)
@@ -106,6 +118,7 @@ class MyGoActivity : ComponentActivity() {
         val diff = old.diff(c)
         if (diff and (ActivityInfoChanges.UI_MODE or ActivityInfoChanges.FONT_SCALE) != 0) {
             HostImpl.applyBars()
+            Navigation.themeChanged()
             Go.send(Event.themeChanged())
         }
         if (diff and ActivityInfoChanges.LOCALE != 0) Go.send(Event.localeChanged())

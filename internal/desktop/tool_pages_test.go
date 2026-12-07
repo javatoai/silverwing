@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -41,27 +42,28 @@ func TestDeveloperToolTabsScrollWithStatusInView(t *testing.T) {
 	state.activeTab = "端口"
 	state.portStoppingPID = 2147483647
 	statusText := s.developerToolStatus(state.activeTab)
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			s.renderDeveloperToolTabs(c, setTheme(c, false), state, developerToolTabs, false)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			s.renderDeveloperToolTabs(setTheme(false), state, ui.NewSignalFunc(developerToolTabs, slices.Equal),
+				ui.NewSignal(state.activeTab), ui.NewSignal(statusText))
 		})
 	}, width, 200)
 	rail, railFound := tester.Find("研发工具标签")
 	status, statusFound := tester.Find(statusText)
-	last, lastFound := tester.Find("文字计数")
-	if !railFound || !statusFound || !lastFound || rail.W <= 0 || last.W > 0 || status.W <= 0 || status.X < rail.X+rail.W || status.X+status.W > width {
-		t.Fatalf("unexpected narrow tab layout: rail=%+v status=%+v last=%+v", rail, status, last)
+	lastAccess, lastFound := tester.AccessNamed("文字计数")
+	if !railFound || !statusFound || !lastFound || rail.W <= 0 || lastAccess.Bounds.W > 0 || status.W <= 0 || status.X < rail.X+rail.W || status.X+status.W > width {
+		t.Fatalf("unexpected narrow tab layout: rail=%+v status=%+v last=%+v", rail, status, lastAccess.Bounds)
 	}
 	x, y := rail.X+rail.W/2, rail.Y+rail.H/2
-	tester.Scroll(x, y, 1000, 0)
-	last, _ = tester.Find("文字计数")
+	tester.Scroll(ui.Point{X: x, Y: y}, 1000, 0)
+	last, _ := tester.Find("文字计数")
 	if last.W < 90 || last.X < rail.X || last.X+last.W > rail.X+rail.W {
 		t.Fatalf("horizontal scrolling did not fully reveal the last tab: rail=%+v last=%+v", rail, last)
 	}
 	if after, _ := tester.Find(statusText); after != status {
 		t.Fatalf("scrolling moved the status: before=%+v after=%+v", status, after)
 	}
-	tester.Scroll(x, y, -1000, 0)
+	tester.Scroll(ui.Point{X: x, Y: y}, -1000, 0)
 	for range developerToolTabs {
 		tester.Key(0, ui.KeyTab)
 	}

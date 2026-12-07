@@ -5,55 +5,64 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (s *app) settingsMeegleProjects(c *ui.Context, p palette) {
-	settingsHelpCard(c, p, "Meegle 项目空间", "配置空间 Key 与短名，用于需求列表查询。", func() {
-		projects := mapsFromArray(s.configArray("meegleProjects"))
-		if len(projects) == 0 {
-			settingsMuted(c, p, "尚未配置 Meegle 项目空间。")
+func (s *app) settingsMeegleProjects(p palette) {
+	settingsHelpCard(p, "Meegle 项目空间", "配置空间 Key 与短名，用于需求列表查询。", func() {
+		projects := func() []map[string]any {
+			s.observeSettingsView()
+			return mapsFromArray(s.configArray("meegleProjects"))
 		}
-		structureChanged := false
-		for index, project := range projects {
-			id := fmt.Sprint(index)
-			key, name := mapString(project, "project_key"), mapString(project, "simple_name")
-			ui.Row(c).Gap(7).Children(func() {
-				ui.TextInput(c.Key("meegle-project-key-"+id), s.input("setting:meegle-project-key:"+id, key)).Grow(1).Height(34).Placeholder("项目 Key")
-				ui.TextInput(c.Key("meegle-project-name-"+id), s.input("setting:meegle-project-name:"+id, name)).Grow(1).Height(34).Placeholder("短名")
-				if iconButton(c, "meegle-project-remove-"+id, "delete", "删除项目空间", p).Disabled(s.busy).Clicked() {
-					s.cancelSettingsAutosave("settings:meegle-projects")
-					draft := s.settingsMeegleProjectsDraftReader(projects)()
-					for _, row := range draft {
-						row["project_key"] = strings.TrimSpace(mapString(row, "project_key"))
-						row["simple_name"] = strings.TrimSpace(mapString(row, "simple_name"))
-					}
-					s.saveMeegleProjectSettings(removeMapIndex(draft, index))
-					structureChanged = true
-				}
-			})
-		}
-		if !structureChanged {
-			readDraft := s.settingsMeegleProjectsDraftReader(projects)
-			readLatest := func() string {
-				encoded, _ := json.Marshal(readDraft())
-				return string(encoded)
+		ui.DynamicOn(func() int { return len(projects()) }, func(count int) {
+			current := projects()
+			if count == 0 {
+				settingsMuted(p, "尚未配置 Meegle 项目空间。")
 			}
-			s.observeSettingsAutosave("settings:meegle-projects", readLatest(), s.saveSettingsMeegleProjectsAutosave, readLatest)
-		}
-		s.settingsMeegleDefaultSprintProject(c, p, projects)
-		ui.Row(c.Key("meegle-project-add-row")).Gap(8).Children(func() {
-			button := ui.ButtonBase(c.Key("meegle-project-add")).Row().Gap(6).Height(34).Padding(0, 12).Radius(17).
-				AlignItems(ui.Center).Border(1, p.line).Label("添加项目空间").Disabled(s.busy)
-			button.Children(func() { icon(c, "plus", 15, p.text); label(c, "添加项目空间", 12, p.text) })
-			if button.Clicked() {
+			observe := func() {
+				readDraft := s.settingsMeegleProjectsDraftReader(projects())
+				readLatest := func() string {
+					encoded, _ := json.Marshal(readDraft())
+					return string(encoded)
+				}
+				s.observeSettingsAutosave("settings:meegle-projects", readLatest(), s.saveSettingsMeegleProjectsAutosave, readLatest)
+			}
+			observe()
+			for index, project := range current {
+				id := fmt.Sprint(index)
+				key, name := mapString(project, "project_key"), mapString(project, "simple_name")
+				ui.Row().Style(style.Gap(7)).Children(func() {
+					s.settingsTextInput(s.input("setting:meegle-project-key:"+id, key)).Placeholder("项目 Key").Key("meegle-project-key-"+id).
+						Style(style.Grow(1), style.Height(34)).OnChange(observe)
+					s.settingsTextInput(s.input("setting:meegle-project-name:"+id, name)).Placeholder("短名").Key("meegle-project-name-"+id).
+						Style(style.Grow(1), style.Height(34)).OnChange(observe)
+					iconButton("meegle-project-remove-"+id, "delete", "删除项目空间", p).
+						Disabled(func() bool { s.observeSettingsView(); return s.busy }).OnClick(func() {
+						s.cancelSettingsAutosave("settings:meegle-projects")
+						draft := s.settingsMeegleProjectsDraftReader(projects())()
+						for _, row := range draft {
+							row["project_key"] = strings.TrimSpace(mapString(row, "project_key"))
+							row["simple_name"] = strings.TrimSpace(mapString(row, "simple_name"))
+						}
+						s.saveMeegleProjectSettings(removeMapIndex(draft, index))
+					})
+				})
+			}
+		})
+		s.settingsMeegleDefaultSprintProject(p)
+		ui.Row().Key("meegle-project-add-row").Style(style.Gap(8)).Children(func() {
+			button := ui.ButtonBase().Key("meegle-project-add").Style(style.Direction(style.Horizontal), style.Gap(6), style.Height(34), style.Padding(0, 12), style.Radius(17), style.Align(style.Center), style.BorderWidth(1), style.BorderColor(p.line)).Label("添加项目空间").Disabled(func() bool { s.observeSettingsView(); return s.busy })
+			button.Children(func() { icon("plus", 15, p.text); label("添加项目空间", 12, p.text) })
+			button.OnClick(func() {
 				if state := s.settingsUnit.state.meegleProjectCatalog; state != nil && state.pickerOpen {
 					s.closeMeegleProjectPicker()
 				} else {
 					s.openMeegleProjectPicker()
 				}
-			}
-			s.renderMeegleProjectPicker(c, p, button)
+				s.publishSettingsView()
+			})
+			s.renderMeegleProjectPicker(p, button)
 		})
 	})
 }

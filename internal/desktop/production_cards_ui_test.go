@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"time"
+
 	"fmt"
 	"math"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/production"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -24,18 +27,17 @@ func productionExactText(tester *ui.Tester, text string) bool {
 }
 
 func productionCardsTester(s *app, width int, dark bool) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, dark)
-		ui.MenuScope(c, s.popupMenuScope())
-		ui.Row(c).Fill().Background(p.bg).AlignItems(ui.Stretch).Children(func() {
-			s.sidebar(c, p, width < 1180)
-			s.renderProductionPage(c, p)
+	return ui.NewTesterWith(func() {
+		p := setTheme(dark)
+		ui.Current().SetMenuPresentation(ui.PopoverMenus)
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.bg), style.Align(style.Stretch)).Children(func() {
+			s.sidebar(p, width < 1180)
+			s.renderProductionPage(p)
 		})
-		s.renderProductionWorktreesDialog(c, p)
-		s.renderProductionHistoryDialog(c, p)
-		s.renderConfirmationDialog(c, p)
-		ui.ThemedMenus(c, s.popupMenuScope())
-	}, width, 1400)
+		s.renderProductionWorktreesDialog(p)
+		s.renderProductionHistoryDialog(p)
+		s.renderConfirmationDialog(p)
+	}, float32(width), float32(1400), ui.TesterOptions{Now: time.Now()})
 }
 
 var productionInitializationCardTitles = []string{
@@ -105,6 +107,7 @@ func TestProductionInitializationFooterFollowsOnlyCurrentOperation(t *testing.T)
 		t.Fatal("create must remain visible and disabled until main contains production")
 	}
 	v.Version, v.Preview.ProductionInMain = "release/2.3.91", true
+	s.publishProductionPresentation()
 	tester.Frame()
 	if _, exists := tester.Find("合并生产 Tag 到 master"); exists || !productionExactText(tester, "无需合并") {
 		t.Fatal("included main must replace its merge action with a disabled placeholder")
@@ -115,6 +118,7 @@ func TestProductionInitializationFooterFollowsOnlyCurrentOperation(t *testing.T)
 		t.Fatal("create footer lost alignment or manual version")
 	}
 	v.Preview.ProductionInMain = false
+	s.publishProductionPresentation()
 	tester.Frame()
 	if _, exists := tester.Find("合并生产 Tag 到 master"); !exists || productionExactText(tester, "无需合并") {
 		t.Fatal("new inclusion evidence did not restore the required merge action")
@@ -165,7 +169,7 @@ func TestProductionUninitializedCardsRemainVisibleAndDisabled(t *testing.T) {
 					// footer by position to check the intended disabled control.
 					footer := productionAlignmentRect(t, tester, "合并分支操作栏")
 					merge := productionAlignmentRect(t, tester, "合并到 release")
-					tester.ClickAt(merge.X-24, footer.Y+footer.H/2)
+					tester.ClickAt(ui.Point{X: merge.X - 24, Y: footer.Y + footer.H/2})
 					for _, action := range []string{"合并到 release", "构建 Tag", "待合并的单个远端分支"} {
 						if err := tester.Click(action); err != nil {
 							t.Fatal(err)
@@ -215,6 +219,7 @@ func TestProductionTagRecordsCopyAndHistoryRemainScoped(t *testing.T) {
 	}
 	captureProductionSummary(t, tester, "tag-record-latest")
 	v.Busy = true
+	s.publishProductionPresentation()
 	tester.Frame()
 	if err := tester.Click("复制 Tag 记录 2.3.44.1"); err != nil || tester.Clipboard() != "示例服务：2.3.44.1" || s.lastMessage != "Tag 记录已复制" {
 		t.Fatalf("copy must remain available during refresh: %v %q", err, tester.Clipboard())
@@ -231,6 +236,7 @@ func TestProductionTagRecordsCopyAndHistoryRemainScoped(t *testing.T) {
 	b.Tags = append(b.Tags, newestTag)
 	savedTags := slices.Clone(b.Tags)
 	s.releaseUnit.state.production.batches[0] = b
+	s.publishProductionPresentation()
 	tester.Frame()
 	if !tester.HasText("示例服务：2.3.44.2") || !tester.HasText("构建状态待查询") {
 		t.Fatal("saved push was hidden until a platform build result")
@@ -258,12 +264,13 @@ func TestProductionTagRecordsCopyAndHistoryRemainScoped(t *testing.T) {
 }
 
 func TestProductionWorktreesHeaderDialogAndStaleContext(t *testing.T) {
-	for _, change := range []string{"escape", "batch", "service", "home", "config", "removed"} {
+	for _, change := range []string{"escape", "batch", "service", "page", "home", "config", "removed"} {
 		t.Run(change, func(t *testing.T) {
 			s, v, b := productionFixture(t)
 			path := "C:/synthetic/保留目录/" + strings.Repeat("long-path-", 24)
 			b.RetainedWorktrees = []string{path, "C:/synthetic/second"}
 			s.releaseUnit.state.production.batches[0] = b
+			s.desktopState()
 			tester := productionCardsTester(s, 960, true)
 			if err := tester.Click("保留的工作区 · 2 个"); err != nil {
 				t.Fatal(err)
@@ -288,6 +295,8 @@ func TestProductionWorktreesHeaderDialogAndStaleContext(t *testing.T) {
 				v.selectProductionBatch(other.ID)
 			case "service":
 				s.releaseUnit.state.production.selected = "other"
+			case "page":
+				s.page = "settings"
 			case "home":
 				s.snapshot.Home += "-other"
 			case "config":
@@ -295,8 +304,9 @@ func TestProductionWorktreesHeaderDialogAndStaleContext(t *testing.T) {
 			case "removed":
 				s.releaseUnit.state.production.batches = nil
 			}
+			s.refreshDesktop()
 			tester.Frame()
-			if s.releaseUnit.state.production.worktreesDialog != nil {
+			if d.Open || s.releaseUnit.state.production.worktreesDialog != nil || tester.HasText(path) {
 				t.Fatal("dialog remained after cancellation or identity change")
 			}
 		})
@@ -309,9 +319,9 @@ func TestProductionNavigationStaysInBottomGroup(t *testing.T) {
 			for _, compact := range []bool{false, true} {
 				s, _, _ := productionFixture(t)
 				s.settingsUnit.state.configJSON = fmt.Sprintf(`{"tagEnabled":%t,"optionalCLIs":{"genbu":true},"toolVisibility":{"json":%t,"dateTime":%t,"textDiff":%t,"killPort":false,"base64":false,"qrCode":false,"textCount":false}}`, enabled, tools, tools, tools)
-				tester := ui.NewTester(func(c *ui.Context) {
-					ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() { s.sidebar(c, setTheme(c, false), compact) })
-				}, 240, 900)
+				tester := ui.NewTesterWith(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() { s.sidebar(setTheme(false), compact) })
+				}, float32(240), float32(900), ui.TesterOptions{Now: time.Now()})
 				tool, toolShown := tester.Find("研发工具")
 				if toolShown != tools {
 					t.Fatal("developer tools gate changed")
@@ -366,12 +376,14 @@ func TestProductionRecordRefreshKeepsExactBatchAndNoWrite(t *testing.T) {
 				t.Fatal("refresh is not in the current card footer")
 			}
 			v.Busy = true
+			s.publishProductionPresentation()
 			tester.Frame()
 			generation := v.Generation
 			if err := tester.Click("刷新状态"); err != nil || v.Generation != generation {
 				t.Fatalf("busy refresh bypassed operation exclusion: %v", err)
 			}
 			v.Busy = false
+			s.publishProductionPresentation()
 			tester.Frame()
 			if err := tester.Click("刷新状态"); err != nil {
 				t.Fatal(err)
@@ -413,7 +425,7 @@ func TestProductionCardRefreshRejectsStaleContextAndHidesWithoutTags(t *testing.
 			case "removed":
 				s.releaseUnit.state.production.batches = nil
 			}
-			tester := ui.NewTester(func(c *ui.Context) { s.renderProductionBuildRefresh(c, setTheme(c, false), v, b) }, 500, 120)
+			tester := ui.NewTesterWith(func() { s.renderProductionBuildRefresh(setTheme(false), v, b) }, float32(500), float32(120), ui.TesterOptions{Now: time.Now()})
 			if change == "no-tags" {
 				if tester.HasText("刷新状态") {
 					t.Fatal("refresh is visible without a saved Tag")

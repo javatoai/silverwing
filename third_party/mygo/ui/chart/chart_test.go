@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -160,6 +162,9 @@ func TestTimeTicks(t *testing.T) {
 		{"2010-06-01T00:00:00Z", "2026-06-01T00:00:00Z", 5,
 			[]string{"2015-01-01T00:00:00Z", "2020-01-01T00:00:00Z", "2025-01-01T00:00:00Z"},
 			"2015 2020 2025"},
+		{"1700-01-01T00:00:00Z", "2100-01-01T00:00:00Z", 5,
+			[]string{"1700-01-01T00:00:00Z", "1800-01-01T00:00:00Z", "1900-01-01T00:00:00Z", "2000-01-01T00:00:00Z", "2100-01-01T00:00:00Z"},
+			"1700 1800 1900 2000 2100"},
 		{"2026-01-29T00:00:00Z", "2026-02-12T00:00:00Z", 8,
 			[]string{"2026-01-29T00:00:00Z", "2026-01-31T00:00:00Z", "2026-02-01T00:00:00Z", "2026-02-03T00:00:00Z", "2026-02-05T00:00:00Z", "2026-02-07T00:00:00Z", "2026-02-09T00:00:00Z", "2026-02-11T00:00:00Z"},
 			"Jan 29 Jan 31 Feb Feb 3 Feb 5 Feb 7 Feb 9 Feb 11"},
@@ -188,6 +193,125 @@ func TestTimeTicks(t *testing.T) {
 	s := NewTime(time.Date(2026, 3, 1, 0, 0, 0, 0, tokyo), time.Date(2026, 3, 4, 0, 0, 0, 0, tokyo))
 	if ts := s.Ticks(3); len(ts) != 4 || ts[1].Label != "Mar 2" {
 		t.Errorf("ticks in Tokyo: %+v", ts)
+	}
+	// A span of more than the 292 years a time.Duration holds steps by years
+	// too, and by the years before 0 that are round in steps of them.
+	long := NewTime(time.Date(-500, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)).Ticks(5)
+	var years []int
+	for _, tick := range long {
+		years = append(years, time.UnixMilli(int64(tick.Value)).UTC().Year())
+	}
+	if want := []int{0, 500, 1000, 1500, 2000}; !slices.Equal(years, want) {
+		t.Errorf("ticks of -500 to 2026: %v, want %v", years, want)
+	}
+}
+
+func TestTimeNice(t *testing.T) {
+	parse := func(s string) time.Time {
+		v, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	for _, tc := range []struct {
+		from, to         string
+		count            int
+		wantFrom, wantTo string
+	}{
+		// A seventh of the day: quarters of an hour.
+		{"2026-03-05T14:07:00Z", "2026-03-05T15:53:00Z", 5, "2026-03-05T14:00:00Z", "2026-03-05T16:00:00Z"},
+		// A quarter of a year: months.
+		{"2026-01-15T00:00:00Z", "2026-04-02T00:00:00Z", 3, "2026-01-01T00:00:00Z", "2026-05-01T00:00:00Z"},
+		// Seven years: two at a time.
+		{"2019-06-01T00:00:00Z", "2026-03-01T00:00:00Z", 4, "2018-01-01T00:00:00Z", "2028-01-01T00:00:00Z"},
+		// A fortnight: weeks, from a Sunday to a Sunday.
+		{"2026-03-05T00:00:00Z", "2026-03-19T00:00:00Z", 2, "2026-03-01T00:00:00Z", "2026-03-22T00:00:00Z"},
+		// Round already: unchanged.
+		{"2026-03-05T14:00:00Z", "2026-03-05T16:00:00Z", 5, "2026-03-05T14:00:00Z", "2026-03-05T16:00:00Z"},
+		// A reversed domain stays reversed.
+		{"2026-03-05T16:00:00Z", "2026-03-05T14:07:00Z", 5, "2026-03-05T16:00:00Z", "2026-03-05T14:00:00Z"},
+		// No time at all: unchanged.
+		{"2026-03-05T14:07:00Z", "2026-03-05T14:07:00Z", 5, "2026-03-05T14:07:00Z", "2026-03-05T14:07:00Z"},
+		// A count of no ticks: unchanged.
+		{"2026-03-05T14:07:00Z", "2026-03-05T15:53:00Z", 0, "2026-03-05T14:07:00Z", "2026-03-05T15:53:00Z"},
+		// Part of a second: fifths of it.
+		{"2026-01-01T00:00:00.120Z", "2026-01-01T00:00:00.870Z", 5, "2026-01-01T00:00:00Z", "2026-01-01T00:00:01Z"},
+	} {
+		s := NewTime(parse(tc.from), parse(tc.to)).Nice(tc.count)
+		got := []string{s.From.Format(time.RFC3339Nano), s.To.Format(time.RFC3339Nano)}
+		want := []string{tc.wantFrom, tc.wantTo}
+		if !slices.Equal(got, want) {
+			t.Errorf("Nice(%s, %s, %d) = %v, want %v", tc.from, tc.to, tc.count, got, want)
+		}
+	}
+	// The ticks of a niced domain start and end on its ends.
+	s := NewTime(parse("2026-03-05T14:07:00Z"), parse("2026-03-05T15:53:00Z")).Nice(5)
+	ts := s.Ticks(5)
+	if len(ts) != 5 || ts[0].At != 0 || ts[len(ts)-1].At != 1 {
+		t.Errorf("ticks of a niced domain: %+v", ts)
+	}
+	// Before the year 0, years floor down, not toward zero.
+	for _, count := range []int{1, 5} {
+		lo, hi := time.Date(-500, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+		if n := NewTime(lo, hi).Nice(count); n.From.After(lo) || n.To.Before(hi) || n.From.Month() != 1 || n.From.Day() != 1 {
+			t.Errorf("Nice(%d) of -500 to 2026: %v to %v", count, n.From, n.To)
+		}
+	}
+	// Nice rounds to round times of the times' location.
+	tokyo := time.FixedZone("JST", 9*3600)
+	n := NewTime(time.Date(2026, 3, 5, 14, 7, 0, 0, tokyo), time.Date(2026, 3, 5, 15, 53, 0, 0, tokyo)).Nice(5)
+	if n.From.Location() != tokyo || n.From.Hour() != 14 || n.To.Hour() != 16 {
+		t.Errorf("Nice in Tokyo: %v to %v", n.From, n.To)
+	}
+}
+
+// Ticks go on past the hours and the midnights clocks skip, which time.Date
+// gives as a time before them.
+func TestTimeTicksClockChanges(t *testing.T) {
+	const layout = "2006-01-02T15:04"
+	for _, tc := range []struct {
+		zone, from, to string
+		count          int
+		want           string
+	}{
+		{"America/New_York", "2026-03-07T22:00", "2026-03-08T06:00", 8, "22:00 23:00 Mar 8 01:00 03:00 04:00 05:00 06:00"},
+		{"America/New_York", "2026-03-08T01:30", "2026-03-08T05:30", 4, "03:00 04:00 05:00"},
+		{"America/New_York", "2026-11-01T00:00", "2026-11-01T04:00", 5, "Nov 01:00 01:00 02:00 03:00 04:00"},
+		{"Europe/Helsinki", "2026-03-29T04:00", "2026-03-29T16:00", 4, "06:00 09:00 12:00 15:00"},           // 3:00 is skipped
+		{"Australia/Lord_Howe", "2026-10-04T00:00", "2026-10-04T05:00", 5, "Oct 4 01:00 03:00 04:00 05:00"}, // 2:00 to 2:30 is
+		{"America/Santiago", "2026-09-03T12:00", "2026-09-08T12:00", 5, "Sep 4 Sep 5 01:00 Sep 7 Sep 8"},    // Sep 6 begins at 1:00
+		{"America/Santiago", "2026-09-05T12:00", "2026-09-06T12:00", 8, "12:00 15:00 18:00 21:00 03:00 06:00 09:00 12:00"},
+		{"Pacific/Apia", "2011-12-28T12:00", "2012-01-02T12:00", 5, "Dec 29 Dec 31 2012 Jan 2"}, // no Dec 30
+	} {
+		loc, err := time.LoadLocation(tc.zone)
+		if err != nil {
+			t.Skip(err) // a system without zones
+		}
+		from, err := time.ParseInLocation(layout, tc.from, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		to, err := time.ParseInLocation(layout, tc.to, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A step that stands still would never end Ticks.
+		iv := tickInterval(from, to, tc.count)
+		for at := iv.floor(from); !at.After(to); {
+			n := iv.next(at)
+			if !n.After(at) {
+				t.Fatalf("%s: %v is followed by %v", tc.zone, at, n)
+			}
+			at = n
+		}
+		var labels []string
+		for _, tick := range NewTime(from, to).Ticks(tc.count) {
+			labels = append(labels, tick.Label)
+		}
+		if got := strings.Join(labels, " "); got != tc.want {
+			t.Errorf("%s from %s to %s: %s, want %s", tc.zone, tc.from, tc.to, got, tc.want)
+		}
 	}
 }
 
@@ -294,15 +418,15 @@ func pixel(tt *ui.Tester, x, y int) [4]uint8 {
 }
 
 func TestPaths(t *testing.T) {
-	red := ui.RGB(255, 0, 0)
+	red := style.RGB(255, 0, 0)
 	xs := []float32{0, 0.5, 1}
-	view := func(c *ui.Context) {
-		ui.Box(c).Size(100, 100).Draw(func(p *ui.Painter, r ui.Rect) {
+	view := func() {
+		ui.Box().Style(style.Width(100), style.Height(100)).Draw(func(p *ui.Painter, r ui.Rect) {
 			// An area under a line from (0, 0.5) up to (1, 1), broken
 			// nowhere, and a line with a gap.
 			p.FillPath(Area(r, xs, nil, []float32{0.5, 0.75, 1}, CurveLinear), red)
 		})
-		ui.Box(c).Size(100, 100).Draw(func(p *ui.Painter, r ui.Rect) {
+		ui.Box().Style(style.Width(100), style.Height(100)).Draw(func(p *ui.Painter, r ui.Rect) {
 			p.FillPath(Sector(r.X+50, r.Y+50, 20, 40, Slice{Start: 0, End: math.Pi}), red)
 		})
 	}
@@ -317,12 +441,7 @@ func TestPaths(t *testing.T) {
 		}
 	}
 	// A NaN breaks a line into two.
-	var path *ui.Path
-	ui.Render(func(c *ui.Context) {
-		ui.Box(c).Size(10, 10).Draw(func(p *ui.Painter, r ui.Rect) {
-			path = Line(r, []float32{0, 0.25, 0.5, 0.75}, []float32{0, 1, float32(math.NaN()), 1}, CurveLinear)
-		})
-	}, 10, 10, 1)
+	path := Line(ui.Rect{W: 10, H: 10}, []float32{0, 0.25, 0.5, 0.75}, []float32{0, 1, float32(math.NaN()), 1}, CurveLinear)
 	if path == nil {
 		t.Fatal("not drawn")
 	}
@@ -331,14 +450,16 @@ func TestPaths(t *testing.T) {
 func TestPlotLayout(t *testing.T) {
 	x := NewBand("Mon", "Tue", "Wed", "Thu").Padding(0.2, 0)
 	y := NewLinear(0, 100)
-	view := func(c *ui.Context) {
-		Plot(c, Axes{Left: y.Ticks(2), Bottom: x.Ticks()}, func(area ui.Element) {
-			area.Label("area")
-			Rect(c, x.Band(1), y.Span(0, 50)).Label("bar")
-			Point(c, 0.5, 0.5, 10, 10).Label("dot")
-			RuleY(c, 1, 2).Label("top rule")
-			Anchor(c, 1, 0, ui.End, ui.End, func() { ui.Text(c, "corner").NoWrap() })
-		}).Size(400, 200).Margin(20)
+	view := func() {
+		ui.Box().Style(style.Padding(20), style.Align(style.Start)).Children(func() {
+			Plot(Axes{Left: y.Ticks(2), Bottom: x.Ticks()}, func(area ui.Element) {
+				area.Label("area")
+				Rect(x.Band(1), y.Span(0, 50)).Label("bar")
+				Point(0.5, 0.5, 10, 10).Label("dot")
+				RuleY(1, 2).Label("top rule")
+				Anchor(1, 0, style.End, style.End, func() { ui.Text("corner").Style(style.NoWrap(true)) })
+			}).Style(style.Width(400), style.Height(200))
+		})
 	}
 	tt := ui.NewTester(view, 440, 240)
 	area, _ := tt.Find("area")
@@ -379,31 +500,33 @@ func TestPlotLayout(t *testing.T) {
 
 func TestSelect(t *testing.T) {
 	xs := []float32{0.1, 0.5, 0.9}
-	selected := -1
-	changes := 0
-	view := func(c *ui.Context) {
-		Plot(c, Axes{}, func(area ui.Element) {
-			area.Label("plot")
-			if Select(c, area, &selected, xs, func(i int) string { return []string{"one", "two", "three"}[i] }) {
-				changes++
-			}
-		}).Size(200, 100)
+	selected := ui.NewSignal(-1)
+	var changes []int
+	view := func() {
+		Plot(Axes{}, func(area ui.Element) {
+			Select(area, Selection{Index: selected, Xs: func() []float32 { return xs }, Label: "plot",
+				Describe: func(i int) string { return []string{"one", "two", "three"}[i] }})
+			ui.Effect(func() { changes = append(changes, selected.Get()) })
+		}).Style(style.Width(200), style.Height(100))
 	}
 	tt := ui.NewTester(view, 200, 100)
-	tt.Move(95, 50)
-	if selected != 1 {
-		t.Fatalf("pointer at the middle chose %d", selected)
+	tt.MoveTo(ui.Point{X: 95, Y: 50})
+	if selected.Peek() != 1 {
+		t.Fatalf("pointer at the middle chose %d", selected.Peek())
 	}
-	tt.Move(190, 50)
-	if selected != 2 {
-		t.Fatalf("pointer at the right chose %d", selected)
+	if !tt.HasText("two") && !slices.ContainsFunc(tt.Access().Nodes, func(n platform.AccessNode) bool { return n.Label == "two" }) {
+		t.Error("the area is not named by the point chosen")
 	}
-	tt.Move(300, 50) // out of the window, and of the plot
-	if selected != -1 {
-		t.Fatalf("pointer gone, still %d", selected)
+	tt.MoveTo(ui.Point{X: 190, Y: 50})
+	if selected.Peek() != 2 {
+		t.Fatalf("pointer at the right chose %d", selected.Peek())
 	}
-	if changes != 3 {
-		t.Errorf("%d changes, want 3", changes)
+	tt.MoveTo(ui.Point{X: 300, Y: 50}) // out of the window, and of the plot
+	if selected.Peek() != -1 {
+		t.Fatalf("pointer gone, still %d", selected.Peek())
+	}
+	if !slices.Equal(changes, []int{-1, 1, 2, -1}) {
+		t.Errorf("changes %v", changes)
 	}
 	// The keyboard, once the plot has the focus.
 	tt.Key(0, ui.KeyTab)
@@ -412,24 +535,35 @@ func TestSelect(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyRight)
 	tt.Key(0, ui.KeyRight)
-	if selected != 1 {
-		t.Errorf("two rights chose %d", selected)
+	if selected.Peek() != 1 {
+		t.Errorf("two rights chose %d", selected.Peek())
 	}
 	tt.Key(0, ui.KeyEnd)
 	tt.Key(0, ui.KeyRight) // stays at the last
-	if selected != 2 {
-		t.Errorf("End chose %d", selected)
+	if selected.Peek() != 2 {
+		t.Errorf("End chose %d", selected.Peek())
 	}
 	tt.Key(0, ui.KeyHome)
-	if a := tt.Announcements(); !slices.Equal(a, []string{"one", "two", "three", "one"}) {
-		t.Errorf("announced %q", a)
+	if selected.Peek() != 0 {
+		t.Errorf("Home chose %d", selected.Peek())
 	}
 	tt.Key(0, ui.KeyEscape)
-	if selected != -1 {
-		t.Errorf("Escape left %d", selected)
+	if selected.Peek() != -1 {
+		t.Errorf("Escape left %d", selected.Peek())
 	}
 	tt.Key(0, ui.KeyLeft) // from none, to the last
-	if selected != 2 {
-		t.Errorf("left from none chose %d", selected)
+	if selected.Peek() != 2 {
+		t.Errorf("left from none chose %d", selected.Peek())
+	}
+	// Screen readers read out the points the keys come to, not the
+	// pointer's.
+	tt.UseScreenReader()
+	tt.Announcements()
+	tt.Key(0, ui.KeyLeft)
+	tt.Key(0, ui.KeyEnd)
+	tt.Key(0, ui.KeyEnd) // already there: nothing new to read
+	tt.MoveTo(ui.Point{X: 20, Y: 50})
+	if got := tt.Announcements(); !slices.Equal(got, []string{"two", "three"}) {
+		t.Errorf("announced %q", got)
 	}
 }

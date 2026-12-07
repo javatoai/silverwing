@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -96,36 +97,38 @@ func (s *app) saveDocumentsGitSetting(target documentsGitTarget, scope workspace
 	}})
 }
 
-func (s *app) settingsProjectInstructions(c *ui.Context, p palette) {
-	settingsHelpCard(c, p, "项目资料 Git 自动同步", "项目资料保存在仓库的 "+domain.ProjectInstructionsDirectory+" 目录。", func() {
-		s.settingsDocumentsGitSync(c, p, projectInstructionsGit)
+func (s *app) settingsProjectInstructions(p palette) {
+	settingsHelpCard(p, "项目资料 Git 自动同步", "项目资料保存在仓库的 "+domain.ProjectInstructionsDirectory+" 目录。", func() {
+		s.settingsDocumentsGitSync(p, projectInstructionsGit)
 	})
 }
 
-func (s *app) settingsDocumentsGitLocation(c *ui.Context, p palette, target documentsGitTarget, scope workspace.MaterialsGitScope, bound, pending bool) {
+func (s *app) settingsDocumentsGitLocation(p palette, target documentsGitTarget, scope workspace.MaterialsGitScope, bound, pending bool) {
 	key := string(target)
 	disabled := pending || s.busy || s.backend == nil || s.settingsUnit.state.settingsPickerBusy
-	settingsAppearanceRow(c, p, "本地仓库目录", "选择已克隆的 Git 仓库根目录。", func(bool) {
-		ui.Row(c).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
+	settingsAppearanceRow(p, "本地仓库目录", "选择已克隆的 Git 仓库根目录。", func(bool) {
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
 			path, choose := firstNonEmpty(scope.Root, "尚未关联"), "选择仓库"
 			if bound {
 				choose = "更换目录"
 			}
-			label(c, path, 12, p.text).Grow(1).MinWidth(0).Wrap().Selectable()
-			ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-				if settingsSystemAction(c, key+"-bind", "folder", choose, p, disabled) {
+			label(path, 12, p.text).Style(style.Grow(1), style.MinWidth(0), style.Wrap(true)).Selectable()
+			ui.Row().Style(style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+				settingsSystemAction(key+"-bind", "folder", choose, p, disabled).OnClick(func() {
 					s.pickNativePath("选择已克隆的 Git 仓库", firstNonEmpty(scope.Root, s.snapshot.Home), true, nil, func(path string) {
 						s.changeDocumentsGitBinding(target, scope, path)
 					})
-				}
-				if bound && settingsSystemAction(c, key+"-unbind", "", "解除关联", p, disabled) {
-					s.changeDocumentsGitBinding(target, scope, "")
+				})
+				if bound {
+					settingsSystemAction(key+"-unbind", "", "解除关联", p, disabled).OnClick(func() {
+						s.changeDocumentsGitBinding(target, scope, "")
+					})
 				}
 			})
 		})
 	})
-	settingsAppearanceRow(c, p, "Git 仓库地址", "从本地仓库的远程配置读取。", func(bool) {
-		label(c, firstNonEmpty(scope.URL, "尚未读取"), 12, p.text).FillWidth().MinWidth(0).Wrap().Selectable()
+	settingsAppearanceRow(p, "Git 仓库地址", "从本地仓库的远程配置读取。", func(bool) {
+		label(firstNonEmpty(scope.URL, "尚未读取"), 12, p.text).Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true)).Selectable()
 	})
 }
 

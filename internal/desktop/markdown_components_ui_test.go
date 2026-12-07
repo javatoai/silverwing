@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	md "github.com/egoist/mygo/ui/markdown"
 	markdownui "silverwing-go/internal/ui/markdown"
@@ -18,18 +19,18 @@ func TestMarkdownComponentsPublicSurfaces(t *testing.T) {
 				editor := markdownui.NewEditorState(markdownui.Document{ID: "public-editor", Source: "# 实时编辑\n\n| 功能 | 状态 |\n|---|---|\n| 表格单元格 | 直接输入 |\n\n[编辑链接](https://example.com)\n"})
 				defer editor.Close()
 				editor.NativeState().Focus()
-				view := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
+				view := ui.NewTester(func() {
+					p := setTheme(dark)
 					theme := &md.Theme{Font: markdownSansFontFamily, FontSize: 15, Text: p.text, Muted: p.muted, Link: p.blue, CodeFont: "monospace", TableBorder: p.line, TableHeader: p.soft}
-					container := ui.Row(c).Fill().Padding(16).Gap(16).Background(p.surface)
+					container := ui.Row
 					if width < 800 {
-						container = container.Column()
+						container = ui.Column
 					}
-					container.Children(func() {
-						markdownui.MarkdownReader(c, reader, markdownui.ReaderOptions{Theme: theme}).Grow(1)
-						markdownui.MarkdownEditor(c, editor, markdownui.EditorOptions{ReaderOptions: markdownui.ReaderOptions{Theme: theme}}).Grow(1)
+					container().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(16), s.Background(p.surface)).Children(func() {
+						markdownui.MarkdownReader(reader, markdownui.ReaderOptions{Theme: theme}).Style(s.Grow(1))
+						markdownui.MarkdownEditor(editor, markdownui.EditorOptions{ReaderOptions: markdownui.ReaderOptions{Theme: theme}}).Style(s.Grow(1))
 					})
-				}, width, 850)
+				}, float32(width), 850)
 				for _, text := range []string{"标准阅读", "实时编辑", "阅读表格", "表格单元格", "直接输入", "编辑链接"} {
 					if !view.HasText(text) {
 						t.Fatalf("missing %q: %v", text, view.Texts())

@@ -3,18 +3,24 @@ package desktop
 import (
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"math"
+	"reflect"
+	"slices"
 	"strings"
 
+	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (s *app) renderRequirementURLLink(c *ui.Context, p palette, taskID, value string, size float32) {
-	link := ui.RichText(c, ui.Span{Text: value, Color: p.blue}).FontSize(size).MinWidth(40).Shrink(1).SingleLine().Tooltip(value)
-	link.Cursor(ui.CursorPointer).OnClick(func() {
+func (s *app) renderRequirementURLLink(p palette, taskID, value string, size float32) {
+	link := ui.RichText(func() { ui.Text(value).Style(style.TextColor(p.blue)) }).Style(style.FontSize(size), style.MinWidth(40), style.Shrink(1), style.SingleLine(true)).Tooltip(value)
+	link.Style(style.Cursor(style.CursorPointer)).OnClick(func() {
 		s.act("system.open", taskID, "", "", value, "", nil)
+		s.refreshRequirementDesktop()
 	})
 }
 
@@ -99,7 +105,7 @@ func (s *app) syncRequirementMarkdownDocument(reader *requirementReaderState, co
 	local.find.hits = withoutRequirementInactiveFindBlock(local.find.hits)
 	local.find.set(identity, controller.find.query, blocks)
 	local.find.viewport = controller.find.viewport
-	local.find.navigation = controller.find.navigation
+	defer local.find.setNavigation(controller.find.navigation)
 	local.find.active = 0
 
 	active, ok := controller.find.current()
@@ -153,7 +159,76 @@ func (s *app) prepareRequirementMarkdownReader(reader *requirementReaderState) *
 	return controller
 }
 
-func (s *app) openRequirementMarkdownFind(c *ui.Context, reader *requirementReaderState) {
+type requirementReaderSectionPresentation[T comparable] struct {
+	data            T
+	loading         bool
+	errorText       string
+	resourceLoading string
+	resourceErrors  map[string]string
+}
+
+type requirementReaderPresentation struct {
+	body                          requirementReaderSectionPresentation[*application.RequirementContent]
+	comments                      requirementReaderSectionPresentation[*application.RequirementComments]
+	bodyResources                 []application.RequirementResource
+	commentResources              []application.RequirementCommentResource
+	mode, findOpen, findTruncated bool
+	zoom                          float32
+	findNavigation                uint64
+	findQuery, findDescription    string
+	findCount                     int
+}
+
+func (s *app) requirementReaderPresentation(reader *requirementReaderState) requirementReaderPresentation {
+	controller := ensureRequirementReaderController(reader)
+	var bodyResources []application.RequirementResource
+	if reader.body != nil {
+		bodyResources = slices.Clone(reader.body.Resources)
+	}
+	var commentResources []application.RequirementCommentResource
+	if reader.comments != nil {
+		commentResources = slices.Clone(reader.comments.CommentResources)
+	}
+	return requirementReaderPresentation{
+		body: requirementReaderSectionPresentation[*application.RequirementContent]{
+			data: reader.body, loading: reader.bodyLoading, errorText: reader.bodyError,
+			resourceLoading: reader.resourceLoading, resourceErrors: maps.Clone(reader.resourceErrors),
+		},
+		comments: requirementReaderSectionPresentation[*application.RequirementComments]{
+			data: reader.comments, loading: reader.commentsLoading, errorText: reader.commentsError,
+			resourceLoading: reader.commentResourceLoading, resourceErrors: maps.Clone(reader.commentResourceErrors),
+		},
+		bodyResources: bodyResources, commentResources: commentResources, mode: controller.sourceMode, zoom: controller.zoom,
+		findOpen: controller.findOpen, findCount: len(controller.find.hits), findTruncated: controller.find.truncated,
+		findQuery: controller.find.query, findDescription: documentFindStatus(&controller.find), findNavigation: controller.find.navigation,
+	}
+}
+
+func (s *app) syncActiveRequirementReader() {
+	jobs := s.requirementUnit.state.requirementContentJobs
+	if jobs == nil || jobs.visible == "" {
+		return
+	}
+	reader := s.requirementUnit.state.requirementReaders[jobs.visible]
+	if reader == nil {
+		return
+	}
+	s.observeActiveRequirementReader(reader)
+	s.publishRequirementReader(reader)
+}
+
+func (s *app) publishRequirementReader(reader *requirementReaderState) {
+	if reader.presentation == nil {
+		s.prepareRequirementMarkdownReader(reader)
+		return
+	}
+	if !reflect.DeepEqual(reader.presentation.Peek(), s.requirementReaderPresentation(reader)) {
+		s.prepareRequirementMarkdownReader(reader)
+		reader.presentation.Set(s.requirementReaderPresentation(reader))
+	}
+}
+
+func (s *app) openRequirementMarkdownFind(reader *requirementReaderState) {
 	controller := s.prepareRequirementMarkdownReader(reader)
 	if controller == nil {
 		return
@@ -161,8 +236,12 @@ func (s *app) openRequirementMarkdownFind(c *ui.Context, reader *requirementRead
 	controller.findOpen = true
 	controller.findDraft = controller.find.query
 	controller.findFocusPending = true
-	controller.find.navigation++
-	c.Invalidate()
+	if reader.findInput.Valid() {
+		reader.findInput.Focus()
+	}
+	controller.find.navigate()
+	s.publishRequirementReader(reader)
+	s.refreshRequirementDesktop()
 }
 
 func (s *app) moveRequirementMarkdownFind(reader *requirementReaderState, delta int) {
@@ -171,7 +250,8 @@ func (s *app) moveRequirementMarkdownFind(reader *requirementReaderState, delta 
 		return
 	}
 	controller.find.move(delta)
-	s.prepareRequirementMarkdownReader(reader)
+	s.publishRequirementReader(reader)
+	s.refreshRequirementDesktop()
 }
 
 func (s *app) closeRequirementMarkdownFind(reader *requirementReaderState) {
@@ -180,133 +260,114 @@ func (s *app) closeRequirementMarkdownFind(reader *requirementReaderState) {
 	controller.findDraft = ""
 	controller.findFocusPending = false
 	controller.find.close()
-	s.prepareRequirementMarkdownReader(reader)
+	s.publishRequirementReader(reader)
+	s.refreshRequirementDesktop()
 }
 
-// bindVisibleRequirementReaderShortcuts runs from the window-root context after
-// the active view has rendered. Registering from the nested reader element
-// would require a focused descendant, so Ctrl+F and F3 would otherwise stop
-// working when focus is on another control or nowhere in the pane.
-func (s *app) bindVisibleRequirementReaderShortcuts(c *ui.Context) {
-	if s == nil || c == nil || s.requirementUnit.state.requirementContentJobs == nil {
-		return
-	}
-	key := s.requirementUnit.state.requirementContentJobs.visible
-	if key == "" {
-		return
-	}
-	reader := s.requirementUnit.state.requirementReaders[key]
-	if reader == nil || reader.epoch != s.requirementUnit.state.requirementReaderGeneration {
-		return
-	}
-	c.OnShortcut(ui.Ctrl, ui.KeyF, func() { s.openRequirementMarkdownFind(c, reader) })
-	c.OnShortcut(ui.Super, ui.KeyF, func() { s.openRequirementMarkdownFind(c, reader) })
-	c.OnShortcut(0, ui.KeyF3, func() { s.moveRequirementMarkdownFind(reader, 1) })
-	c.OnShortcut(ui.Shift, ui.KeyF3, func() { s.moveRequirementMarkdownFind(reader, -1) })
+func bindRequirementReaderShortcuts(s *app, reader *requirementReaderState) {
+	ui.Shortcut(ui.Ctrl, ui.KeyF, func() { s.openRequirementMarkdownFind(reader) })
+	ui.Shortcut(ui.Super, ui.KeyF, func() { s.openRequirementMarkdownFind(reader) })
+	ui.Shortcut(0, ui.KeyF3, func() { s.moveRequirementMarkdownFind(reader, 1) })
+	ui.Shortcut(ui.Shift, ui.KeyF3, func() { s.moveRequirementMarkdownFind(reader, -1) })
 }
 
-func (s *app) renderRequirementMarkdownFindBar(c *ui.Context, p palette, reader *requirementReaderState, controller *readonlyMarkdownReaderState, key string) {
+func (s *app) renderRequirementMarkdownFindBar(p palette, reader *requirementReaderState, controller *readonlyMarkdownReaderState, key string) {
 	f := &controller.find
-	input := ui.TextInput(c.Key(key+"-query"), &controller.findDraft).Grow(1).MinWidth(90).MaxWidth(250).Height(30).Padding(7).
-		Placeholder("查找正文和评论").Label("查找正文和评论").Background(p.bg).Border(1, p.line).Radius(6).Bind(&f.focus)
-	input.OnChange(func() {
-		f.set(requirementReaderFindIdentity(reader, controller.sourceMode), controller.findDraft, requirementFindBlocksForReader(reader, controller.sourceMode))
-		s.prepareRequirementMarkdownReader(reader)
+	draft := ui.NewSignal(controller.findDraft)
+	ui.Watch(draft.Get, func(value, _ string) {
+		if controller.findDraft == value {
+			return
+		}
+		controller.findDraft = value
+		f.set(requirementReaderFindIdentity(reader, controller.sourceMode), value, requirementFindBlocksForReader(reader, controller.sourceMode))
+		s.publishRequirementReader(reader)
+		s.refreshRequirementDesktop()
 	})
-	input.OnSubmit(func() { s.moveRequirementMarkdownFind(reader, 1) })
+	input := ui.TextInput(draft).Placeholder("查找正文和评论").OnSubmit(func() { s.moveRequirementMarkdownFind(reader, 1) }).
+		Key(key+"-query").Style(style.Grow(1), style.MinWidth(90), style.MaxWidth(250), style.Height(30), style.Padding(7), style.Background(p.bg), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(6)).
+		Label("查找正文和评论").Ref(&reader.findInput).AutoFocus()
 	input.OnShortcut(0, ui.KeyEscape, func() { s.closeRequirementMarkdownFind(reader) })
-	if iconButtonDisabled(c, key+"-previous", "chevron-left", "上一个结果 · Shift+F3", p, len(f.hits) == 0).Clicked() {
-		s.moveRequirementMarkdownFind(reader, -1)
-	}
-	if iconButtonDisabled(c, key+"-next", "chevron", "下一个结果 · F3", p, len(f.hits) == 0).Clicked() {
-		s.moveRequirementMarkdownFind(reader, 1)
-	}
-	label(c, documentFindStatus(f), 11, p.muted).NoWrap()
-	if f.truncated {
-		label(c, "仅统计前 10,000 处", 10, p.amber).NoWrap()
-	}
-	ui.Spacer(c)
-	if iconButton(c, key+"-close", "close", "关闭查找", p).Clicked() {
-		s.closeRequirementMarkdownFind(reader)
-	}
+	noResults := func() bool { return reader.presentation.Get().findCount == 0 }
+	iconButton(key+"-previous", "chevron-left", "上一个结果 · Shift+F3", p).Disabled(noResults).
+		OnClick(func() { s.moveRequirementMarkdownFind(reader, -1) })
+	iconButton(key+"-next", "chevron", "下一个结果 · F3", p).Disabled(noResults).
+		OnClick(func() { s.moveRequirementMarkdownFind(reader, 1) })
+	requirementText(func() string { return reader.presentation.Get().findDescription }, 11, p.muted).Style(style.NoWrap(true))
+	ui.Show(func() bool { return reader.presentation.Get().findTruncated }, func() {
+		label("仅统计前 10,000 处", 10, p.amber).Style(style.NoWrap(true))
+	})
+	ui.Spacer()
+	iconButton(key+"-close", "close", "关闭查找", p).OnClick(func() { s.closeRequirementMarkdownFind(reader) })
 }
 
-// renderRequirementReaderActions lets the requirement page keep reader
-// controls beside its heading while the Markdown itself starts immediately.
-// A caller may supply its combined metadata/body/comment refresh action.
-func (s *app) renderRequirementReaderActions(c *ui.Context, p palette, reader *requirementReaderState, extra func(*overflowMenuBuilder)) {
+// A caller may supply a combined metadata, body and comment refresh action.
+func (s *app) renderRequirementReaderActions(p palette, reader *requirementReaderState, extra func(*overflowMenuBuilder)) {
 	controller := s.prepareRequirementMarkdownReader(reader)
 	if controller == nil {
 		return
 	}
 	home := s.snapshot.Home
-	reader.contextMenu = func(c *ui.Context, native *ui.Menu) {
+	reader.contextMenu = func(_ *ui.Context, native *ui.Menu) {
 		if home != s.snapshot.Home || reader.epoch != s.requirementUnit.state.requirementReaderGeneration || s.requirementUnit.state.requirementReaders[requirementReaderKey(reader.taskID, reader.url)] != reader || s.requirementUnit.state.requirementContentJobs != nil && s.requirementUnit.state.requirementContentJobs.visible != requirementReaderKey(reader.taskID, reader.url) {
 			return
 		}
 		native.Separator()
 		menu := &overflowMenuBuilder{native: native}
-		if menu.Item("find", "查找正文和评论 · Ctrl+F").Icon("search").Chosen() {
-			s.openRequirementMarkdownFind(c, reader)
-		}
+		menu.Item("find", "查找正文和评论 · Ctrl+F").Icon("search").OnChoose(func() { s.openRequirementMarkdownFind(reader) })
 		mode := "查看 Markdown 源码"
 		if controller.sourceMode {
 			mode = "查看 Markdown 预览"
 		}
-		if menu.Item("toggle-markdown-mode", mode).Icon("code").Chosen() {
+		menu.Item("toggle-markdown-mode", mode).Icon("code").OnChoose(func() {
 			controller.sourceMode = !controller.sourceMode
-			s.prepareRequirementMarkdownReader(reader)
-		}
+			s.publishRequirementReader(reader)
+			s.refreshRequirementDesktop()
+		})
 		if extra != nil {
 			menu.Separator()
 			extra(menu)
 			return
 		}
 		menu.Separator()
-		if menu.Item("refresh-reader", s.requirementRefreshLabel(reader.url)).Icon("refresh").Disabled(s.requirementRefreshing(reader.url)).Chosen() {
+		menu.Item("refresh-reader", s.requirementRefreshLabel(reader.url)).Icon("refresh").Disabled(s.requirementRefreshing(reader.url)).OnChoose(func() {
 			s.startRequirementRefresh(reader.url)
-		}
+			s.refreshRequirementDesktop()
+		})
 	}
 }
 
-func (s *app) renderRequirementReadonlyMarkdownReader(c *ui.Context, p palette, reader *requirementReaderState) {
+func (s *app) renderRequirementReadonlyMarkdownReader(p palette, reader *requirementReaderState) {
 	if reader == nil {
-		label(c, "Markdown 预览暂不可用。", 13, p.muted)
+		label("Markdown 预览暂不可用。", 13, p.muted)
 		return
 	}
+	c := ui.Current()
 	controller := s.prepareRequirementMarkdownReader(reader)
-	if controller == nil {
-		return
-	}
 	if reader.contextMenu == nil {
-		s.renderRequirementReaderActions(c, p, reader, nil)
+		s.renderRequirementReaderActions(p, reader, nil)
 	}
+	if reader.presentation == nil {
+		reader.presentation = ui.NewSignalFunc(s.requirementReaderPresentation(reader), func(a, b requirementReaderPresentation) bool {
+			return reflect.DeepEqual(a, b)
+		})
+	}
+	view := reader.presentation
 	key := requirementReaderControlKey(reader)
 
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-		if controller.findOpen {
-			ui.Row(c).FillWidth().Shrink(0).Gap(8).Padding(6, 10).AlignItems(ui.Center).Children(func() {
-				s.renderRequirementMarkdownFindBar(c, p, reader, controller, key)
+	ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Children(func() {
+		ui.Show(func() bool { return view.Get().findOpen }, func() {
+			ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(8), style.Padding(6, 10), style.Align(style.Center)).Children(func() {
+				s.renderRequirementMarkdownFindBar(p, reader, controller, key)
 			})
-			if controller.findFocusPending {
-				focused := controller.find.focus.Focused(c)
-				controller.find.focus.Focus(c)
-				if focused {
-					controller.findFocusPending = false
-				}
-			}
-		}
-		scroll := readonlyMarkdownReaderScroll(controller, controller.sourceMode)
-		// Preview text wraps to the available reading width. Wide tables and
-		// original/code blocks own their horizontal scrolling; source mode keeps
-		// the whole document's horizontal scroll for unwrapped Markdown lines.
-		var preview ui.Element
-		if controller.sourceMode {
-			preview = ui.ScrollBoth(c)
-		} else {
-			preview = ui.Scroll(c)
-		}
-		preview = preview.TrackScroll(scroll).FillWidth().MinWidth(0).Grow(1).MinHeight(0)
+		})
+		preview := ui.ScrollView().TrackScroll(readonlyMarkdownReaderScroll(controller, controller.sourceMode)).
+			Style(style.Width(style.Fill), style.MinWidth(0), style.Grow(1), style.MinHeight(0),
+				style.Padding(18, 26, 32, 26), style.Overflow(func() style.OverflowMode {
+					if view.Get().mode {
+						return style.ScrollBoth
+					}
+					return style.Scroll
+				}))
 		preview.ContextMenu(func(menu *ui.Menu) {
 			menu.EditItems()
 			if reader.contextMenu != nil {
@@ -327,8 +388,8 @@ func (s *app) renderRequirementReadonlyMarkdownReader(c *ui.Context, p palette, 
 				}
 			}
 		})
-		preview = preview.HandleInput(func(event ui.InputEvent) bool {
-			if event.Kind != ui.InputScroll || event.Mods&ui.Ctrl == 0 || event.DY == 0 {
+		preview.OnScroll(func(event ui.ScrollEvent) bool {
+			if event.Mods&ui.Ctrl == 0 || event.DY == 0 {
 				return false
 			}
 			step := float32(-.1)
@@ -336,43 +397,76 @@ func (s *app) renderRequirementReadonlyMarkdownReader(c *ui.Context, p palette, 
 				step = .1
 			}
 			controller.zoom = float32(math.Max(.7, math.Min(1.6, math.Round(float64(controller.zoom+step)*10)/10)))
-			s.prepareRequirementMarkdownReader(reader)
+			s.publishRequirementReader(reader)
+			s.refreshRequirementDesktop()
 			return true
 		})
-		preview.Padding(18, 26, 32, 26).Children(func() {
-			fetching := reader.body == nil && reader.comments == nil &&
-				(reader.bodyLoading || reader.commentsLoading)
-			if fetching {
-				label(c, "获取中", 13, p.muted)
+		preview.Children(func() {
+			fetching := func() bool {
+				state := view.Get()
+				return state.body.data == nil && state.comments.data == nil && (state.body.loading || state.comments.loading)
 			}
-			showBody := reader.body != nil || reader.bodyError != "" || !reader.bodyLoading && !fetching
-			if showBody {
-				s.renderRequirementMarkdownSection(c, p, reader, "body")
-			}
-			showComments := reader.comments != nil || reader.commentsError != "" || domain.ParseFeishuWorkItemLink(reader.url) != nil
-			if showComments {
-				ui.Column(c).FillWidth().Padding(28, 0, 14, 0).Gap(12).Label("评论分区").Children(func() {
-					ui.Divider(c)
-					ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, requirementCommentsIcon).Size(15, 15).TextColor(p.muted)
-						label(c, "评论", scaleMarkdownSize(15, controller.zoom), p.text).FontWeight(600)
-						if reader.comments != nil {
-							label(c, fmt.Sprint(len(reader.comments.Comments)), scaleMarkdownSize(12, controller.zoom), p.muted)
-						}
-						ui.Spacer(c).Grow(1)
-						if requirementProgressButton(c, p, "add-requirement-comment-"+reader.url, "添加评论", false).Clicked() {
+			ui.Show(fetching, func() { label("获取中", 13, p.muted) })
+			ui.Show(func() bool {
+				body := view.Get().body
+				return body.data != nil || body.errorText != "" || (!body.loading && !fetching())
+			}, func() { s.mountRequirementMarkdownSection(p, reader, "body") })
+			ui.Show(func() bool {
+				comments := view.Get().comments
+				return comments.data != nil || comments.errorText != "" || domain.ParseFeishuWorkItemLink(reader.url) != nil
+			}, func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(28, 0, 14, 0), style.Gap(12)).Label("评论分区").Children(func() {
+					ui.Divider()
+					ui.Row().Style(style.Width(style.Fill), style.Gap(7), style.Align(style.Center)).Children(func() {
+						ui.Icon(requirementCommentsIcon).Style(style.Width(15), style.Height(15), style.TextColor(p.muted))
+						label("评论", 15, p.text).Style(style.FontWeight(600), style.FontSize(func() float32 { return scaleMarkdownSize(15, view.Get().zoom) }))
+						ui.Show(func() bool { return view.Get().comments.data != nil }, func() {
+							requirementText(func() string {
+								data := view.Get().comments.data
+								if data == nil {
+									return ""
+								}
+								return fmt.Sprint(len(data.Comments))
+							}, 12, p.muted).Style(style.FontSize(func() float32 { return scaleMarkdownSize(12, view.Get().zoom) }))
+						})
+						ui.Spacer().Style(style.Grow(1))
+						requirementProgressButton(p, "add-requirement-comment-"+reader.url, "添加评论", false).OnClick(func() {
 							s.openRequirementCommentComposer(reader)
-						}
+							s.refreshRequirementDesktop()
+						})
 					})
 				})
-				s.renderRequirementMarkdownSection(c, p, reader, "comments")
-			}
+				s.mountRequirementMarkdownSection(p, reader, "comments")
+			})
 		})
 	})
 }
 
-func (s *app) renderRequirementMarkdownSection(c *ui.Context, p palette, reader *requirementReaderState, section string) {
-	s.renderRequirementSectionStatus(c, p, reader, section)
+func (s *app) mountRequirementMarkdownSection(p palette, reader *requirementReaderState, section string) {
+	// Keep render updates scoped to the changing document. The pane's scroll,
+	// mode/find controls and the other document remain mounted.
+	view := reader.presentation
+	type renderInput struct {
+		section    any
+		resources  any
+		sourceMode bool
+		zoom       float32
+	}
+	current := ui.NewMemoFunc(func() renderInput {
+		state := view.Get()
+		input := renderInput{sourceMode: state.mode, zoom: state.zoom}
+		if section == "body" {
+			input.section, input.resources = state.body, state.bodyResources
+		} else {
+			input.section, input.resources = state.comments, state.commentResources
+		}
+		return input
+	}, func(a, b renderInput) bool { return reflect.DeepEqual(a, b) })
+	ui.Dynamic(func() { current.Get(); s.renderRequirementMarkdownSection(p, reader, section) })
+}
+
+func (s *app) renderRequirementMarkdownSection(p palette, reader *requirementReaderState, section string) {
+	s.renderRequirementSectionStatus(p, reader, section)
 	var state *markdownEditorState
 	switch section {
 	case "body":
@@ -389,7 +483,7 @@ func (s *app) renderRequirementMarkdownSection(c *ui.Context, p palette, reader 
 			return
 		}
 		if state.doc == nil || strings.TrimSpace(state.doc.Source()) == "" {
-			label(c, "该工作项没有可读取的正文。", 13, p.muted)
+			label("该工作项没有可读取的正文。", 13, p.muted)
 			return
 		}
 	case "comments":
@@ -398,7 +492,7 @@ func (s *app) renderRequirementMarkdownSection(c *ui.Context, p palette, reader 
 			if reader.comments == nil || reader.commentsMarkdown == nil {
 				return
 			}
-			s.renderRequirementCommentList(c, p, reader)
+			s.renderRequirementCommentList(p, reader)
 			return
 		}
 		state = reader.commentsMarkdown
@@ -414,7 +508,7 @@ func (s *app) renderRequirementMarkdownSection(c *ui.Context, p palette, reader 
 			return
 		}
 		if state.doc == nil || reader.comments == nil || len(reader.comments.Comments) == 0 {
-			label(c, "暂无评论。", 13, p.muted)
+			label("暂无评论。", 13, p.muted)
 			return
 		}
 	default:
@@ -422,22 +516,22 @@ func (s *app) renderRequirementMarkdownSection(c *ui.Context, p palette, reader 
 	}
 	local := ensureReadonlyMarkdownReader(state)
 	if local.sourceMode {
-		renderReadonlyMarkdownSource(ui.Column(c).FillWidth(), c, p, state, local, 0)
+		renderReadonlyMarkdownSource(ui.Column().Style(style.Width(style.Fill)), p, state, local, 0)
 		return
 	}
-	s.renderMarkdownPreview(c, p, state)
+	s.renderMarkdownPreview(p, state)
 }
 
-func (state *app) renderRequirementCommentList(context *ui.Context, theme palette, reader *requirementReaderState) {
+func (state *app) renderRequirementCommentList(theme palette, reader *requirementReaderState) {
 	if reader == nil || reader.comments == nil || len(reader.comments.Comments) == 0 {
-		label(context, "暂无评论。", 13, theme.muted)
+		label("暂无评论。", 13, theme.muted)
 		return
 	}
 	byID := make(map[string]domain.RequirementComment, len(reader.comments.Comments))
 	for _, comment := range reader.comments.Comments {
 		byID[comment.ID] = comment
 	}
-	ui.Column(context).FillWidth().MinWidth(0).Gap(12).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(12)).Children(func() {
 		for index, comment := range reader.comments.Comments {
 			key := requirementCommentStateKey(comment, index)
 			markdownState := reader.commentMarkdown[key]
@@ -449,29 +543,30 @@ func (state *app) renderRequirementCommentList(context *ui.Context, theme palett
 				parentLabel = "回复 " + firstNonEmpty(byID[*comment.ParentID].AuthorName, *comment.ParentID)
 			}
 			authorName := firstNonEmpty(comment.AuthorName, comment.AuthorKey, "未知用户")
-			ui.Column(context.Key(requirementReaderControlKey(reader)+"-comment-"+key)).FillWidth().MinWidth(0).Gap(12).Padding(16).Background(theme.soft).Border(1, theme.line).Radius(12).Label("评论卡片 " + key).Children(func() {
-				ui.Column(context).FillWidth().MinWidth(0).Label("评论元信息 " + key).Gap(6).Children(func() {
-					ui.Row(context).FillWidth().MinWidth(0).Wrap().Gap(8).Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-						label(context, authorName, 13, theme.text).FontWeight(600).MinWidth(0).Wrap()
-						ui.Row(context).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-							label(context, firstNonEmpty(comment.CreatedAt, "时间未知"), 11, theme.muted).MinWidth(0).Wrap()
+			ui.Column().Key(requirementReaderControlKey(reader)+"-comment-"+key).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(12), style.Padding(16), style.Background(theme.soft), style.BorderWidth(1), style.BorderColor(theme.line), style.Radius(12)).Label("评论卡片 " + key).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6)).Label("评论元信息 " + key).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true), style.Gap(8), style.Justify(style.SpaceBetween), style.Align(style.Center)).Children(func() {
+						label(authorName, 13, theme.text).Style(style.FontWeight(600), style.MinWidth(0), style.Wrap(true))
+						ui.Row().Style(style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
+							label(firstNonEmpty(comment.CreatedAt, "时间未知"), 11, theme.muted).Style(style.MinWidth(0), style.Wrap(true))
 							if strings.TrimSpace(comment.ID) != "" {
 								menuKey := requirementReaderControlKey(reader) + "-comment-more-" + key
-								state.overflowMenu(context, theme, menuKey, "评论操作 "+comment.ID, state.backend == nil, func(menu *overflowMenuBuilder) {
-									if menu.Item("edit", "编辑").Icon("edit").Chosen() {
+								state.overflowMenu(theme, menuKey, "评论操作 "+comment.ID, state.backend == nil, func(menu *overflowMenuBuilder) {
+									menu.Item("edit", "编辑").Icon("edit").OnChoose(func() {
 										state.openRequirementCommentEditor(reader, comment.ID)
-									}
+										state.refreshRequirementDesktop()
+									})
 								})
 							}
 						})
 					})
 					if parentLabel != "" {
-						label(context, parentLabel, 11, theme.muted).FillWidth().MinWidth(0).Wrap()
+						label(parentLabel, 11, theme.muted).Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true))
 					}
 				})
-				ui.Divider(context).FillWidth().Height(1).Background(theme.line).Margin(0, 0, 4, 0).Label("评论头部分隔线 " + key)
-				ui.Column(context).FillWidth().MinWidth(0).Label("评论正文 " + authorName).Gap(3).Children(func() {
-					state.renderMarkdownPreview(context, theme, markdownState)
+				ui.Divider().Style(style.Width(style.Fill), style.Height(1), style.Background(theme.line), style.Margin(0, 0, 4, 0)).Label("评论头部分隔线 " + key)
+				ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(3)).Label("评论正文 " + authorName).Children(func() {
+					state.renderMarkdownPreview(theme, markdownState)
 				})
 				for _, resource := range reader.comments.CommentResources {
 					if resource.CommentID != comment.ID || resource.Path != "" {
@@ -482,12 +577,13 @@ func (state *app) renderRequirementCommentList(context *ui.Context, theme palett
 					if failure == "" {
 						continue
 					}
-					ui.Row(context).FillWidth().MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
-						label(context, "图片加载失败", 11, theme.amber).Grow(1).MinWidth(0).SingleLine().Tooltip(failure)
+					ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Children(func() {
+						label("图片加载失败", 11, theme.amber).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true)).Tooltip(failure)
 						disabled := reader.commentsLoading || reader.commentResourceLoading != ""
-						if iconButtonDisabled(context, requirementReaderControlKey(reader)+"-retry-comment-image-"+resourceKey, "refresh", "重试评论图片", theme, disabled).Clicked() {
+						iconButtonDisabled(requirementReaderControlKey(reader)+"-retry-comment-image-"+resourceKey, "refresh", "重试评论图片", theme, disabled).OnClick(func() {
 							state.requestRequirementCommentResource(reader, resource, true)
-						}
+							state.refreshRequirementDesktop()
+						})
 					})
 				}
 			})
@@ -495,7 +591,7 @@ func (state *app) renderRequirementCommentList(context *ui.Context, theme palett
 	})
 }
 
-func (s *app) renderRequirementSectionStatus(c *ui.Context, p palette, reader *requirementReaderState, section string) {
+func (s *app) renderRequirementSectionStatus(p palette, reader *requirementReaderState, section string) {
 	if reader == nil {
 		return
 	}
@@ -578,12 +674,13 @@ func (s *app) renderRequirementSectionStatus(c *ui.Context, p palette, reader *r
 		}
 	}
 	key := requirementReaderControlKey(reader) + "-retry-" + section
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		label(c, strings.Join(messages, "\n"), 12, color).Grow(1).MinWidth(0).Wrap().Selectable()
+	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+		label(strings.Join(messages, "\n"), 12, color).Style(style.Grow(1), style.MinWidth(0), style.Wrap(true)).Selectable()
 		if retry {
-			if iconButtonDisabled(c, key, "refresh", "重试"+map[string]string{"body": "正文", "comments": "评论"}[section], p, loading).Clicked() {
+			iconButtonDisabled(key, "refresh", "重试"+map[string]string{"body": "正文", "comments": "评论"}[section], p, loading).OnClick(func() {
 				s.requestRequirementContent(reader, section == "comments", true)
-			}
+				s.refreshRequirementDesktop()
+			})
 		}
 	})
 }

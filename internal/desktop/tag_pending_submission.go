@@ -3,6 +3,7 @@ package desktop
 import (
 	"fmt"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 )
@@ -60,7 +61,15 @@ func (s *app) preparePendingTagSubmission(scope application.TagJobScope, action 
 			if workspace.Record.TagTargetRef != nil {
 				target = *workspace.Record.TagTargetRef
 			}
-			pending.Items = append(pending.Items, pendingTagItem{selectionKey: key, serviceName: firstNonEmpty(workspace.Record.ServiceName, workspace.Name, workspace.ServiceID), moduleName: firstNonEmpty(workspace.Record.ModuleName, workspace.Name, workspace.ModuleID), sourceBranch: workspace.Record.Branch, targetBranch: target, remote: workspace.Record.PushRemote, mode: string(workspace.Record.TagMode), path: workspace.Path})
+			remote := s.workspaceSoleRemote(workspace)
+			pending.Items = append(pending.Items, pendingTagItem{
+				selectionKey: key,
+				serviceName:  firstNonEmpty(workspace.Record.ServiceName, workspace.Name, workspace.ServiceID),
+				moduleName:   firstNonEmpty(workspace.Record.ModuleName, workspace.Name, workspace.ModuleID),
+				sourceBranch: displayGitBranch(workspace.Record.Branch, remote),
+				targetBranch: displayGitBranch(target, remote),
+				remote:       workspace.Record.PushRemote, mode: string(workspace.Record.TagMode), path: workspace.Path,
+			})
 			found = true
 			break
 		}
@@ -118,54 +127,62 @@ func visiblePendingTagItems(view *tagDesktopJobView, pending *PendingTagSubmissi
 	return items
 }
 
-func (s *app) renderPendingTagSubmissions(c *ui.Context, p palette) bool {
+type tagPendingCard struct {
+	pending *PendingTagSubmission
+	items   []pendingTagItem
+}
+
+func (s *app) visibleTagPendingCards() []tagPendingCard {
 	view := s.currentTagJobView()
 	if view == nil || s.releaseUnit.state.tagJobs == nil {
-		return false
+		return nil
 	}
 	s.releaseUnit.state.tagJobs.mu.Lock()
 	closed := s.releaseUnit.state.tagJobs.closed
 	s.releaseUnit.state.tagJobs.mu.Unlock()
 	if closed {
-		return false
+		return nil
 	}
-	visible := false
+	scope := s.tagJobScope()
+	var cards []tagPendingCard
 	for _, command := range view.commands {
 		pending := command.pending
-		if pending == nil || pending.Scope != s.tagJobScope() {
+		if pending == nil || pending.Scope != scope {
 			continue
 		}
-		items := visiblePendingTagItems(view, pending)
-		if len(items) == 0 {
-			continue
+		if items := visiblePendingTagItems(view, pending); len(items) != 0 {
+			cards = append(cards, tagPendingCard{pending: pending, items: items})
 		}
-		visible = true
-		card := ui.Column(c.Key(pending.Nonce)).FillWidth().Padding(8, 12).Gap(4).Background(p.surface).Border(1, p.line).Radius(12).Label("Tag 构建准备 · " + pending.Nonce)
-		if pending.focus {
-			card.ScrollIntoView()
-			pending.focus = false
-		}
-		card.Children(func() {
-			label(c, pending.Title, 12, p.text).FontWeight(600).SingleLine().Tooltip(pending.Title)
-			label(c, fmt.Sprintf("本次操作 %d 项 · 准备中 %d", len(items), len(items)), 11, p.muted).Wrap()
-			for index, item := range items {
-				if index > 0 {
-					ui.Divider(c)
-				}
-				ui.Column(c.Key(item.selectionKey)).FillWidth().MinWidth(0).Padding(5, 0).Gap(4).Label("Tag 准备条目 · " + pending.Nonce + ":" + item.selectionKey).Children(func() {
-					ui.Row(c).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-						name := item.serviceName
-						if item.moduleName != item.serviceName {
-							name += " · " + item.moduleName
-						}
-						label(c, name, 13, p.text).FontWeight(600).Grow(1).MinWidth(0).SingleLine().Tooltip(name)
-						label(c, "准备构建", 11, p.blue).Shrink(0).NoWrap()
-					})
-					branches := item.sourceBranch + " → " + firstNonEmpty(item.targetBranch, "目标待确认")
-					label(c, branches, 11, p.muted).FillWidth().MinWidth(0).SingleLine().Tooltip(branches)
-				})
-			}
-		})
 	}
-	return visible
+	return cards
+}
+
+func renderPendingTagSubmission(p palette, view tagPendingCard) {
+	pending, items := view.pending, view.items
+	card := ui.Column().Key(pending.Nonce).Style(style.Width(style.Fill), style.Padding(8, 12), style.Gap(4), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(12)).Label("Tag 构建准备 · " + pending.Nonce)
+	if pending.focus {
+		card.ScrollIntoView(ui.ScrollIntoViewOptions{})
+		pending.focus = false
+	}
+	card.Children(func() {
+		label(pending.Title, 12, p.text).Style(style.FontWeight(600), style.SingleLine(true)).Tooltip(pending.Title)
+		label(fmt.Sprintf("本次操作 %d 项 · 准备中 %d", len(items), len(items)), 11, p.muted).Style(style.Wrap(true))
+		for index, item := range items {
+			if index > 0 {
+				ui.Divider()
+			}
+			ui.Column().Key(item.selectionKey).Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(5, 0), style.Gap(4)).Label("Tag 准备条目 · " + pending.Nonce + ":" + item.selectionKey).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
+					name := item.serviceName
+					if item.moduleName != item.serviceName {
+						name += " · " + item.moduleName
+					}
+					label(name, 13, p.text).Style(style.FontWeight(600), style.Grow(1), style.MinWidth(0), style.SingleLine(true)).Tooltip(name)
+					label("准备构建", 11, p.blue).Style(style.NoShrink(true), style.NoWrap(true))
+				})
+				branches := item.sourceBranch + " → " + firstNonEmpty(item.targetBranch, "目标待确认")
+				label(branches, 11, p.muted).Style(style.Width(style.Fill), style.MinWidth(0), style.SingleLine(true)).Tooltip(branches)
+			})
+		}
+	})
 }

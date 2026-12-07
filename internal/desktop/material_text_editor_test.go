@@ -8,12 +8,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/documents"
 	"silverwing-go/internal/editor"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	codeeditor "github.com/egoist/mygo/ui/editor"
 )
@@ -157,9 +159,12 @@ func bindMaterialTextTest(s *app, content documents.Content) *materialTextEditor
 	return state
 }
 
+// These fixtures use the real document store and its filesystem locks.
+const documentSaveTestTimeout = 30 * time.Second
+
 func flushMaterialTextTest(t *testing.T, s *app) []editor.FlushFailure {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), documentSaveTestTimeout)
 	defer cancel()
 	return s.materialsUnit.state.markdownAutosave.Flush(ctx)
 }
@@ -225,13 +230,11 @@ func TestMaterialTextEditorPreviewModeUsesSameDraftAndNativeInput(t *testing.T) 
 				}
 				s.toggleMaterialsTextEditing()
 			}
-			tester := ui.NewTester(func(c *ui.Context) {
-				s.observeMaterialTextInput()
-				ui.Column(c).Fill().Children(func() {
-					s.renderMaterialsTextEditorHeader(c, setTheme(c, false))
-					s.renderMaterialsTextEditor(c, setTheme(c, false))
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					s.renderMaterialsTextEditorHeader(setTheme(false))
+					s.renderMaterialsTextEditor(setTheme(false))
 				})
-				s.observeMaterialTextInput()
 			}, 650, 350)
 			if err := tester.Click(name); err != nil {
 				t.Fatal(err)
@@ -240,6 +243,15 @@ func TestMaterialTextEditorPreviewModeUsesSameDraftAndNativeInput(t *testing.T) 
 			tester.Type("中文\nnew")
 			if state.view != view || state.view.ReadOnly || !s.materialsUnit.state.documentDirty || !strings.Contains(state.source, "中文") {
 				t.Fatalf("native edit not captured: %q", state.source)
+			}
+			committed := state.source
+			tester.Compose("预编辑", 3)
+			if !s.materialsUnit.state.markdownAutosave.Status(state.key).Composing || state.source != committed {
+				t.Fatalf("IME preedit changed the durable draft: %q", state.source)
+			}
+			tester.Type("已提交")
+			if s.materialsUnit.state.markdownAutosave.Status(state.key).Composing || !strings.Contains(state.source, "已提交") || strings.Contains(state.source, "预编辑") {
+				t.Fatalf("committed IME input did not reach autosave: %q", state.source)
 			}
 			if documents.Kind(name) != "text" {
 				s.toggleMaterialsTextEditing()
@@ -417,38 +429,40 @@ func TestMaterialTextEditorBOMLimitAndBlockedSaveKeepsNewInput(t *testing.T) {
 }
 
 func TestMaterialTextEditorAutosaveDebounceCompositionAndDurableDraft(t *testing.T) {
-	s, backend, files := materialTextEditorFixture(t, map[string]string{"a.txt": "disk"})
-	s.materialsUnit.state.markdownAutosave.SetDebounce(650 * time.Millisecond)
-	state := bindMaterialTextTest(s, files["a.txt"])
-	state.view.Buffer.Edit(codeeditor.Edit{Text: "edited "})
-	if err := s.captureMaterialTextInput(); err != nil {
-		t.Fatal(err)
-	}
-	state.view.OnCompositionChanged(true)
-	time.Sleep(700 * time.Millisecond)
-	if data, _ := os.ReadFile(state.path); string(data) != "disk" {
-		t.Fatal("IME composition wrote the file")
-	}
-	identity, _ := documents.NewMarkdownDraftIdentity("task", backend.taskPath, backend.root, state.path)
-	draft, err := backend.documents.ReadMaterialTextDraft(context.Background(), identity)
-	if err != nil || draft == nil || draft.Content != state.source {
-		t.Fatalf("independent draft debounce did not persist source: %#v %v", draft, err)
-	}
-	state.view.OnCompositionChanged(false)
-	time.Sleep(400 * time.Millisecond)
-	if data, _ := os.ReadFile(state.path); string(data) != "disk" {
-		t.Fatal("save ignored the 650ms debounce")
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for s.materialsUnit.state.markdownAutosave.Status(state.key).Dirty && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if status := s.materialsUnit.state.markdownAutosave.Status(state.key); status.Dirty || status.Error != "" {
-		t.Fatal(status)
-	}
-	if data, _ := os.ReadFile(state.path); string(data) != state.source {
-		t.Fatal("committed composition did not autosave")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s, backend, files := materialTextEditorFixture(t, map[string]string{"a.txt": "disk"})
+		s.materialsUnit.state.markdownAutosave.SetDebounce(650 * time.Millisecond)
+		state := bindMaterialTextTest(s, files["a.txt"])
+		state.view.Buffer.Edit(codeeditor.Edit{Text: "edited "})
+		if err := s.captureMaterialTextInput(); err != nil {
+			t.Fatal(err)
+		}
+		state.view.OnCompositionChanged(true)
+		time.Sleep(700 * time.Millisecond)
+		synctest.Wait()
+		if data, _ := os.ReadFile(state.path); string(data) != "disk" {
+			t.Fatal("IME composition wrote the file")
+		}
+		identity, _ := documents.NewMarkdownDraftIdentity("task", backend.taskPath, backend.root, state.path)
+		draft, err := backend.documents.ReadMaterialTextDraft(context.Background(), identity)
+		if err != nil || draft == nil || draft.Content != state.source {
+			t.Fatalf("independent draft debounce did not persist source: %#v %v", draft, err)
+		}
+		state.view.OnCompositionChanged(false)
+		time.Sleep(649 * time.Millisecond)
+		synctest.Wait()
+		if data, _ := os.ReadFile(state.path); string(data) != "disk" {
+			t.Fatal("save ignored the 650ms debounce")
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if status := s.materialsUnit.state.markdownAutosave.Status(state.key); status.Dirty || status.Error != "" {
+			t.Fatal(status)
+		}
+		if data, _ := os.ReadFile(state.path); string(data) != state.source {
+			t.Fatal("committed composition did not autosave")
+		}
+	})
 }
 
 func TestMaterialTextMarkdownReadonlyDeleteDoesNotStartSave(t *testing.T) {

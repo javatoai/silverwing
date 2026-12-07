@@ -9,6 +9,7 @@ import (
 
 	"silverwing-go/internal/application"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	code "github.com/egoist/mygo/ui/editor"
 )
@@ -27,11 +28,14 @@ type genbuBuildLogDialogState struct {
 	tailLines                              int
 	nextPoll                               time.Time
 	logRequest                             *genbuReadRequest
-	pointerScrollY                         float64
+	cancelPoll                             func()
+	tailInput                              *ui.Signal[string]
+	followInput                            *ui.Signal[bool]
 	preview                                nativeCodePreviewState
 }
 
 func (s *app) openGenbuBuildLog(serviceName, genbuService, environment, tag string, current func() bool, action application.Action) {
+	defer s.publishGenbuReadDialogs()
 	if !s.integrationReady("genbu") {
 		return
 	}
@@ -55,6 +59,7 @@ func genbuLogTail(value string) (int, error) {
 }
 
 func (s *app) readGenbuBuildLog(d *genbuBuildLogDialogState) {
+	defer s.publishGenbuReadDialogs()
 	if !s.genbuBuildLogCurrent(d) {
 		return
 	}
@@ -64,6 +69,9 @@ func (s *app) readGenbuBuildLog(d *genbuBuildLogDialogState) {
 		return
 	}
 	d.tail, d.tailLines, d.tailError = strconv.Itoa(tail), tail, ""
+	if d.tailInput != nil {
+		d.tailInput.Set(d.tail)
+	}
 	s.requestGenbuBuildLog(d)
 }
 
@@ -71,14 +79,14 @@ func (s *app) pollGenbuBuildLog(c *ui.Context, d *genbuBuildLogDialogState) {
 	if !s.genbuBuildLogCurrent(d) {
 		return
 	}
-	now := c.Now()
-	if d.nextPoll.IsZero() {
-		d.nextPoll = now.Add(genbuBuildLogPollInterval)
-	} else if !now.Before(d.nextPoll) {
-		d.nextPoll = now.Add(genbuBuildLogPollInterval)
+	d.nextPoll = c.Now().Add(genbuBuildLogPollInterval)
+	d.cancelPoll = c.After(genbuBuildLogPollInterval, func() {
+		if !s.genbuBuildLogCurrent(d) {
+			return
+		}
 		s.requestGenbuBuildLog(d)
-	}
-	c.After(d.nextPoll.Sub(now))
+		s.pollGenbuBuildLog(c, d)
+	})
 }
 
 func (s *app) requestGenbuBuildLog(d *genbuBuildLogDialogState) {
@@ -107,7 +115,9 @@ func (s *app) requestGenbuBuildLog(d *genbuBuildLogDialogState) {
 	})
 }
 
-func (s *app) renderGenbuBuildLogDialog(c *ui.Context, p palette, d *genbuBuildLogDialogState) {
+func (s *app) renderGenbuBuildLogDialog(p palette, d *genbuBuildLogDialogState) {
+	c := ui.Current()
+	changed := s.genbuReadChanges()
 	scope := d.serviceName
 	if d.environment != "" {
 		scope += " · " + d.environment
@@ -118,91 +128,113 @@ func (s *app) renderGenbuBuildLogDialog(c *ui.Context, p palette, d *genbuBuildL
 			s.closeGenbuReadDialogs()
 		}
 	}
+	d.tailInput, d.followInput = ui.NewSignal(d.tail), ui.NewSignal(d.followTail)
+	ui.Watch(d.tailInput.Get, func(value, _ string) { d.tail = value })
+	ui.Watch(d.followInput.Get, func(value, previous bool) {
+		d.followTail = value
+		if value && !previous {
+			d.scrollToTail()
+		}
+	})
+	s.pollGenbuBuildLog(c, d)
+	ui.OnCleanup(func() {
+		if d.cancelPoll != nil {
+			d.cancelPoll()
+			d.cancelPoll = nil
+		}
+	})
+
+	rendered := ui.NewSignal[*code.State](nil)
 	find := func() {
-		if view := d.preview.view; view != nil {
-			d.followTail = false
+		if view := rendered.Peek(); view != nil {
+			d.followInput.Set(false)
 			view.Run(code.Find)
 		}
 	}
-	genbuReadDialog(c, p, "genbu-build-log", "构建日志", scope, &d.open, closeDialog, func(panel ui.Element) {
-		panel.OnShortcut(ui.Cmd, ui.KeyF, find)
-		if d.preview.view == nil {
-			panel.OnShortcut(0, ui.KeyEscape, closeDialog)
-		} else if d.preview.view.ScrollY() < d.pointerScrollY {
-			d.followTail = false
+	type logFrame struct {
+		text string
+		dark bool
+	}
+	ui.Watch(func() logFrame {
+		changed.Get()
+		return logFrame{d.text, c.Theme().Dark}
+	}, func(frame, _ logFrame) {
+		if frame.text == "" {
+			rendered.Set(nil)
+			return
 		}
-		d.pointerScrollY = 0
-		followEnabled := false
-		ui.Row(c).FillWidth().Shrink(0).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-			label(c, "末尾行数", 12, p.muted).NoWrap()
-			ui.TextInput(c.Key("genbu-log-tail"), &d.tail).Width(74).Height(30).Label("末尾行数").OnSubmit(func() {
-				s.readGenbuBuildLog(d)
+		updated := d.updateLogPreview()
+		d.preview.view.Theme = genbuBuildLogTheme(frame.dark)
+		d.preview.view.Refresh()
+		if updated && d.followTail {
+			d.scrollToTail()
+		}
+		rendered.Set(d.preview.view)
+	})
+
+	genbuReadDialog(p, "genbu-build-log", func() string { return "构建日志" }, scope, closeDialog, func(panel ui.Element) {
+		panel.OnShortcut(ui.Cmd, ui.KeyF, find)
+		ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
+			label("末尾行数", 12, p.muted).Style(style.NoWrap(true))
+			refresh := func() { s.readGenbuBuildLog(d) }
+			ui.TextInput(d.tailInput).OnSubmit(refresh).Key("genbu-log-tail").Style(style.Width(74), style.Height(30)).Label("末尾行数")
+			ui.Button(func() string {
+				changed.Get()
+				if d.loaded {
+					return "刷新日志"
+				}
+				return "读取日志"
+			}).Key("genbu-log-refresh").Disabled(func() bool {
+				changed.Get()
+				return d.logRequest != nil
+			}).OnClick(refresh)
+			ui.Button("查找").Key("genbu-log-find").Disabled(func() bool { return rendered.Get() == nil }).OnClick(find)
+			ui.Button("复制").Key("genbu-log-copy").Disabled(func() bool {
+				changed.Get()
+				return d.text == ""
+			}).OnClick(func() {
+				s.copyTextToClipboard(c, d.text, "已复制构建日志")
 			})
-			readLabel := "读取日志"
-			if d.loaded {
-				readLabel = "刷新日志"
-			}
-			if ui.Button(c.Key("genbu-log-refresh"), readLabel).Disabled(d.logRequest != nil).Clicked() {
-				s.readGenbuBuildLog(d)
-			}
-			if ui.Button(c.Key("genbu-log-find"), "查找").Disabled(d.preview.view == nil).Clicked() {
-				find()
-			}
-			if ui.Button(c.Key("genbu-log-copy"), "复制").Disabled(d.text == "").Clicked() {
-				s.copyTextToClipboard(c.Services(), d.text, "已复制构建日志")
-			}
-			follow := ui.Checkbox(c.Key("genbu-log-follow"), &d.followTail, "跟随最后一行")
-			followEnabled = follow.Changed() && d.followTail
-			if !d.followTail && d.loaded && d.text != "" && ui.Button(c.Key("genbu-log-latest"), "回到最新").Clicked() {
-				d.followTail, followEnabled = true, true
-				c.Invalidate()
+			ui.Checkbox(d.followInput, "跟随最后一行").Key("genbu-log-follow")
+			ui.Show(func() bool { return !d.followInput.Get() && rendered.Get() != nil }, func() {
+				ui.Button("回到最新").Key("genbu-log-latest").OnClick(func() { d.followInput.Set(true) })
+			})
+		})
+		ui.Show(func() bool {
+			changed.Get()
+			return !d.loaded && d.logRequest != nil
+		}, func() {
+			label("正在读取构建日志…", 12, p.muted).Style(style.Wrap(true))
+		})
+		ui.DynamicOn(func() string {
+			changed.Get()
+			return firstNonEmpty(d.tailError, d.logError)
+		}, func(message string) {
+			if message != "" {
+				label(message, 12, p.danger).Style(style.Wrap(true)).Selectable()
 			}
 		})
-		s.pollGenbuBuildLog(c, d)
-		if !d.loaded && d.logRequest != nil {
-			label(c, "正在读取构建日志…", 12, p.muted).Wrap()
-		}
-		if message := firstNonEmpty(d.tailError, d.logError); message != "" {
-			label(c, message, 12, p.danger).Wrap().Selectable()
-		}
-		if d.loaded && d.text != "" {
-			changed := d.updateLogPreview()
-			view := d.preview.view
-			if d.followTail && (changed || followEnabled) {
-				position := view.ScrollPosition()
-				position.Y = view.LineTop(view.Buffer.LineCount() - 1)
-				view.SetScrollPosition(position)
+		ui.Show(func() bool {
+			changed.Get()
+			return d.loaded && d.text == ""
+		}, func() {
+			label("该 Tag 暂无构建日志。", 12, p.muted).Style(style.Wrap(true))
+		})
+		ui.DynamicOn(rendered.Get, func(view *code.State) {
+			if view != nil {
+				renderNativeCodePreviewView(p, view, "genbu-log-content", view.Theme).Style(style.Grow(1)).
+					OnShortcut(ui.Cmd, ui.KeyF, find)
 			}
-			renderNativeCodePreviewView(c, p, view, "genbu-log-content", genbuBuildLogTheme(p)).Grow(1).
-				OnShortcut(0, ui.KeyEscape, closeDialog)
-		} else if d.loaded {
-			label(c, "该 Tag 暂无构建日志。", 12, p.muted).Wrap()
-		}
+		})
 	})
 }
 
-func (d *genbuBuildLogDialogState) observeLogInput(event ui.InputEvent) bool {
-	if !d.followTail {
-		return false
+func (d *genbuBuildLogDialogState) scrollToTail() {
+	if view := d.preview.view; view != nil {
+		position := view.ScrollPosition()
+		position.Y = view.LineTop(view.Buffer.LineCount() - 1)
+		view.SetScrollPosition(position)
 	}
-	scrollY := d.preview.view.ScrollY()
-	switch event.Kind {
-	case ui.InputScroll:
-		if event.DY < 0 && scrollY > 0 {
-			d.followTail = false
-		}
-	case ui.InputPointerDown, ui.InputPointerMove:
-		// A press on the vertical scrollbar or a drag can scroll immediately.
-		// Check its effect before applying the next log update.
-		if event.Button == 0 {
-			d.pointerScrollY = max(d.pointerScrollY, scrollY)
-		}
-	case ui.InputKeyDown:
-		if scrollY > 0 && (event.Key == ui.KeyPageUp || event.Key == ui.KeyUp || event.Key == ui.KeyHome && event.Mods&ui.Cmd != 0) {
-			d.followTail = false
-		}
-	}
-	return false
 }
 
 func (d *genbuBuildLogDialogState) updateLogPreview() bool {
@@ -210,7 +242,22 @@ func (d *genbuBuildLogDialogState) updateLogPreview() bool {
 		view := d.preview.bind(d.action.Kind+"\x00"+d.tag, "构建日志内容", d.text)
 		view.Buffer.SetLanguage(genbuBuildLogLanguage)
 		view.NoScrollPastEnd = true
-		view.OnInput = d.observeLogInput
+		// The native Find bar handles Escape first. In the log body, let the
+		// surrounding dialog handle it rather than consuming it to clear a match.
+		view.Bindings = []code.Binding{{Key: ui.KeyEscape, Command: code.NoCommand}}
+		view.OnUserScroll = func(from, to code.ScrollPosition) {
+			if to.Y < from.Y {
+				d.followInput.Set(false)
+			}
+		}
+		view.OnInput = func(input code.InputEvent) bool {
+			if input.Kind == code.InputKeyDown && (input.Key == ui.KeyPageUp || input.Key == ui.KeyUp ||
+				input.Key == ui.KeyHome && input.Mods&ui.Cmd != 0 || input.Key == ui.KeyF && input.Mods&ui.Cmd != 0) {
+				d.followInput.Set(false)
+			}
+			return false
+		}
+
 		return true
 	}
 	if d.preview.source == d.text {

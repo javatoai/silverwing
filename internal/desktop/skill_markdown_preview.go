@@ -6,7 +6,23 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+
+	"github.com/egoist/mygo/ui"
 )
+
+func (s *app) copySkillMarkdownProperty(value string) {
+	c := ui.Current()
+	c.WriteClipboardThen(value, func(err error) {
+		defer s.refreshDesktop()
+		if err != nil {
+			s.lastMessage = ""
+			s.lastError = "复制失败：" + err.Error()
+			return
+		}
+		s.lastMessage = "已复制"
+		s.lastError = ""
+	})
+}
 
 func bindSkillMarkdownPreviewImages(state *markdownEditorState, sourcePath, root string, files localPreviewFileResolver) {
 	if state == nil || !state.readOnly || !state.detached || sourcePath == "" || root == "" {

@@ -2,8 +2,10 @@ package desktop
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 )
@@ -53,15 +55,32 @@ func groupRequirementList(items []application.Requirement) []requirementListGrou
 	visible := make([]requirementListGroup, 0, len(groups))
 	for _, group := range groups {
 		if len(group.items) > 0 {
+			slices.SortStableFunc(group.items, func(a, b application.Requirement) int {
+				return requirementListPriorityRank(a.Title) - requirementListPriorityRank(b.Title)
+			})
 			visible = append(visible, group)
 		}
 	}
 	return visible
 }
 
-func requirementGroupHeader(c *ui.Context, p palette, group requirementListGroup) {
-	ui.Row(c.Key("requirement-group-"+group.key)).FillWidth().Height(22).Padding(0, 2).Gap(8).AlignItems(ui.Center).Children(func() {
-		label(c, fmt.Sprintf("%s · %d", group.title, len(group.items)), 11, p.muted).FontWeight(600).SingleLine()
-		ui.Box(c).Grow(1).MinWidth(0).Height(1).Background(p.line)
+func requirementListPriorityRank(title string) int {
+	prefix, _ := splitRequirementCardTitle(title)
+	switch requirementCardPriority(prefix) {
+	case "P1":
+		return 1
+	case "P2":
+		return 2
+	case "P3":
+		return 3
+	default:
+		return 4
+	}
+}
+
+func requirementGroupHeader(p palette, group *ui.Store[requirementListGroup]) {
+	ui.Row().Key("requirement-group-"+group.Peek().key).Style(s.Width(s.Fill), s.Height(22), s.Padding(0, 2), s.Gap(8), s.Align(s.Center)).Children(func() {
+		requirementText(func() string { g := group.Get(); return fmt.Sprintf("%s · %d", g.title, len(g.items)) }, 11, p.muted).Style(s.FontWeight(600), s.SingleLine(true))
+		ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Height(1), s.Background(p.line))
 	})
 }

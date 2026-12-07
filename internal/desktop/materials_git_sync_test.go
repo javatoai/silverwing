@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -20,10 +22,11 @@ import (
 )
 
 type materialsGitFakeBackend struct {
-	count    atomic.Int32
-	start    chan workspace.MaterialsGitScope
-	release  chan struct{}
-	progress func(string)
+	count         atomic.Int32
+	start         chan workspace.MaterialsGitScope
+	release       chan struct{}
+	progress      func(string)
+	failureStatus workspace.MaterialsGitSyncStatus
 }
 
 func (*materialsGitFakeBackend) Snapshot(context.Context) (application.Snapshot, error) {
@@ -41,6 +44,9 @@ func (b *materialsGitFakeBackend) SyncMaterialsGit(ctx context.Context, scope wo
 	b.start <- scope
 	select {
 	case <-b.release:
+		if b.failureStatus.Error != "" {
+			return b.failureStatus, errors.New(b.failureStatus.Error)
+		}
 		return workspace.MaterialsGitSyncStatus{LastSuccess: time.Now().UTC().Format(time.RFC3339)}, nil
 	case <-ctx.Done():
 		return workspace.MaterialsGitSyncStatus{}, ctx.Err()
@@ -393,6 +399,41 @@ func TestMaterialsGitCloseCancelsWithoutStartingAnotherJob(t *testing.T) {
 		t.Fatal("launched after closing")
 	}
 }
+func TestMaterialsGitBackgroundUpdatesMountedSettings(t *testing.T) {
+	s, backend, updates := materialsGitDesktopFixture(t)
+	tester := mountedMaterialsGitSettingsTester(s, 1080, 720)
+	backend.failureStatus = workspace.MaterialsGitSyncStatus{Paused: true, Error: "模拟仓库目录不一致"}
+	s.beginMaterialsGitSync(true)
+	select {
+	case <-backend.start:
+	case <-time.After(3 * time.Second):
+		t.Fatal("sync did not start")
+	}
+	const phase = "正在读取 Git 元数据"
+	backend.progress(phase)
+	materialsGitNextUpdate(t, updates)
+	tester.Frame()
+	if !tester.HasText(phase) {
+		t.Fatal("background progress did not update mounted settings")
+	}
+	backend.release <- struct{}{}
+	materialsGitNextUpdate(t, updates)
+	tester.Frame()
+	if tester.HasText(phase) || !tester.HasText("同步已暂停") || !tester.HasText(backend.failureStatus.Error) {
+		t.Fatal("background completion did not replace progress with the scoped error")
+	}
+}
+
+func mountedMaterialsGitSettingsTester(s *app, width, height float32) *ui.Tester {
+	s.page = "settings"
+	s.settingsUnit.state.settingsPage = "paths"
+	return ui.NewTester(func() {
+		s.desktopState()
+		s.mountSettingsView()
+		s.settingsMaterialsGitSync(setTheme(false))
+	}, width, height)
+}
+
 func TestMaterialsGitSettingsLayout(t *testing.T) {
 	for _, width := range []int{960, 1440} {
 		for _, dark := range []bool{false, true} {
@@ -400,18 +441,168 @@ func TestMaterialsGitSettingsLayout(t *testing.T) {
 				s, _, _ := materialsGitDesktopFixture(t)
 				s.materialsUnit.state.materialsGit.status.Paused = true
 				s.materialsUnit.state.materialsGit.status.Error = "请使用 Git 工具解决冲突并提交，然后重新检查。"
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Column(c).Fill().Padding(24).Gap(8).Background(p.bg).Children(func() {
-						settingsCard(c, p, "任务资料目录设置", "", func() { s.settingsMaterialsGitSync(c, p) })
+				tester := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(24), style.Gap(8), style.Background(p.bg)).Children(func() {
+						settingsCard(p, "任务资料目录设置", "", func() { s.settingsMaterialsGitSync(p) })
 					})
-				}, width, 760)
+				}, float32(width), 760)
 				for _, label := range []string{"Git 自动同步", "Git 仓库地址", "同步分支", "同步周期（分钟）", "打开仓库", "重新检查并恢复"} {
 					assertSettingsVisibleBounds(t, tester, label, width, 760)
 				}
 				captureDesktopTestFrame(t, tester, fmt.Sprintf("materials-git-settings-%d-dark-%t", width, dark))
 			})
 		}
+	}
+}
+
+func TestDocumentsGitSettingsCopyConflict(t *testing.T) {
+	for _, tc := range []struct {
+		target                   documentsGitTarget
+		kind, branch, title, why string
+	}{
+		{taskMaterialsGit, workspace.MaterialsGitConflictWouldOverwrite, "master", "任务资料", "本地修改仍保留"},
+		{projectInstructionsGit, workspace.MaterialsGitConflictUnmerged, "main", "项目资料", "未解决的文件冲突"},
+	} {
+		t.Run(tc.title, func(t *testing.T) {
+			s, backend, _ := materialsGitDesktopFixture(t)
+			config, _ := s.materialsGitConfig()
+			config.MaterialsGitSync.Branch = "master"
+			config.ProjectInstructionsGitURL = config.MaterialsGitSync.RepositoryURL
+			applyMaterialsGitTestConfig(t, s, config)
+			scope := tc.target.scope(s.snapshot.Home, config)
+			var status *workspace.MaterialsGitSyncStatus
+			if tc.target == taskMaterialsGit {
+				state := s.materialsUnit.state.materialsGit
+				state.scope, status = scope, &state.status
+			} else {
+				s.projectInstructions = &projectInstructionsView{scope: scope, ctx: t.Context()}
+				status = &s.projectInstructions.status
+			}
+			status.Paused, status.Error = true, "无法读取 Git 仓库"
+			s.page = "settings"
+			s.settingsUnit.state.settingsPage = "paths"
+			tester := ui.NewTester(func() {
+				s.desktopState()
+				s.mountSettingsView()
+				p := setTheme(tc.target == projectInstructionsGit)
+				ui.Column().Style(style.Width(style.Fill), style.Padding(16), style.Gap(8)).Children(func() {
+					s.settingsDocumentsGitSync(p, tc.target)
+				})
+			}, 960, 760)
+			const button = "复制冲突信息"
+			if tester.HasText(button) {
+				t.Fatal("generic sync error offered conflict information")
+			}
+
+			status.Error = "Git 诊断原文 " + scope.URL
+			status.Conflict = &workspace.MaterialsGitConflict{
+				Kind: tc.kind, Branch: tc.branch,
+				Paths: []string{"knowledge/wiki/退卡与退款异常核验.md", "requirements/2026/任务 123/方案.md"},
+			}
+			s.publishSettingsView()
+			tester.Frame()
+			assertSettingsVisibleBounds(t, tester, button, 960, 760)
+			captureDesktopTestFrame(t, tester, string(tc.target)+"-copy-conflict")
+			if err := tester.Click(button); err != nil {
+				t.Fatal(err)
+			}
+			copied := tester.Clipboard()
+			for _, want := range append([]string{tc.title + "同步冲突", scope.Root, "同步分支：" + tc.branch, tc.why, "重新检查并恢复"}, status.Conflict.Paths...) {
+				if !strings.Contains(copied, want) {
+					t.Fatalf("clipboard missing %q: %q", want, copied)
+				}
+			}
+			if strings.Contains(copied, status.Error) || strings.Contains(copied, scope.URL) ||
+				s.lastMessage != "冲突信息已复制" || backend.count.Load() != 0 {
+				t.Fatalf("copy included diagnostics, missed feedback, or started sync: %q", copied)
+			}
+
+			s.snapshot.Home = t.TempDir()
+			s.publishSettingsView()
+			tester.Frame()
+			if tester.HasText(button) {
+				t.Fatal("the previous checkout's conflict survived a scope change")
+			}
+		})
+	}
+}
+
+func TestMaterialsGitSyncFailureShowsRecoveryStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantStatus, wantAction string
+		paused                       bool
+	}{
+		{"transient metadata read", "等待下次自动重试", "立即同步", false},
+		{"confirmed checkout mismatch", "同步已暂停", "重新检查并恢复", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var subject *app
+			var diagnostic string
+			synctest.Test(t, func(t *testing.T) {
+				s, backend, updates := materialsGitDesktopFixture(t)
+				subject = s
+				config, _ := s.materialsGitConfig()
+				config.MaterialsGitSync.Enabled = true
+				config.MaterialsGitSync.IntervalMinutes = 1
+				applyMaterialsGitTestConfig(t, s, config)
+
+				state := s.materialsUnit.state.materialsGit
+				state.scope = application.MaterialsGitScope(s.snapshot.Home, config)
+				diagnostic = "读取 Git 元数据目录失败（git rev-parse --absolute-git-dir，已尝试 3 次）：模拟读取超时"
+				if tc.paused {
+					expected := filepath.Join(state.scope.Root, ".git")
+					actual := filepath.Join(filepath.Dir(state.scope.Root), "other", ".git")
+					diagnostic = fmt.Sprintf("本地 Git 元数据与所选仓库目录不一致（Git 元数据目录）\n预期路径 %s\n实际路径 %s", expected, actual)
+				}
+				backend.failureStatus = workspace.MaterialsGitSyncStatus{Paused: tc.paused, Error: diagnostic}
+				s.beginMaterialsGitSync(false)
+				synctest.Wait()
+				select {
+				case <-backend.start:
+				default:
+					t.Fatal("automatic sync did not start")
+				}
+				backend.release <- struct{}{}
+				materialsGitNextUpdate(t, updates)
+
+				time.Sleep(time.Minute - time.Millisecond)
+				synctest.Wait()
+				if len(updates) != 0 || backend.count.Load() != 1 {
+					t.Fatal("automatic sync retried before its configured interval")
+				}
+				time.Sleep(time.Millisecond)
+				synctest.Wait()
+				if tc.paused {
+					if len(updates) != 0 || backend.count.Load() != 1 {
+						t.Fatal("a mismatched checkout queued another automatic sync")
+					}
+					return
+				}
+				materialsGitNextUpdate(t, updates)
+				synctest.Wait()
+				select {
+				case <-backend.start:
+				default:
+					t.Fatal("transient metadata failure did not retry at the configured interval")
+				}
+				backend.release <- struct{}{}
+				materialsGitNextUpdate(t, updates)
+			})
+
+			// MyGO raster workers are shared by the test process and run outside the fake clock.
+			tester := settingsSystemPageTester(subject, 1080, false, subject.settingsMaterialsGitSync)
+			for _, label := range []string{tc.wantStatus, tc.wantAction, diagnostic} {
+				assertSettingsVisibleBounds(t, tester, label, 1080, 720)
+			}
+			unexpectedStatus := "同步已暂停"
+			if tc.paused {
+				unexpectedStatus = "等待下次自动重试"
+			}
+			if tester.HasText(unexpectedStatus) {
+				t.Fatalf("sync showed the wrong recovery status %q", unexpectedStatus)
+			}
+		})
 	}
 }
 

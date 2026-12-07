@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/egoist/mygo/ui"
 	code "github.com/egoist/mygo/ui/editor"
 )
 
@@ -21,13 +22,14 @@ func (s *ReaderState) GetViewState() ReaderViewState {
 	if s == nil {
 		return ReaderViewState{}
 	}
-	x, y := s.sourceScroll.X, s.sourceScroll.Y
+	x, y := s.sourceScroll.X, float32(s.sourceScroll.Y)
 	if s.sourceView != nil {
 		position := s.sourceView.ScrollPosition()
 		x, y = float32(position.X), float32(position.Y)
 	}
+	scrollX, scrollY := s.previewScroll()
 	return ReaderViewState{DocumentID: s.document.ID, Mode: s.mode, Zoom: s.zoom,
-		ScrollX: s.scroll.X, ScrollY: s.scroll.Y, SourceScrollX: x, SourceScrollY: y}
+		ScrollX: scrollX, ScrollY: scrollY, SourceScrollX: x, SourceScrollY: y}
 }
 
 func (s *ReaderState) RestoreViewState(state ReaderViewState) error {
@@ -50,12 +52,26 @@ func (s *ReaderState) RestoreViewState(state ReaderViewState) error {
 	}
 	s.SetMode(state.Mode)
 	s.zoom = min(3, max(.5, state.Zoom))
-	s.scroll.X, s.scroll.Y = max(0, state.ScrollX), max(0, state.ScrollY)
-	s.sourceScroll.X, s.sourceScroll.Y = max(0, state.SourceScrollX), max(0, state.SourceScrollY)
+	s.restorePreviewScroll(state.ScrollX, state.ScrollY)
+	s.sourceScroll = code.ScrollPosition{X: max(0, state.SourceScrollX), Y: float64(max(0, state.SourceScrollY))}
 	if s.sourceView != nil {
-		s.sourceView.SetScrollPosition(code.ScrollPosition{X: s.sourceScroll.X, Y: float64(s.sourceScroll.Y)})
+		s.sourceView.SetScrollPosition(s.sourceScroll)
 	}
+	s.publish()
 	return nil
+}
+
+func (s *ReaderState) previewScroll() (float32, float32) {
+	if s.restoreScroll != nil {
+		return s.restoreScroll.X, s.restoreScroll.Y
+	}
+	return s.scroll.X(), s.scroll.Y()
+}
+
+func (s *ReaderState) restorePreviewScroll(x, y float32) {
+	x, y = max(0, x), max(0, y)
+	s.restoreScroll = &ui.Point{X: x, Y: y}
+	s.scroll.ScrollTo(x, y)
 }
 
 func (s *ReaderState) ensureSourceView() {
@@ -63,5 +79,5 @@ func (s *ReaderState) ensureSourceView() {
 		return
 	}
 	s.sourceView = &code.State{Buffer: code.NewBufferPreservingLineEndings(s.document.Source), ReadOnly: true, Label: "Markdown 源码只读预览", NoScrollPastEnd: true}
-	s.sourceView.SetScrollPosition(code.ScrollPosition{X: s.sourceScroll.X, Y: float64(s.sourceScroll.Y)})
+	s.sourceView.SetScrollPosition(s.sourceScroll)
 }

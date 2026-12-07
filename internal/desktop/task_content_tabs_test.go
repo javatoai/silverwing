@@ -14,7 +14,7 @@ func TestTaskContentTabsOnActiveAndArchivedTasks(t *testing.T) {
 			s := newApp(nil, Options{Page: page, CapturePath: "task-content-tabs"})
 			seedPlatformConnectionsForDesktopTest(s, true, false)
 			s.taskUnit.state.tasks = []task{{id: "task-a", title: "示例任务", archived: page == "archive"}}
-			tester := ui.NewTester(func(c *ui.Context) { s.taskWorkspaceDetail(c, setTheme(c, false)) }, 1100, 600)
+			tester := ui.NewTester(func() { s.taskWorkspaceDetail(setTheme(false)) }, 1100, 600)
 			row, ok := tester.Find("任务内容页签")
 			if !ok {
 				t.Fatal("task tabs row is absent")
@@ -47,7 +47,7 @@ func TestProjectInstructionsTabRequiresOnlyRepositoryConfiguration(t *testing.T)
 	if !s.selectTaskContentTab(taskProjectInstructionsTab) {
 		t.Fatal("could not open project materials without a selected task")
 	}
-	tester := ui.NewTester(func(c *ui.Context) { s.taskWorkspaceDetail(c, setTheme(c, false)) }, 1100, 600)
+	tester := ui.NewTester(func() { s.taskWorkspaceDetail(setTheme(false)) }, 1100, 600)
 	if _, ok := tester.Find("正在准备项目资料…"); !ok {
 		t.Fatal("the project tab rendered the no-task placeholder")
 	}

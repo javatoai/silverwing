@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -168,34 +169,36 @@ func (s *EditorState) codeProjection(code editorCode) (string, []int) {
 	return shown, boundaries
 }
 
-func (s *EditorState) codeBody(c *ui.Context, index int) ui.Element {
+func (s *EditorState) codeBody(index int) ui.Element {
 	st, th := s.view, &s.view.th
 	code := s.readCode(st.doc, index)
 	text, boundaries := s.codeProjection(code)
 	lines := strings.Split(text, "\n")
-	cs := st.codeState(index)
-	st.highlightLines(cs, len(lines), func(k int) string { return lines[k] })
+	cs := newCodeState()
+	cs.setLanguage(st.doc.Block(index).Language())
+	st.highlightCodeLines(cs, len(lines), func(k int) string { return lines[k] })
 	pad := th.em(th.CodeBlockPadding)
 	var outer ui.Element
 	if st.o.WrapCode {
-		outer = ui.Column(c)
+		outer = ui.Column()
 	} else {
-		outer = ui.ScrollHorizontal(c)
+		outer = ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX))
 	}
 	font := ui.Font{Family: th.CodeFont, Size: th.em(th.CodeSize)}
-	outer.Direction(ui.LeftToRight).AlignSelf(ui.Stretch).Font(font.Family).FontSize(font.Size).LineHeight(th.CodeLineHeight)
+	outer.Direction(ui.LeftToRight).Style(style.AlignSelf(style.Stretch), style.Font(font.Family), style.FontSize(font.Size), style.LineHeight(th.CodeLineHeight))
 	return outer.Children(func() {
-		col := ui.Column(c).Role(ui.RoleGroup).Label("Code content").Padding(th.em(0.25), pad, pad, pad)
+		col := ui.Column().Role(ui.RoleGroup).Label("Code content").Style(style.Padding(th.em(0.25), pad, pad, pad))
 		if !st.o.WrapCode {
-			col.Shrink(0)
+			col.Style(style.NoShrink(true))
 		}
 		col.Children(func() {
 			at := 0
 			for k, ch := range cs.chunks {
-				count := utf8.RuneCountInString(spanText(ch.spans))
+				spans := ch.spans.Peek()
+				count := utf8.RuneCountInString(spanText(spans))
 				logicalCount := count
 				var mapped []int
-				if ch.n == 1 && cs.lines[k*chunkLines] == "" {
+				if k*chunkLines == len(lines)-1 && cs.lines[k*chunkLines] == "" {
 					// The highlighter's clickable space represents an empty
 					// final chunk, not a source character.
 					logicalCount = 0
@@ -203,11 +206,11 @@ func (s *EditorState) codeBody(c *ui.Context, index int) ui.Element {
 				} else {
 					mapped = boundaries[at : at+count+1]
 				}
-				el := ui.RichText(c, ch.spans...).Font(font.Family).FontSize(font.Size).LineHeight(th.CodeLineHeight).MinHeight(font.Size * th.CodeLineHeight)
+				el := ui.Spans(spans).Style(style.Font(font.Family), style.FontSize(font.Size), style.LineHeight(th.CodeLineHeight), style.MinHeight(font.Size*th.CodeLineHeight))
 				if !st.o.WrapCode {
-					el.NoWrap()
+					el.Style(style.NoWrap(true))
 				}
-				s.observe(el, ch.spans, mapped, mapped, font, th.CodeLineHeight, !st.o.WrapCode)
+				s.observe(el, spans, mapped, mapped, font, th.CodeLineHeight, !st.o.WrapCode)
 				at += logicalCount + 1 // the newline between display chunks
 			}
 		})
@@ -248,19 +251,16 @@ func codeLanguageLabel(language string) string {
 // LanguageSelect builds the native Markdown info-language selector. Custom
 // CodeBlock wrappers may place it beside CopyButton and keep using Body.
 // In a reader it is a label; it never changes a filename or executes code.
-func (b *CodeBlockView) LanguageSelect(c *ui.Context) ui.Element {
+func (b *CodeBlockView) LanguageSelect() ui.Element {
 	s, th := b.st.editor, &b.st.th
 	if s == nil || !s.opts.InPlaceCode || s.SourceMode {
-		return ui.Text(c, b.Language).FontSize(th.em(.8)).TextColor(th.Muted).Unselectable()
+		return ui.Text(b.Language).Style(style.FontSize(th.em(.8)), style.TextColor(th.Muted)).Unselectable()
 	}
-	cs := b.st.codeState(b.Index)
 	current := codeLanguageLabel(b.Language)
 	if current == "" {
 		current = b.Language
 	}
-	if cs.languageSelection == "" {
-		cs.languageSelection = current
-	}
+	selected := ui.NewSignal(current)
 	choices := make([]string, 0, len(codeLanguages)+1)
 	if codeLanguageLabel(b.Language) == "" {
 		choices = append(choices, b.Language)
@@ -269,31 +269,24 @@ func (b *CodeBlockView) LanguageSelect(c *ui.Context) ui.Element {
 		choices = append(choices, option.label)
 	}
 	version := s.snapshot.Version()
-	selectBox := ui.Select(c.Key(fmt.Sprintf("code-language-%d", version)), &cs.languageSelection, choices).
-		Label("代码语言").Tooltip("Markdown 代码块语言").Disabled(s.opts.ReadOnly || s.composing).
-		HandleInput(codeControlInput).
-		MinWidth(th.em(6.5)).FontSize(th.em(.8)).Padding(th.em(.15), th.em(.45)).Radius(5).
-		BorderWidth(0).Background(Color{})
-	if selectBox.Hovered() && !s.opts.ReadOnly && !s.composing {
-		selectBox.Background(th.Text.Alpha(.06))
-	}
-	if selectBox.Changed() && cs.languageSelection != current {
-		for _, option := range codeLanguages {
-			if option.label == cs.languageSelection {
-				if err := s.setCodeLanguage(b.Index, option.token, version); err != nil {
-					cs.languageSelection = current
-					s.report(err)
-				}
-				break
+	return ui.Select(selected, choices).Key(fmt.Sprintf("code-language-%d", version)).
+		Label("代码语言").Tooltip("Markdown 代码块语言").Disabled(s.opts.ReadOnly || s.composing).KeepFocus().
+		Style(style.MinWidth(th.em(6.5)), style.FontSize(th.em(.8)), style.Padding(th.em(.15), th.em(.45)), style.Radius(5), style.BorderWidth(0), style.Background(style.Transparent), style.Hover(style.Background(th.Text.Alpha(.06)))).
+		OnChange(func() {
+			if selected.Peek() == current {
+				return
 			}
-		}
-	}
-	return selectBox
+			for _, option := range codeLanguages {
+				if option.label == selected.Peek() {
+					if err := s.setCodeLanguage(b.Index, option.token, version); err != nil {
+						selected.Set(current)
+						s.report(err)
+					}
+					return
+				}
+			}
+		})
 }
-
-// The root's text gesture handler must leave native card controls to their
-// own Clicked/Shortcut handling. This installs no text input client.
-func codeControlInput(ui.InputEvent) bool { return false }
 
 func (s *EditorState) editingCode(a, z int) (editorCode, bool) {
 	if !s.opts.InPlaceCode || s.SourceMode {

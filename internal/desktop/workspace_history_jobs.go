@@ -225,7 +225,7 @@ func (s *app) dispatchIndependentWorkspaceHistory(action application.Action) boo
 		return true
 	}
 	backend, win := s.backend, s.win
-	win.Invalidate()
+	request.dialog.publishHistoryView()
 	go func() {
 		result, err := executeWorkspaceHistoryJob(backend, request)
 		if win == nil || win.IsDestroyed() {
@@ -237,12 +237,12 @@ func (s *app) dispatchIndependentWorkspaceHistory(action application.Action) boo
 			return
 		}
 		updateDone := make(chan struct{})
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			defer close(updateDone)
 			s.finishWorkspaceHistoryJob(request, result, err)
 		})
-		// MyGO v0.4.2 Window.Update posts to the main thread and returns before
-		// the callback runs. Keep the context alive until the UI has applied the
+		// The UI post returns before its callback runs. Keep the context alive
+		// until the UI has applied the
 		// result; cancellation still releases this worker during shutdown.
 		select {
 		case <-updateDone:

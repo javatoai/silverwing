@@ -43,9 +43,6 @@ func (s *app) writeMarkdownDraft(ctx context.Context, key, content string, disca
 	// Cache writes have their own serialized journal. They must remain able to
 	// preserve typing while an unrelated operation holds the backend gate.
 	_, err := s.dispatchMaterialsBackend(ctx, s.backend, ref.taskPath, application.Action{Kind: kind, TaskID: ref.taskID, Path: ref.path, Text: content, Payload: markdownDraftPayload(ref)})
-	if err != nil {
-		s.invalidateInstructionEditor()
-	}
 	return err
 }
 

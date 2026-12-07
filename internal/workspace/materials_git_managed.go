@@ -51,11 +51,14 @@ func (s *MaterialsGitSyncService) syncManagedDocuments(ctx context.Context, scop
 	err = s.syncManagedDocumentsLocked(ctx, scope, directory, &state, progress)
 	if err == nil {
 		state.LastSuccess, state.Error, state.Paused = time.Now().UTC().Format(time.RFC3339), "", false
+		state.Conflict = nil
 	} else if !errors.Is(err, context.Canceled) && !errors.Is(err, ErrMaterialsGitScopeChanged) {
 		state.Error, state.Paused = err.Error(), !(materialsGitRetryable(err) || errors.Is(err, errManagedRemoteBranchMoved))
+		state.Conflict = materialsGitConflictFromError(err)
 	}
 	if saveErr := s.save(scope, state); saveErr != nil {
 		state.Paused, state.Error = true, "保存 Git 同步状态失败："+saveErr.Error()
+		state.Conflict = nil
 		err = errors.Join(err, errors.New(state.Error))
 	}
 	return state.MaterialsGitSyncStatus, err
@@ -138,8 +141,8 @@ func (s *MaterialsGitSyncService) syncManagedDocumentsLocked(ctx context.Context
 	if err := s.checkManagedPending(ctx, scope, remote, strings.TrimSpace(head.Stdout), directory); err != nil {
 		return err
 	}
-	if _, err := s.run(ctx, scope, false, "-c", managedGitHooks, "-c", "commit.gpgSign=false", "merge", "--no-edit", "--ff", "--no-squash", "--no-autostash", remote); err != nil {
-		return fmt.Errorf("合并远端资料失败，本地修改已保留，请处理 Git 冲突后恢复同步：%w", err)
+	if result, err := s.run(ctx, scope, false, "-c", managedGitHooks, "-c", "commit.gpgSign=false", "merge", "--no-edit", "--ff", "--no-squash", "--no-autostash", remote); err != nil {
+		return fmt.Errorf("%s：%w", managedMaterialsGitMergeFailure, s.materialsGitMergeConflict(ctx, scope, result, err))
 	}
 	if _, err := managedDocumentsDirectory(scope.Root, directory, true); err != nil {
 		return err
@@ -280,7 +283,8 @@ func (s *MaterialsGitSyncService) verifyManagedCheckout(ctx context.Context, sco
 		return err
 	}
 	if operation != "" {
-		return fmt.Errorf("仓库存在未完成的 %s 操作，请处理后恢复同步", operation)
+		err := fmt.Errorf("仓库存在未完成的 %s 操作，请处理后恢复同步", operation)
+		return s.materialsGitOperationConflict(ctx, scope, err)
 	}
 	if scope.BindingID != "" {
 		return s.verifyLocalDocumentsRemote(ctx, scope)

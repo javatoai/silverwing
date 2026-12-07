@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	md "github.com/egoist/mygo/ui/markdown"
 )
@@ -19,6 +20,18 @@ type imageEdit struct {
 	position                 ui.Rect
 	focus                    bool
 	cancel                   context.CancelFunc
+	view                     *ui.Signal[imageEditView]
+}
+
+type imageEditView struct {
+	target, errorText string
+	importing         bool
+}
+
+func (e *imageEdit) publish() {
+	if e.view != nil {
+		e.view.Set(imageEditView{e.target, e.errorText, e.importing})
+	}
 }
 
 func pendingImageInput(edit *imageEdit) bool {
@@ -30,14 +43,15 @@ func (s *EditorState) editImage(info md.ImageInfo, position ui.Rect) {
 		s.report(err)
 		return
 	}
-	if s.options.ReadOnly || s.Mode() != Live {
+	if s.readOnly() || s.Mode() != Live {
 		return
 	}
 	s.image = &imageEdit{open: true, focus: true, info: info, documentID: s.document.ID, documentPath: s.document.Path, target: info.Destination, alt: info.Alt, position: position}
+	s.publish()
 }
 
 func (s *EditorState) imageMenu(menu *ui.Menu) {
-	if s.options.ReadOnly || s.Mode() != Live {
+	if s.readOnly() || s.Mode() != Live {
 		return
 	}
 	info, ok := s.native.SelectedImage()
@@ -45,16 +59,12 @@ func (s *EditorState) imageMenu(menu *ui.Menu) {
 		return
 	}
 	menu.Separator()
-	if menu.Item("编辑图片链接").Chosen() {
-		s.editImage(info, ui.Rect{})
-	}
-	if menu.Item("查看原图").Chosen() {
-		s.openImage(info)
-	}
-	if menu.Item("删除图片").Chosen() {
+	menu.Item("编辑图片链接").OnClick(func() { s.editImage(info, ui.Rect{}) })
+	menu.Item("查看原图").OnClick(func() { s.openImage(info) })
+	menu.Item("删除图片").OnClick(func() {
 		s.report(s.native.DeleteImage(info))
 		s.notify()
-	}
+	})
 }
 
 func (s *EditorState) openImage(info md.ImageInfo) {
@@ -67,55 +77,43 @@ func (s *EditorState) openImage(info md.ImageInfo) {
 	}
 }
 
-func (s *EditorState) imageActions(c *ui.Context, info md.ImageInfo, anchor ui.Element) {
-	if s.image != nil || s.closed || s.options.ReadOnly || s.Mode() != Live {
-		return
-	}
-	ui.Overlay(c, func() {
-		bounds := anchor.Bounds()
-		width, height := c.Size()
-		y := bounds.Y - 40
-		if y < 4 {
-			y = min(height-40, bounds.Y+bounds.H+4)
-		}
-		row := ui.Row(c.Key(fmt.Sprintf("image-actions-%d", info.Start))).AttachTo(anchor, ui.AnchorTopStart, ui.AnchorTopStart).Left(max(4, min(bounds.X, width-300))-bounds.X).Top(max(4, y)-bounds.Y).KeepFocus().Gap(4).Padding(4).Radius(6).Background(c.Theme().Background).Border(1, c.Theme().Border)
-		row.HandleInput(func(event ui.InputEvent) bool { return false })
-		row.Children(func() {
-			s.native.ImageMoveHandle(c, info)
-			if ui.Button(c, "编辑").Clicked() {
-				s.editImage(info, bounds)
-			}
-			if ui.Button(c, "查看原图").Clicked() {
-				s.openImage(info)
-			}
-			ui.PopoverMenuButton(c, "更多", func(menu *ui.Menu) {
-				if menu.Item("在前面插入段落").Chosen() {
-					s.native.ImageParagraph(info, false)
-				}
-				if menu.Item("在后面插入段落").Chosen() {
-					s.native.ImageParagraph(info, true)
-				}
-				if menu.Item("上移图片 · Alt+↑").Chosen() {
-					s.report(s.native.MoveImage(info, -1))
-					s.notify()
-				}
-				if menu.Item("下移图片 · Alt+↓").Chosen() {
-					s.report(s.native.MoveImage(info, 1))
-					s.notify()
-				}
-				menu.Separator()
-				if menu.Item("删除图片").Chosen() {
-					s.report(s.native.DeleteImage(info))
-					s.native.Focus()
-					s.notify()
-				}
+func (s *EditorState) imageActions(info md.ImageInfo, anchor ui.Element) {
+	ui.Show(func() bool {
+		return s.presentation.image.Get() == nil && !s.closed && !s.readOnly() && s.presentation.mode.Get() == Live
+	}, func() {
+		ui.AttachTo(anchor, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: 4}, func(panel ui.Element) {
+			ui.Row().Key(fmt.Sprintf("image-actions-%d", info.Start)).Style(
+				style.Gap(4), style.Padding(4), style.Radius(6), style.Background(style.Palette.Background),
+				style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+			).KeepFocus().Children(func() {
+				s.native.ImageMoveHandle(info)
+				ui.Button("编辑").OnClick(func() { s.editImage(info, anchor.Bounds()) })
+				ui.Button("查看原图").OnClick(func() { s.openImage(info) })
+				ui.PopoverMenuButton("更多", func(menu *ui.Menu) {
+					menu.Item("在前面插入段落").OnClick(func() { s.native.ImageParagraph(info, false) })
+					menu.Item("在后面插入段落").OnClick(func() { s.native.ImageParagraph(info, true) })
+					menu.Item("上移图片 · Alt+↑").OnClick(func() {
+						s.report(s.native.MoveImage(info, -1))
+						s.notify()
+					})
+					menu.Item("下移图片 · Alt+↓").OnClick(func() {
+						s.report(s.native.MoveImage(info, 1))
+						s.notify()
+					})
+					menu.Separator()
+					menu.Item("删除图片").OnClick(func() {
+						s.report(s.native.DeleteImage(info))
+						s.native.Focus()
+						s.notify()
+					})
+				})
 			})
 		})
 	})
 }
 
 func (s *EditorState) imageDialogCurrent(edit *imageEdit) bool {
-	return edit != nil && s.image == edit && !s.closed && !s.options.ReadOnly && s.Mode() == Live && s.document.ID == edit.documentID && s.document.Path == edit.documentPath && s.Snapshot().Version == edit.info.Version && !s.native.Composing()
+	return edit != nil && s.image == edit && !s.closed && !s.readOnly() && s.Mode() == Live && s.document.ID == edit.documentID && s.document.Path == edit.documentPath && s.Snapshot().Version == edit.info.Version && !s.native.Composing()
 }
 
 func (s *EditorState) cancelImageEdit() {
@@ -123,10 +121,12 @@ func (s *EditorState) cancelImageEdit() {
 		s.image.cancel()
 	}
 	s.image = nil
+	s.publish()
 	s.native.Focus()
 }
 
 func (s *EditorState) applyImageEdit(edit *imageEdit) {
+	defer edit.publish()
 	if !s.imageDialogCurrent(edit) {
 		edit.errorText = ErrStale.Error()
 		return
@@ -185,6 +185,7 @@ func (s *EditorState) applyImageEdit(edit *imageEdit) {
 func (s *EditorState) importReplacement(edit *imageEdit) { s.importReplacementFiles(edit, nil, false) }
 
 func (s *EditorState) importReplacementFiles(edit *imageEdit, files []string, save bool) {
+	defer edit.publish()
 	if !s.imageDialogCurrent(edit) || s.options.OnImportResources == nil {
 		edit.errorText = ErrStale.Error()
 		return
@@ -195,6 +196,7 @@ func (s *EditorState) importReplacementFiles(edit *imageEdit, files []string, sa
 	ctx, cancel := context.WithCancel(s.reader.Context())
 	edit.cancel = cancel
 	s.options.OnImportResources(ctx, request, func(result ImportResult, err error) {
+		defer edit.publish()
 		cancel()
 		edit.importing = false
 		if !s.imageDialogCurrent(edit) {
@@ -219,66 +221,52 @@ func (s *EditorState) importReplacementFiles(edit *imageEdit, files []string, sa
 	})
 }
 
-func (s *EditorState) imagePopover(c *ui.Context, surface ui.Element) {
+func (s *EditorState) imagePopover(surface ui.Element) {
 	edit := s.image
-	if edit == nil {
-		return
-	}
-	if !edit.open {
-		if pendingImageInput(edit) {
-			edit.open = true
-		} else {
-			s.image = nil
-			return
-		}
-	}
-	position := edit.position
-	if position.W <= 0 {
-		position = surface.Bounds()
-		position.X += 16
-		position.Y += 16
-	}
-	width, height := c.Size()
-	ui.Overlay(c, func() {
-		// Keep the real editor as the focus-scope owner when this editor is
-		// inside a form/comment modal; a free window anchor loses that scope.
-		bounds := surface.Bounds()
-		anchor := ui.Box(c.Key("image-edit-anchor")).AttachTo(surface, ui.AnchorTopStart, ui.AnchorTopStart).Left(max(6, min(position.X, width-366)) - bounds.X).Top(max(6, min(position.Y, height-245)) - bounds.Y).Width(1).Height(1)
-		ui.PopoverBase(c, anchor, &edit.open, func(panel ui.Element) {
-			panel.Width(min(float32(350), max(1, width-12))).Padding(12).Radius(8).Background(c.Theme().Background).Border(1, c.Theme().Border)
-			if panel.OverlayShortcut(0, ui.KeyEscape) {
-				s.cancelImageEdit()
-				return
+	open := ui.NewSignal(true)
+	target, alt := ui.NewSignal(edit.target), ui.NewSignal(edit.alt)
+	edit.view = ui.NewSignal(imageEditView{edit.target, edit.errorText, edit.importing})
+	ui.Watch(edit.view.Get, func(value, _ imageEditView) {
+		target.Set(value.target)
+	})
+	docPopover(surface, edit.position, edit.position.W > 0, open, "image-edit-anchor", func() {
+		ui.Column().Key("image-editor").Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+			ui.Text("编辑图片").Style(style.FontWeight(600))
+			importing := func() bool { return edit.view.Get().importing }
+			address := ui.TextInput(target).Placeholder("图片网址或相对路径").Key("image-address").Label("图片地址").
+				Style(style.Width(style.Fill), style.Height(34)).Disabled(importing).
+				OnChange(func() { edit.target = target.Peek() })
+			address.AutoFocus()
+			ui.TextInput(alt).Placeholder("替代文字（可选）").Key("image-alt").Label("替代文字").
+				Style(style.Width(style.Fill), style.Height(34)).Disabled(importing).
+				OnChange(func() { edit.alt = alt.Peek() })
+			if s.options.OnImportResources != nil {
+				ui.Button("选择本地图片").Disabled(importing).OnClick(func() { s.importReplacement(edit) })
 			}
-			ui.Column(c.Key("image-editor")).FillWidth().Gap(8).Children(func() {
-				ui.Text(c, "编辑图片").FontWeight(600)
-				address := ui.TextInput(c.Key("image-address"), &edit.target).Label("图片地址").Placeholder("图片网址或相对路径").FillWidth().Height(34).Disabled(edit.importing)
-				if edit.focus {
-					address.Focus()
-					edit.focus = false
-				}
-				ui.TextInput(c.Key("image-alt"), &edit.alt).Label("替代文字").Placeholder("替代文字（可选）").FillWidth().Height(34).Disabled(edit.importing)
-				if s.options.OnImportResources != nil {
-					if ui.Button(c, "选择本地图片").Disabled(edit.importing).Clicked() {
-						s.importReplacement(edit)
-					}
-				}
-				if edit.importing {
-					ui.Text(c, "正在导入…").FontSize(12)
-				}
-				if edit.errorText != "" {
-					ui.Text(c, edit.errorText).TextColor(c.Theme().Danger).FontSize(12).Wrap()
-				}
-				ui.Row(c).Gap(6).Children(func() {
-					ui.Spacer(c)
-					if ui.Button(c, "取消").Clicked() {
-						s.cancelImageEdit()
-					}
-					if ui.Button(c, "保存").Disabled(edit.importing).Clicked() {
-						s.applyImageEdit(edit)
+			ui.Show(importing, func() { ui.Text("正在导入…").Style(style.FontSize(12)) })
+			ui.Show(func() bool { return edit.view.Get().errorText != "" }, func() {
+				ui.Text(func() string { return edit.view.Get().errorText }).Style(style.TextColor(style.Palette.Danger), style.FontSize(12))
+			})
+			ui.Row().Style(style.Gap(6)).Children(func() {
+				ui.Spacer()
+				cancel := ui.Button("取消").OnClick(s.cancelImageEdit).OnShortcut(0, ui.KeyEscape, s.cancelImageEdit)
+				ui.Watch(importing, func(active, _ bool) {
+					if active {
+						cancel.Focus()
 					}
 				})
+				ui.Button("保存").Disabled(importing).OnClick(func() { s.applyImageEdit(edit) })
 			})
-		})
+		}).OnShortcut(0, ui.KeyEscape, s.cancelImageEdit)
+	})
+	ui.Watch(open.Get, func(value, _ bool) {
+		edit.open = value
+		if !value {
+			if pendingImageInput(edit) {
+				open.Set(true)
+			} else {
+				s.cancelImageEdit()
+			}
+		}
 	})
 }

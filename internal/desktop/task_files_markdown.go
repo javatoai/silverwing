@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -101,66 +102,115 @@ func (s *app) requestTaskFilesInlineImage(view *taskFilesView, preview *taskFile
 	return image
 }
 
-func (s *app) renderTaskFilesMarkdownImage(c *ui.Context, p palette, view *taskFilesView, preview *taskFilesPreview, raw, alt string) {
+func (s *app) renderTaskFilesMarkdownImage(p palette, view *taskFilesView, preview *taskFilesPreview, raw, alt string) {
 	if !s.taskFilesCurrent(view) || view.preview != preview {
 		return
 	}
-	image := s.requestTaskFilesInlineImage(view, preview, raw)
-	if image.bitmap != nil {
-		width, height := image.bitmap.Size()
-		ui.Image(c.Key("task-file-markdown-image:"+raw), image.bitmap).AspectRatio(float32(width) / float32(height)).MaxWidthPercent(100).MaxWidth(800).MaxHeight(480).Label("Markdown 图片：" + alt).OnClick(func() {
+	ctx := ui.Current()
+	image := ui.NewSignal(preview.images[raw])
+	if image.Peek() == nil {
+		ctx.Post(func() {
 			if s.taskFilesCurrent(view) && view.preview == preview {
-				preview.viewer, preview.viewerZoom = raw, 100
-				preview.viewerScroll = ui.ScrollState{}
+				image.Set(s.requestTaskFilesInlineImage(view, preview, raw))
 			}
 		})
-		return
 	}
-	text := alt
-	if text == "" {
-		text = "图片"
+	bitmap := func() *ui.Bitmap {
+		view.observe()
+		if resource := image.Get(); resource != nil {
+			return resource.bitmap
+		}
+		return nil
 	}
-	if image.loading {
-		text += " · 正在读取…"
-	} else if image.error != "" {
-		text += " · " + image.error
-	}
-	label(c, text, 12, p.muted).Wrap().Tooltip(raw)
-}
-
-func (s *app) renderTaskFilesInlineViewer(c *ui.Context, p palette, view *taskFilesView, preview *taskFilesPreview) {
-	image := preview.images[preview.viewer]
-	if preview.viewer == "" || image == nil || image.bitmap == nil {
-		return
-	}
-	open := true
-	dialog := ui.DialogBase(c.Key("task-files-inline-image-viewer"), &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .72))
-		width, height := c.Size()
-		panel.Column().Width(max(float32(1), width-32)).Height(max(float32(1), height-32)).Padding(12).Background(p.surface).Radius(8).Label("任务文件图片查看器")
-		panel.OnShortcut(0, ui.KeyEscape, func() { preview.viewer = "" })
-		panel.Children(func() {
-			ui.Row(c).FillWidth().Height(34).Gap(6).AlignItems(ui.Center).Children(func() {
-				label(c, "图片", 13, p.text).Grow(1)
-				if miniButton(c, p, "task-file-inline-minus", "minus", "缩小图片", false).Clicked() {
-					preview.viewerZoom = max(25, preview.viewerZoom-25)
+	ui.Show(func() bool { return bitmap() != nil }, func() {
+		ui.DynamicOn(bitmap, func(active *ui.Bitmap) {
+			if active == nil {
+				return
+			}
+			width, height := active.Size()
+			if width <= 0 || height <= 0 {
+				return
+			}
+			aspectRatio := float32(width) / float32(height)
+			ui.Image(active).Key("task-file-markdown-image:"+raw).
+				Style(style.Width(min(float32(width), 800, 480*aspectRatio)), style.MaxWidth(style.Fill),
+					style.Height(style.Auto), style.AspectRatio(aspectRatio)).
+				Label("Markdown 图片：" + alt).OnClick(func() {
+				if s.taskFilesCurrent(view) && view.preview == preview {
+					preview.viewer, preview.viewerZoom = raw, 100
+					preview.viewerScroll = ui.NewScrollState()
+					view.publish()
 				}
-				label(c, fmt.Sprintf("%d%%", preview.viewerZoom), 11, p.muted)
-				if miniButton(c, p, "task-file-inline-plus", "plus", "放大图片", false).Clicked() {
-					preview.viewerZoom = min(300, preview.viewerZoom+25)
-				}
-				if miniButton(c, p, "task-file-inline-close", "close", "关闭图片", false).Clicked() {
-					preview.viewer = ""
-				}
-			})
-			ui.ScrollBoth(c.Key("task-file-inline-image-scroll")).TrackScroll(&preview.viewerScroll).Grow(1).FillWidth().MinHeight(0).Children(func() {
-				w, h := image.bitmap.Size()
-				fit := nativeImageFitScale(float32(w), float32(h), width-80, height-100)
-				ui.Image(c, image.bitmap).Width(float32(w) * fit * float32(preview.viewerZoom) / 100).Height(float32(h) * fit * float32(preview.viewerZoom) / 100)
 			})
 		})
+	}, func() {
+		ui.Text(func() string {
+			view.observe()
+			text := firstNonEmpty(alt, "图片")
+			resource := image.Get()
+			if resource == nil || resource.loading {
+				return text + " · 正在读取…"
+			}
+			if resource.error != "" {
+				return text + " · " + resource.error
+			}
+			return text
+		}).Style(style.FontSize(12), style.TextColor(p.muted), style.Wrap(true)).Tooltip(raw)
 	})
-	if dialog.Dismissed() || !open {
-		preview.viewer = ""
-	}
+}
+
+func (s *app) renderTaskFilesInlineViewer(p palette, view *taskFilesView, preview *taskFilesPreview) {
+	size := ui.Current().Size()
+	ui.DynamicOn(func() string {
+		view.observe()
+		return preview.viewer
+	}, func(raw string) {
+		image := preview.images[raw]
+		if raw == "" || image == nil || image.bitmap == nil || preview.viewerScroll == nil {
+			return
+		}
+		open := ui.NewSignal(true)
+		bitmap := image.bitmap
+		ui.DialogBase(open, func(backdrop, panel ui.Element) {
+			backdrop.Style(style.Background(style.RGBA(0, 0, 0, .72)))
+			panel.Key("task-files-inline-image-viewer").Label("任务文件图片查看器").Style(
+				style.Width(func() style.Length { return style.Px(max(1, size.Get().Width-32)) }),
+				style.Height(func() style.Length { return style.Px(max(1, size.Get().Height-32)) }),
+				style.Padding(12), style.Background(p.surface), style.Radius(8),
+			)
+			ui.Row().Style(style.Width(style.Fill), style.Height(34), style.Gap(6), style.Align(style.Center)).Children(func() {
+				label("图片", 13, p.text).Style(style.Grow(1))
+				miniButton(p, "task-file-inline-minus", "minus", "缩小图片", false).OnClick(func() {
+					preview.viewerZoom = max(25, preview.viewerZoom-25)
+					view.publish()
+				})
+				ui.Text(func() string { view.observe(); return fmt.Sprintf("%d%%", preview.viewerZoom) }).
+					Style(style.FontSize(11), style.TextColor(p.muted))
+				miniButton(p, "task-file-inline-plus", "plus", "放大图片", false).OnClick(func() {
+					preview.viewerZoom = min(300, preview.viewerZoom+25)
+					view.publish()
+				})
+				miniButton(p, "task-file-inline-close", "close", "关闭图片", false).OnClick(func() { open.Set(false) })
+			})
+			ui.ScrollView().Style(style.Overflow(style.ScrollBoth), style.Grow(1), style.Width(style.Fill), style.MinHeight(0)).
+				Key("task-file-inline-image-scroll").TrackScroll(preview.viewerScroll).Children(func() {
+				width, height := bitmap.Size()
+				scale := func() float32 {
+					view.observe()
+					viewport := size.Get()
+					return nativeImageFitScale(float32(width), float32(height), viewport.Width-80, viewport.Height-100) *
+						float32(preview.viewerZoom) / 100
+				}
+				ui.Image(bitmap).Style(style.Width(func() style.Length { return style.Px(float32(width) * scale()) }),
+					style.Height(func() style.Length { return style.Px(float32(height) * scale()) }),
+				)
+			})
+		})
+		ui.Watch(open.Get, func(show, _ bool) {
+			if !show && view.preview == preview && preview.viewer == raw {
+				preview.viewer = ""
+				view.publish()
+			}
+		})
+	})
 }

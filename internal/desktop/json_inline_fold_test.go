@@ -9,6 +9,7 @@ import (
 
 	"silverwing-go/internal/tools"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -32,8 +33,8 @@ func checkJSONInlineFold(ctx context.Context) (result jsonInlineFoldResult, err 
 		toolsUnit:    toolsController{state: toolsState{tools: state}},
 		page:         "tools",
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.renderDeveloperTools(c) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderDeveloperTools() })
 	}, 1100, 800)
 	check := func(name string, ok bool) error {
 		if err := ctx.Err(); err != nil {
@@ -58,6 +59,7 @@ func checkJSONInlineFold(ctx context.Context) (result jsonInlineFoldResult, err 
 		}
 		state.jsonPending = false
 		state.validateJSON(state.jsonSource)
+		s.publishDeveloperToolChange()
 		tester.Frame()
 	}
 	findEditor := func() (ui.Rect, error) {
@@ -82,7 +84,7 @@ func checkJSONInlineFold(ctx context.Context) (result jsonInlineFoldResult, err 
 			if y < bounds.Y || y >= bounds.Y+bounds.H {
 				return fmt.Errorf("fold %q is outside actual viewport", pointer)
 			}
-			tester.ClickAt(x, y)
+			tester.ClickAt(ui.Point{X: x, Y: y})
 			return nil
 		}
 		return fmt.Errorf("production gutter has no visible fold %q", pointer)
@@ -107,7 +109,7 @@ func checkJSONInlineFold(ctx context.Context) (result jsonInlineFoldResult, err 
 	if err := check("original source editor occupies available wide page width", wide.W >= 1100-150); err != nil {
 		return result, err
 	}
-	tester.SetSize(680, 800)
+	tester.Resize(680, 800)
 	narrow, err := findEditor()
 	if err != nil {
 		return result, err
@@ -116,7 +118,7 @@ func checkJSONInlineFold(ctx context.Context) (result jsonInlineFoldResult, err 
 	if err := check("original source editor remains full width on narrow page", narrow.W >= 680-150 && narrow.X+narrow.W <= 681); err != nil {
 		return result, err
 	}
-	tester.SetSize(1100, 800)
+	tester.Resize(1100, 800)
 	if err := copyAll(); err != nil {
 		return result, err
 	}
@@ -146,6 +148,7 @@ func checkJSONInlineFold(ctx context.Context) (result jsonInlineFoldResult, err 
 	start := utf8.RuneCountInString(source[:strings.Index(source, "done🪴")])
 	end := start + utf8.RuneCountInString("done🪴")
 	state.jsonEditor.setPendingSourceSelection(start, end)
+	s.publishDeveloperToolChange()
 	tester.Frame()
 	tester.Type("finished😀")
 	tester.Frame()
@@ -206,6 +209,7 @@ func checkJSONInlineFold(ctx context.Context) (result jsonInlineFoldResult, err 
 	// Keep the find-applied range unchanged and focus it through the existing
 	// production pending-selection contract, so native Copy observes that range.
 	state.jsonEditor.pendingSelection, state.jsonEditor.pendingFocus = true, true
+	s.publishDeveloperToolChange()
 	tester.Frame()
 	tester.Key(ui.Cmd, ui.KeyC)
 	if err := check("native copy confirms the find-applied Unicode source selection", tester.Clipboard() == "finished😀"); err != nil {

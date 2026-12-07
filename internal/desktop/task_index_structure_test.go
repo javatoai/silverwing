@@ -115,6 +115,7 @@ func TestTaskStructureRefreshRejectsOldMenuAndReconcilesVisibleHandles(t *testin
 	if !s.taskLifecycleResultBelongsToContext(application.Action{Kind: "task.delete", TaskID: target.id, Path: target.path}, scope, taskMenuSnapshotForTest(s)) {
 		t.Fatal("fresh delete reconciliation rejected its own removed target")
 	}
+	s.refreshDesktop()
 	tester.Frame()
 	if len(state.visibleRows) != 9 || state.rowHandles[key] != nil || state.pendingFocusKey != "" || state.revealTaskKey != "" || state.handlesRevision != s.taskUnit.state.tasksRevision {
 		t.Fatal("structure refresh retained deleted rows, handles or focus/reveal state")

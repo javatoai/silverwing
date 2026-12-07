@@ -10,6 +10,7 @@ import (
 	"silverwing-go/internal/documents"
 	"silverwing-go/internal/editor"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -43,11 +44,9 @@ func TestMarkdownMaterialWithoutEditingCapabilityPreservesReadonlyDrafts(t *test
 	if s.materialsUnit.state.documentEditing || !s.materialsUnit.state.documentReadOnly || s.materialsUnit.state.documentContent != source {
 		t.Fatal("Markdown did not bind the disk source as read-only")
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.beginOverflowMenuFrame()
-		ui.Column(c).Fill().Children(func() { s.materials(c, p) })
-		s.endOverflowMenuFrame()
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.materials(p) })
 	}, 1100, 900)
 	state := s.materialsUnit.state.markdown
 	if state == nil || !state.readOnly || state.frameworkMarkdown == nil || state.frameworkMarkdown.original != source ||
@@ -74,7 +73,7 @@ func TestMarkdownMaterialWithoutEditingCapabilityPreservesReadonlyDrafts(t *test
 	if view == nil || !view.ReadOnly || view.Buffer.OriginalText() != source {
 		t.Fatal("original-source preview is not read-only")
 	}
-	tester.ClickAt(500, 150)
+	tester.ClickAt(ui.Point{X: 500, Y: 150})
 	tester.Command("selectAll")
 	tester.Command("copy")
 	if tester.Clipboard() != source {

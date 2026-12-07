@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -35,7 +36,7 @@ func TestFullReviewTSVBudgetUsesBufferSourceRepresentation(t *testing.T) {
 				opts := dailyOptions()
 				errors := 0
 				opts.OnError = func(error) { errors++ }
-				view := ui.NewTester(func(c *ui.Context) { Editor(c, s, opts).Fill() }, 700, 500)
+				view := ui.NewTester(func() { Editor(s, opts).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 700, 500)
 				view.Frame()
 				before, version := buffer.OriginalText(), buffer.Version()
 				if !s.tablePaste("\t") {

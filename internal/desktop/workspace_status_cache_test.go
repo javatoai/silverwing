@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -205,8 +206,8 @@ func TestWorkspaceStatusCacheColdButtonsDispatchIndependentReads(t *testing.T) {
 			if item.failed {
 				taskSelectionGitFinish(s, statusRead, taskSelectionGitReply{err: errors.New("synthetic first inspection failure")})
 			}
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() { s.workspaceCard(c, setTheme(c, false), s.taskUnit.currentTask(), *w, 0) })
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.workspaceCard(setTheme(false), s.taskUnit.currentTask(), *w, 0) })
 			}, 960, 400)
 			if tester.HasText("本地未提交 0") || tester.HasText("本地未提交 —") {
 				t.Fatal("first visit displayed a fake count or disabled placeholder")
@@ -266,6 +267,7 @@ func TestWorkspaceStatusCacheSwitchRenderingKeepsCachedCards(t *testing.T) {
 				s.taskUnit.state.selected = 1
 				s.bindWorkspaceGitObservation(b, s.workspaceGitStatusScope())
 				s.workspaceUnit.state.workspaceGit.loading = true
+				s.refreshDesktop()
 				tester.Frame()
 				for _, text := range []string{"本地未提交", "提交历史", "推送状态未知"} {
 					if !tester.HasText(text) {
@@ -275,6 +277,7 @@ func TestWorkspaceStatusCacheSwitchRenderingKeepsCachedCards(t *testing.T) {
 				captureWorkspaceRefresh(t, tester, prefix+"-b-cold")
 				s.taskUnit.state.selected = 0
 				s.bindWorkspaceGitObservation(a, s.workspaceGitStatusScope())
+				s.refreshDesktop()
 				tester.Frame()
 				after := tester.Image()
 				for y := 40; y < after.Bounds().Dy(); y++ {

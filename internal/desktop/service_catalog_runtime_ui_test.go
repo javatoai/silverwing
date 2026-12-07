@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/domain"
 )
@@ -28,11 +29,9 @@ func catalogRuntimeListFixture(t *testing.T) (*app, *ui.Tester) {
 		t.Fatal(err)
 	}
 	s.snapshot.ConfigJSON, s.settingsUnit.state.configJSON = string(data), string(data)
-	tester := ui.NewTester(func(c *ui.Context) {
-		s.beginOverflowMenuFrame()
-		defer s.endOverflowMenuFrame()
-		ui.Column(c).Fill().Children(func() {
-			s.replicaRepositories(c, setTheme(c, false))
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			s.replicaRepositories(setTheme(false))
 		})
 	}, 1250, 650)
 	tester.Frame()
@@ -84,7 +83,7 @@ func TestServiceCatalogRuntimeActionsAdaptToWindow(t *testing.T) {
 		t.Fatal("wide PROD catalog exposed approvals or lost repository removal")
 	}
 	tester.Key(0, ui.KeyEscape)
-	tester.SetSize(narrow, 650)
+	tester.Resize(float32(narrow), float32(650))
 	tester.Frame()
 	if _, found := tester.Find(name + " PROD Pod 明细"); found {
 		t.Fatal("narrow list did not collapse the inline actions")
@@ -125,7 +124,7 @@ func TestServiceCatalogRuntimeAvailabilityAndReorder(t *testing.T) {
 			t.Errorf("availability for row %d: %q, want %q", i, got, reason)
 		}
 	}
-	tester.SetSize(850, 650)
+	tester.Resize(float32(850), float32(650))
 	tester.Frame()
 	menuName := "查看更多 " + s.snapshot.Services[1].Name
 	if err := tester.Click(menuName); err != nil {
@@ -136,18 +135,20 @@ func TestServiceCatalogRuntimeAvailabilityAndReorder(t *testing.T) {
 	}
 	// Clicking a disabled runtime action must leave the menu open.
 	if bounds, ok := tester.Find("查看配置审批"); ok {
-		tester.ClickAt(bounds.X+bounds.W/2, bounds.Y+bounds.H/2)
+		tester.ClickAt(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2})
 	}
 	if !tester.HasText("移除") {
 		t.Fatal("a disabled runtime action was activated")
 	}
 	s.workspaceUnit.state.serviceReorderMode = true
+	s.desktopState().changes.Update(func(v uint64) uint64 { return v + 1 })
 	tester.Frame()
 	if tester.HasText("运行环境") || tester.HasText("Pod 明细") || tester.HasText("查看更多") || !tester.HasText("下移") {
 		t.Fatal("reorder mode did not switch to the existing reorder controls")
 	}
 	s.workspaceUnit.state.serviceReorderMode = false
 	seedPlatformConnectionsForDesktopTest(s, false, false)
+	s.desktopState().changes.Update(func(v uint64) uint64 { return v + 1 })
 	tester.Frame()
 	if tester.HasText("运行环境") || tester.HasText("Pod 明细") || !tester.HasText("仓库配置") {
 		t.Fatal("Genbu switch did not control the runtime entry points")
@@ -165,7 +166,7 @@ func TestServiceCatalogHidesRuntimeActionsWithoutGenbuProbe(t *testing.T) {
 	name := s.snapshot.Services[3].Name
 	actions := []string{"Pod 明细", "查看配置", "修改配置", "查看配置审批"}
 	for _, width := range []int{1250, 850} {
-		tester.SetSize(width, 650)
+		tester.Resize(float32(width), float32(650))
 		tester.Frame()
 		for _, action := range actions {
 			if _, found := tester.Find(name + " UAT " + action); found {

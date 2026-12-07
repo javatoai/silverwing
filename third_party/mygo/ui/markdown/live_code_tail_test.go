@@ -24,7 +24,7 @@ func TestLiveCodeTailWritingRowDoesNotChangeSourceOnFocus(t *testing.T) {
 			if !ok || !found || gap.Y < card.Y+card.H-.1 || gap.H < 12 {
 				t.Fatal("last closed code card has no usable outside-code writing row")
 			}
-			view.ClickAt(gap.X+12, gap.Y+min(float32(12), gap.H/2))
+			view.ClickAt(ui.Point{X: gap.X + 12, Y: gap.Y + min(float32(12), gap.H/2)})
 			if s.Buffer().Version() != 0 || s.Buffer().OriginalText() != source || s.focusedCodeGap() == nil {
 				t.Fatal("tail click wrote bytes or failed to focus its own source position")
 			}
@@ -153,7 +153,7 @@ func TestLiveCodeTailNavigationAndNewFenceRegenerateTheWritingRow(t *testing.T) 
 	if !ok || !exists || gap.Y < card.Y+card.H-.1 {
 		t.Fatal("new final closed fence did not get a fresh writing row")
 	}
-	view.ClickAt(gap.X+12, gap.Y+gap.H/2)
+	view.ClickAt(ui.Point{X: gap.X + 12, Y: gap.Y + gap.H/2})
 	view.Type("after second")
 	if !strings.HasSuffix(s.Buffer().OriginalText(), "```\nafter second") {
 		t.Fatal("typing after a newly appended code card entered its body")
@@ -178,7 +178,7 @@ func TestLiveCodeTailKeepsReadonlySourceAndUnclosedContracts(t *testing.T) {
 			if !found {
 				t.Fatal("closed code has no tail row")
 			}
-			view.ClickAt(gap.X+12, gap.Y+gap.H/2)
+			view.ClickAt(ui.Point{X: gap.X + 12, Y: gap.Y + gap.H/2})
 			if variant == "limit" {
 				s.Buffer().SetMaxSourceBytes(len(source) + len("tail"))
 			}

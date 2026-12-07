@@ -47,12 +47,10 @@ func TestMarkdownMermaidCompactActions(t *testing.T) {
 				}
 				state.diagrams[part.ID] = &markdownDiagramState{key: key, source: source, bitmap: bitmap}
 				s := &app{dark: dark, page: "tasks"}
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					s.beginOverflowMenuFrame()
-					s.renderMarkdownPreview(c, p, state)
-					s.endOverflowMenuFrame()
-				}, width, 340)
+				tester := ui.NewTester(func() {
+					p := setTheme(dark)
+					s.renderMarkdownPreview(p, state)
+				}, float32(width), 340)
 				expand, found := tester.Find("放大查看")
 				more, hasMore := tester.Find("更多图表操作")
 				if !found || !hasMore || expand.W != 30 || expand.H != 30 || more.X < expand.X+expand.W || more.X+more.W > float32(width) {

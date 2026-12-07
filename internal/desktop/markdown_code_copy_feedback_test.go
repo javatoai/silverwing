@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -45,7 +46,7 @@ func TestMarkdownCodeCopyFeedbackSharedReaders(t *testing.T) {
 	for _, route := range []string{"materials", "requirement-body", "requirement-comment", "readonly"} {
 		t.Run(route, func(t *testing.T) {
 			s := &app{page: "tasks"}
-			var render func(*ui.Context, palette)
+			var render func(palette)
 			var document *markdownEditorState
 			switch route {
 			case "materials":
@@ -68,19 +69,19 @@ func TestMarkdownCodeCopyFeedbackSharedReaders(t *testing.T) {
 				if document == nil {
 					document = reader.bodyMarkdown
 				}
-				render = func(c *ui.Context, p palette) { s.renderRequirementReadonlyMarkdownReader(c, p, reader) }
+				render = func(p palette) { s.renderRequirementReadonlyMarkdownReader(p, reader) }
 				t.Cleanup(s.requirementUnit.closeRequirementReaders)
 			default:
 				document = newReadonlyMarkdownState("synthetic-copy", markdownCopySource, nil)
-				render = func(c *ui.Context, p palette) { s.renderReadonlyMarkdownReader(c, p, document) }
+				render = func(p palette) { s.renderReadonlyMarkdownReader(p, document) }
 			}
 			backend := &markdownCopyBackend{}
 			s.backend = backend
 			t.Cleanup(func() { closeMarkdownPreviewState(document); closeMarkdownPreviewState(s.materialsUnit.state.markdown) })
-			tester := ui.NewTester(func(c *ui.Context) {
-				p := setTheme(c, route == "requirement-comment")
-				ui.Column(c).Fill().Children(func() { render(c, p) })
-				s.renderOperationNotifications(c)
+			tester := ui.NewTester(func() {
+				p := setTheme(route == "requirement-comment")
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { render(p) })
+				ui.Watch(s.desktopState().changes.Get, func(_, _ uint64) { s.renderOperationNotifications() })
 			}, 800, 650)
 			tester.SetLocale("zh-Hans")
 			if document == nil {
@@ -107,10 +108,10 @@ func TestMarkdownCodeCopyFeedbackObservedFailure(t *testing.T) {
 	s := &app{backend: &markdownCopyBackend{content: application.RichClipboardContent{Text: "previous"}, failure: errors.New("clipboard busy")}, lastMessage: "previous success"}
 	state := newReadonlyMarkdownState("failure", markdownCopySource, nil)
 	t.Cleanup(func() { closeMarkdownPreviewState(state) })
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.renderReadonlyMarkdownReader(c, p, state)
-		s.renderOperationNotifications(c)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		s.renderReadonlyMarkdownReader(p, state)
+		ui.Watch(s.desktopState().changes.Get, func(_, _ uint64) { s.renderOperationNotifications() })
 	}, 800, 650)
 	tester.SetLocale("zh-Hans")
 	if err := tester.Click("复制代码"); err != nil {
@@ -127,10 +128,10 @@ func TestMarkdownCodeCopyFeedbackFallbackKeepsSelectionAndScroll(t *testing.T) {
 	source := markdownCopySource + "\n" + strings.Repeat("后续长文内容\n\n", 40)
 	state := newReadonlyMarkdownState("selection", source, nil)
 	t.Cleanup(func() { closeMarkdownPreviewState(state) })
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.renderReadonlyMarkdownReader(c, p, state)
-		s.renderOperationNotifications(c)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		s.renderReadonlyMarkdownReader(p, state)
+		ui.Watch(s.desktopState().changes.Get, func(_, _ uint64) { s.renderOperationNotifications() })
 	}, 800, 650)
 	tester.SetLocale("zh-Hans")
 	if err := tester.Click("复制选区保留"); err != nil {
@@ -147,14 +148,14 @@ func TestMarkdownCodeCopyFeedbackFallbackKeepsSelectionAndScroll(t *testing.T) {
 	if !strings.Contains(selectedSource, markdownCopyCode) || !strings.Contains(selectedSource, "后续长文内容") {
 		t.Fatalf("native Markdown selection did not include the source fixture: %q", selectedSource)
 	}
-	state.readonlyReader.previewScroll.Y = 4
+	state.readonlyReader.previewScroll.ScrollTo(0, 4)
 	tester.Frame()
-	beforeScroll := state.readonlyReader.previewScroll.Y
+	beforeScroll := state.readonlyReader.previewScroll.Y()
 	if err := tester.Click("复制代码"); err != nil {
 		t.Fatal(err)
 	}
-	if tester.Clipboard() != markdownCopyCode || !tester.HasText("已复制") || state.readonlyReader.previewScroll.Y != beforeScroll || beforeScroll == 0 {
-		t.Fatalf("fallback copy bytes/feedback/scroll changed: clipboard=%q scroll=%v/%v", tester.Clipboard(), beforeScroll, state.readonlyReader.previewScroll.Y)
+	if tester.Clipboard() != markdownCopyCode || !tester.HasText("已复制") || state.readonlyReader.previewScroll.Y() != beforeScroll || beforeScroll == 0 {
+		t.Fatalf("fallback copy bytes/feedback/scroll changed: clipboard=%q scroll=%v/%v", tester.Clipboard(), beforeScroll, state.readonlyReader.previewScroll.Y())
 	}
 	tester.SetClipboard("sentinel")
 	// Copy as Markdown remains routed through the same native selection scope

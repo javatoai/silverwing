@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/production"
@@ -144,6 +145,7 @@ func TestProductionCompletedBaselineUsesSavedBatchAndBuildCheckOwnsSync(t *testi
 		t.Fatal("completed initialization offered a redundant recheck")
 	}
 	v.Preview, v.ActiveStep, v.Error = &fresh, 1, "fixture stale baseline error"
+	s.publishProductionPresentation()
 	tester.Frame()
 	assertCompletedSummary()
 	if tester.HasText(v.Error) || tester.HasText("合并生产 Tag 到 master") {
@@ -164,7 +166,7 @@ func TestProductionCompletedBaselineUsesSavedBatchAndBuildCheckOwnsSync(t *testi
 	if merge.Y < build.Y || merge.Y+merge.H > build.Y+build.H || len(backend.calls) != 0 {
 		t.Fatal("build check did not keep the required sync inside the build card")
 	}
-	productionAssertTextColor(t, tester, "合并生产 Tag 到 master", ui.Hex("#356AE6"))
+	productionAssertTextColor(t, tester, "合并生产 Tag 到 master", style.Hex("#356AE6"))
 	if tester.HasText("构建 Tag") || !tester.HasText("重新检查") {
 		t.Fatal("blocked build did not expose the appropriate sync and recheck actions")
 	}
@@ -203,7 +205,7 @@ func TestProductionBuildUsesOwnDeployedTagAlreadyOnRelease(t *testing.T) {
 				}
 				return
 			}
-			productionAssertTextColor(t, tester, "合并主分支到 release", ui.Hex("#356AE6"))
+			productionAssertTextColor(t, tester, "合并主分支到 release", style.Hex("#356AE6"))
 			if err := tester.Click("合并主分支到 release"); err != nil {
 				t.Fatal(err)
 			}
@@ -222,7 +224,7 @@ func TestProductionBuildRecheckReadsCurrentBatchAndUpdatesNextAction(t *testing.
 			v.BuildChecked, v.Preview.ProductionInMain = true, false
 			v.Preview.ProductionSHA = strings.Repeat("e", 40)
 			tester := productionCardsTester(s, 960, false)
-			productionAssertTextColor(t, tester, syncMain, ui.Hex("#356AE6"))
+			productionAssertTextColor(t, tester, syncMain, style.Hex("#356AE6"))
 			if err := tester.Click(syncRelease); err != nil || s.confirmationDialog != nil || len(backend.calls) != 0 {
 				t.Fatalf("release sync ran before the baseline merge: %v", err)
 			}
@@ -253,9 +255,9 @@ func TestProductionBuildRecheckReadsCurrentBatchAndUpdatesNextAction(t *testing.
 			}
 			switch outcome {
 			case "main-merged":
-				productionAssertTextColor(t, tester, syncRelease, ui.Hex("#356AE6"))
+				productionAssertTextColor(t, tester, syncRelease, style.Hex("#356AE6"))
 			case "release-advanced":
-				productionAssertTextColor(t, tester, "查看并采纳远端", ui.Hex("#356AE6"))
+				productionAssertTextColor(t, tester, "查看并采纳远端", style.Hex("#356AE6"))
 				s.win = &mygo.Window{}
 				if err := tester.Click("查看并采纳远端"); err != nil || s.confirmationDialog == nil || len(backend.calls) != 0 {
 					t.Fatalf("advanced release bypassed explicit adoption: %v", err)
@@ -330,6 +332,7 @@ func TestProductionMergedBranchesShowEachMergeInBatch(t *testing.T) {
 				// Changing the pending source, or its result, never rewrites the
 				// persisted successful history of the batch.
 				v.Branch, v.ActiveStep, v.Error = "feature/not-merged", 4, "fixture merge failed"
+				s.publishProductionPresentation()
 				tester.Frame()
 				if tester.HasText("已合并：feature/not-merged") || !tester.HasText("已合并：feature/one") {
 					t.Fatal("failed selection became a success record")
@@ -338,11 +341,13 @@ func TestProductionMergedBranchesShowEachMergeInBatch(t *testing.T) {
 				other.ID, other.ReleaseBranch, other.Branches = "other-batch", "release/other", []production.MergedBranch{{Branch: "feature/other"}}
 				s.releaseUnit.state.production.batches = append(s.releaseUnit.state.production.batches, other)
 				v.selectProductionBatch(other.ID)
+				s.publishProductionPresentation()
 				tester.Frame()
 				if tester.HasText("已合并：feature/one") || !tester.HasText("已合并：feature/other") {
 					t.Fatal("previous batch records leaked after switching")
 				}
 				s.releaseUnit.state.production.selected = "missing-service"
+				s.publishProductionPresentation()
 				tester.Frame()
 				if tester.HasText("已合并：") {
 					t.Fatal("previous service records leaked after switching")
@@ -360,7 +365,7 @@ func TestProductionBaselineDiffFullPageLoadingErrorAndRetry(t *testing.T) {
 	v.Branch = ""
 	s.taskUnit.state.notes[0] = "unsaved draft"
 	// Exercise the application view's modal placement, not only the dialog.
-	tester := ui.NewTester(func(c *ui.Context) { s.view(c) }, 1440, 1000)
+	tester := ui.NewTesterWith(func() { s.view() }, float32(1440), float32(1000), ui.TesterOptions{Now: time.Now()})
 	if err := tester.Click("查看差异"); err != nil {
 		t.Fatal(err)
 	}

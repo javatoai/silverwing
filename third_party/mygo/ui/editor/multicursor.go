@@ -172,7 +172,7 @@ func (ed *editor) addCursor(dir int) bool {
 		sels := slices.DeleteFunc(slices.Clone(ed.sels), func(s sel) bool { return s.id == id })
 		if len(sels) > 0 {
 			ed.sels = mergeSels(sels)
-			ed.reveal = revealFit
+			ed.reveal, ed.keepScrollX = revealFit, false
 			return true
 		}
 	}
@@ -194,7 +194,11 @@ func (ed *editor) addCursor(dir int) bool {
 	}
 	goal := p.goal
 	if goal < 0 {
-		if cr, ok := ed.caretRect(p.head); ok {
+		if rep, ok := ed.standIn(r.LineOf(p.head)); ok && p.head == rep.Start {
+			// A stand-in's margin cell stays fixed in the viewport.
+			// Its text-column goal is the start of the source line.
+			goal = 0
+		} else if cr, ok := ed.caretRect(p.head); ok {
 			goal = cr.X
 		}
 	}
@@ -203,7 +207,7 @@ func (ed *editor) addCursor(dir int) bool {
 	s.goal = goal
 	ed.addStack = append(ed.addStack, s.id)
 	ed.sels = mergeSels(append(slices.Clone(ed.sels), s))
-	ed.reveal = revealFit
+	ed.reveal, ed.keepScrollX = revealFit, false
 	return true
 }
 
@@ -327,7 +331,7 @@ func (ed *editor) selectSmaller() bool {
 	}
 	if changed {
 		ed.sels = mergeSels(sels)
-		ed.reveal = revealFit
+		ed.reveal, ed.keepScrollX = revealFit, false
 	}
 	return changed
 }

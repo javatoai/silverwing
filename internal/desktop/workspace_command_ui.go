@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -18,6 +17,7 @@ import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/process"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -62,32 +62,41 @@ type workspaceCommandUIState struct {
 	StreamObserved       bool
 	StopRequested        bool
 	Open                 bool
-	Scroll               ui.ScrollState
+	Scroll               *ui.ScrollState
+	nextLogRow           uint64
+	dialogView           *workspaceCommandDialogView
 }
 
-func (s *app) renderWorkspaceCommandActions(c *ui.Context, p palette, t task, w application.Workspace) {
+func (s *app) renderWorkspaceCommandActions(p palette, t task, w application.Workspace) {
 	commands := s.workspaceCommandsFor(t, w)
 	if len(commands) == 0 {
 		return
 	}
-	iconGroup(c, p, func() {
+	changes := s.desktopState().changes
+	disabled := func() bool {
+		_ = changes.Get()
+		return s.workspaceCommandBusy() || !workspaceCommandHealthy(w)
+	}
+	iconGroup(p, func() {
 		for _, command := range commands {
-			name := strings.TrimSpace(command.Name)
-			if name == "" {
-				name = command.ID
-			}
+			name := firstNonEmpty(strings.TrimSpace(command.Name), command.ID)
 			tooltip := name + " · " + workspaceCommandDisplay(command)
-			button := iconButtonDisabled(
-				c,
-				"workspace-command-"+w.ServiceID+"-"+w.ModuleID+"-"+command.ID,
-				workspaceCommandIcon(command.IconKey),
-				tooltip,
-				p,
-				s.workspaceCommandBusy() || !workspaceCommandHealthy(w),
+			iconName := workspaceCommandIcon(command.IconKey)
+			button := ui.ButtonBase().Key("workspace-command-"+w.ServiceID+"-"+w.ModuleID+"-"+command.ID).
+				Label(tooltip).Tooltip(tooltip).Disabled(disabled).Style(
+				style.Width(34), style.Height(34), style.Radius(20), style.Align(style.Center), style.Justify(style.Center),
+				style.Hover(style.Background(p.soft)), style.Disabled(style.Background(style.Transparent)),
+				style.FocusVisible(style.BorderWidth(1), style.BorderColor(p.blue)),
 			)
-			if button.Clicked() && !s.workspaceCommandBusy() && workspaceCommandHealthy(w) {
-				s.beginWorkspaceCommand(t, w, command)
-			}
+			button.Children(func() {
+				ui.Icon(icons[iconName]).Style(style.Width(18), style.Height(18), style.NoShrink(true), style.TextColor(func() style.Color {
+					if disabled() {
+						return p.muted
+					}
+					return p.text
+				}))
+			})
+			button.OnClick(func() { s.beginWorkspaceCommand(t, w, command) })
 		}
 	})
 }
@@ -126,6 +135,7 @@ func workspaceCommandHealthy(w application.Workspace) bool {
 }
 
 func (s *app) beginWorkspaceCommand(t task, w application.Workspace, command domain.WorkspaceCommandConfig) {
+	defer s.refreshDesktop()
 	if s.backend == nil {
 		s.lastError = "桌面后端不可用，无法执行快捷命令"
 		return
@@ -147,7 +157,7 @@ func (s *app) beginWorkspaceCommand(t task, w application.Workspace, command dom
 
 	token := newDesktopEditorID("workspace-command")
 	fingerprint := workspaceCommandFingerprint(t, w)
-	s.workspaceUnit.state.workspaceCommand = &workspaceCommandUIState{
+	state := &workspaceCommandUIState{
 		Token:                token,
 		Home:                 s.snapshot.Home,
 		TaskID:               t.id,
@@ -162,6 +172,10 @@ func (s *app) beginWorkspaceCommand(t task, w application.Workspace, command dom
 		Lines:                []workspaceCommandOutputLine{},
 		Open:                 true,
 	}
+	if !s.workspaceCommandIdentityCurrent(state) {
+		return
+	}
+	s.workspaceUnit.state.workspaceCommand = state
 	s.act("workspace.command", t.id, w.ServiceID, w.ModuleID, w.Path, "", map[string]any{
 		"commandId":            command.ID,
 		"commandToken":         token,
@@ -259,6 +273,7 @@ func (s *app) invalidateWorkspaceCommand(state *workspaceCommandUIState) {
 		s.cancelWorkspaceCommandJob(state.Token)
 	}
 	s.workspaceUnit.state.workspaceCommand = nil
+	s.refreshDesktop()
 }
 
 func sameWorkspaceCommandPath(left, right string) bool {
@@ -284,10 +299,8 @@ func (s *app) workspaceCommandStream(action application.Action) func(process.Str
 			if state.Status != workspaceCommandRunning {
 				return
 			}
-			if state.Scroll.Y >= state.Scroll.MaxY {
-				state.Scroll.Y = math.MaxFloat32
-			}
 			appendWorkspaceCommandEvent(state, event.Stream, event.Text)
+			state.queueWorkspaceCommandLog()
 		})
 	}
 }
@@ -302,6 +315,7 @@ func cloneWorkspaceCommandAction(action application.Action) application.Action {
 }
 
 func appendWorkspaceCommandLine(state *workspaceCommandUIState, line workspaceCommandOutputLine) {
+	state.nextLogRow++
 	if len(state.Lines) < workspaceCommandMaxLogLines {
 		state.Lines = append(state.Lines, line)
 		return
@@ -347,6 +361,7 @@ func (s *app) applyWorkspaceCommandResult(action application.Action, result appl
 		return
 	}
 	state := s.workspaceUnit.state.workspaceCommand
+	defer state.publishWorkspaceCommandDialog()
 	commandResult, err := workspaceCommandResult(result.Data)
 	if err != nil {
 		state.Status = workspaceCommandFailed
@@ -408,7 +423,9 @@ func (s *app) applyWorkspaceCommandFailure(action application.Action, err error)
 	if !s.workspaceCommandActionRelevant(action) || s.workspaceUnit.state.workspaceCommand == nil {
 		return
 	}
-	finishWorkspaceCommandFailure(s.workspaceUnit.state.workspaceCommand, err)
+	state := s.workspaceUnit.state.workspaceCommand
+	finishWorkspaceCommandFailure(state, err)
+	state.publishWorkspaceCommandDialog()
 }
 
 func finishWorkspaceCommandFailure(state *workspaceCommandUIState, err error) {
@@ -439,9 +456,8 @@ func (s *app) requestWorkspaceCommandStop() {
 	state.Status = workspaceCommandCancelled
 	state.Duration = time.Since(state.StartedAt)
 	s.cancelWorkspaceCommandJob(state.Token)
-	if s.win != nil {
-		s.win.Invalidate()
-	}
+	state.publishWorkspaceCommandDialog()
+	s.refreshDesktop()
 }
 
 func (s *app) clearWorkspaceCommandSelection() {
@@ -455,106 +471,234 @@ func (s *app) clearWorkspaceCommandSelection() {
 		s.cancelWorkspaceCommandJob(state.Token)
 	}
 	s.workspaceUnit.state.workspaceCommand = nil
-	if s.win != nil {
-		s.win.Invalidate()
+	s.refreshDesktop()
+}
+
+type workspaceCommandDialogStatus struct {
+	status              workspaceCommandStatus
+	label, summary, err string
+	stopping, truncated bool
+}
+
+type workspaceCommandLogRow struct {
+	id   uint64
+	line workspaceCommandOutputLine
+}
+
+type workspaceCommandDialogView struct {
+	context         *ui.Context
+	status          *ui.Signal[workspaceCommandDialogStatus]
+	rows            *ui.Signal[[]workspaceCommandLogRow]
+	publishedRow    uint64
+	cancelLogUpdate func()
+}
+
+func (state *workspaceCommandUIState) dialogStatus() workspaceCommandDialogStatus {
+	summary := "耗时：执行中"
+	if state.Status != workspaceCommandRunning {
+		summary = "耗时：" + formatWorkspaceCommandDuration(state.Duration)
+	}
+	if state.HasExitCode {
+		summary += fmt.Sprintf(" · 退出码：%d", state.ExitCode)
+	}
+	return workspaceCommandDialogStatus{
+		status: state.Status, label: workspaceCommandStatusLabel(state), summary: summary, err: state.Error,
+		stopping: state.StopRequested, truncated: state.Truncated,
 	}
 }
 
-func (s *app) renderWorkspaceCommandDialog(c *ui.Context, p palette) {
+func (state *workspaceCommandUIState) logRows() []workspaceCommandLogRow {
+	count := len(state.Lines)
+	rows := make([]workspaceCommandLogRow, count)
+	first := state.nextLogRow - uint64(count)
+	for index := range rows {
+		rows[index] = workspaceCommandLogRow{first + uint64(index), state.Lines[(state.LineStart+index)%count]}
+	}
+	return rows
+}
+
+// Lines arrive independently of the visible dialog. Coalesce their display
+// updates while leaving the command's output buffer and copy order intact.
+func (state *workspaceCommandUIState) queueWorkspaceCommandLog() {
+	view := state.dialogView
+	if view == nil || view.cancelLogUpdate != nil {
+		return
+	}
+	view.cancelLogUpdate = view.context.After(25*time.Millisecond, func() {
+		view.cancelLogUpdate = nil
+		if state.dialogView == view {
+			state.publishWorkspaceCommandDialog()
+		}
+	})
+}
+
+func (state *workspaceCommandUIState) publishWorkspaceCommandDialog() {
+	view := state.dialogView
+	if view == nil {
+		return
+	}
+	if view.cancelLogUpdate != nil {
+		view.cancelLogUpdate()
+		view.cancelLogUpdate = nil
+	}
+	view.status.Set(state.dialogStatus())
+	if view.publishedRow != state.nextLogRow {
+		view.publishedRow = state.nextLogRow
+		view.rows.Set(state.logRows())
+	}
+}
+
+func (s *app) renderWorkspaceCommandDialog(p palette) {
 	state := s.workspaceUnit.state.workspaceCommand
 	if state == nil || !state.Open {
 		return
 	}
-	if state.Status == workspaceCommandRunning && !s.workspaceCommandIdentityCurrent(state) {
-		s.invalidateWorkspaceCommand(state)
-		return
+	c := ui.Current()
+	if state.Scroll == nil {
+		state.Scroll = ui.NewScrollState()
 	}
-	open := state.Open
-	running := state.Status == workspaceCommandRunning
-	if running && state.Scroll.Y >= state.Scroll.MaxY {
-		state.Scroll.Y = math.MaxFloat32
+	view := &workspaceCommandDialogView{
+		context: c, status: ui.NewSignal(state.dialogStatus()),
+		rows: ui.NewSignalFunc(state.logRows(), nil), publishedRow: state.nextLogRow,
 	}
-	ui.DialogBase(c.Key("workspace-command-dialog"), &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.34))
-		w, h := c.Size()
-		panel.Width(max(float32(360), min(float32(820), w*0.78))).MaxHeight(max(float32(320), min(float32(700), h*0.82))).Padding(18).Gap(10).Background(p.surface).Border(1, p.line).Radius(20)
-		panel.Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				icon(c, workspaceCommandIcon(state.Command.IconKey), 18, p.blue)
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					label(c, "执行快捷命令", 17, p.text).FontWeight(600)
-					workspaceName, _ := s.workspaceNames(state.TaskGroupID, state.Workspace)
-					label(c, workspaceName+" · "+state.Command.Name, 11, p.muted).SingleLine().Tooltip(state.Workspace.Path)
-				})
-				status, color := workspaceCommandStatusLabel(state), workspaceCommandStatusColor(state.Status, p, s.dark)
-				label(c, status, 11, color)
-			})
-			ui.Divider(c)
-			label(c, workspaceCommandDisplay(state.Command), 11, p.text).Font("Consolas, monospace").Wrap().Selectable()
-			label(c, "工作目录："+filepath.Join(state.Workspace.Path, filepath.FromSlash(firstNonEmpty(state.Command.WorkingDirectory, "."))), 10, p.muted).Wrap().Selectable()
+	state.dialogView = view
+	ui.OnCleanup(func() {
+		if state.dialogView == view {
+			state.dialogView = nil
+		}
+		if view.cancelLogUpdate != nil {
+			view.cancelLogUpdate()
+		}
+	})
 
-			if state.Scroll.Y >= state.Scroll.MaxY {
-				state.Scroll.Y = math.MaxFloat32
-			}
-			ui.Scroll(c).TrackScroll(&state.Scroll).Grow(1).MinHeight(150).Padding(9).Gap(3).Background(p.soft).Border(1, p.line).Radius(9).Children(func() {
-				if len(state.Lines) == 0 {
-					label(c, workspaceCommandEmptyLogMessage(running), 11, p.muted).Padding(4)
-					return
-				}
-				for index := range state.Lines {
-					row := state.Lines[(state.LineStart+index)%len(state.Lines)]
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-						color := p.muted
-						if strings.EqualFold(row.Stream, "STDERR") {
-							color = workspaceCommandErrorColor(s.dark)
-						}
-						lineText := row.Text
-						if lineText == "" {
-							lineText = " "
-						}
-						label(c, lineText, 11, color).Grow(1).Font("Consolas, monospace").LineHeight(1.4).Wrap().Selectable()
-					})
-				}
+	open := ui.NewSignal(true)
+	closeDialog := func() {
+		if s.workspaceUnit.state.workspaceCommand != state || state.Status == workspaceCommandRunning {
+			return
+		}
+		state.Open = false
+		s.workspaceUnit.state.workspaceCommand = nil
+		open.Set(false)
+		s.refreshDesktop()
+	}
+	size := c.Size()
+	errorColor := style.LightDark(workspaceCommandErrorColor(false), workspaceCommandErrorColor(true))
+	ui.DialogBaseDismiss(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, .34)))
+		panel.Key("workspace-command-dialog").Style(
+			style.Width(func() style.Length {
+				width := size.Get().Width
+				return style.Px(min(max(360, min(820, width*.78)), max(1, width-24)))
+			}),
+			style.MaxHeight(func() style.Length {
+				height := size.Get().Height
+				return style.Px(min(max(320, min(700, height*.82)), max(1, height-24)))
+			}),
+			style.Padding(18), style.Gap(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(20),
+		)
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			icon(workspaceCommandIcon(state.Command.IconKey), 18, p.blue)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+				label("执行快捷命令", 17, p.text).Style(style.FontWeight(600))
+				workspaceName, _ := s.workspaceNames(state.TaskGroupID, state.Workspace)
+				label(workspaceName+" · "+state.Command.Name, 11, p.muted).Style(style.SingleLine(true)).Tooltip(state.Workspace.Path)
 			})
+			ui.Text(func() string { return view.status.Get().label }).Style(style.FontSize(11), style.TextColor(func() style.Color {
+				switch view.status.Get().status {
+				case workspaceCommandSucceeded:
+					return p.green
+				case workspaceCommandFailed:
+					return errorColor
+				case workspaceCommandCancelled:
+					return p.muted
+				default:
+					return p.blue
+				}
+			}))
+		})
+		ui.Divider()
+		label(workspaceCommandDisplay(state.Command), 11, p.text).Style(style.Font("Consolas, monospace"), style.Wrap(true)).Selectable()
+		directory := filepath.Join(state.Workspace.Path, filepath.FromSlash(firstNonEmpty(state.Command.WorkingDirectory, ".")))
+		label("工作目录："+directory, 10, p.muted).Style(style.Wrap(true)).Selectable()
+		renderWorkspaceCommandLog(p, state, view, errorColor)
+		ui.Show(func() bool { return view.status.Get().truncated }, func() {
+			label(fmt.Sprintf("日志过长，仅保留最近 %s 行。", formatWorkspaceCommandCount(workspaceCommandMaxLogLines)), 10, p.amber).Style(style.Wrap(true))
+		})
+		s.renderWorkspaceCommandDialogActions(p, state, view, c, closeDialog)
+		ui.Show(func() bool { return view.status.Get().err != "" }, func() {
+			ui.Text(func() string { return "结果：" + view.status.Get().err }).Style(style.FontSize(10), style.TextColor(errorColor), style.Wrap(true)).Selectable()
+		})
+	}, closeDialog)
+}
 
-			if state.Truncated {
-				label(c, fmt.Sprintf("日志过长，仅保留最近 %s 行。", formatWorkspaceCommandCount(workspaceCommandMaxLogLines)), 10, p.amber).Wrap()
+func renderWorkspaceCommandLog(p palette, state *workspaceCommandUIState, view *workspaceCommandDialogView, errorColor style.Color) {
+	logStyle := style.Of(style.Grow(1), style.Width(style.Fill), style.MinHeight(150), style.Padding(9),
+		style.Gap(3), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(9))
+	ui.Show(func() bool { return len(view.rows.Get()) == 0 }, func() {
+		ui.Column().Key("workspace-command-empty-output").Style(logStyle).Children(func() {
+			ui.Text(func() string {
+				return workspaceCommandEmptyLogMessage(view.status.Get().status == workspaceCommandRunning)
+			}).
+				Style(style.FontSize(11), style.TextColor(p.muted), style.Padding(4))
+		})
+	}, func() {
+		list := ui.List(view.rows, func(row workspaceCommandLogRow) uint64 { return row.id }, func(row workspaceCommandLogRow, _ ui.ListRow) {
+			color := p.muted
+			if row.line.Stream == "STDERR" {
+				color = errorColor
 			}
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				summary := "耗时：执行中"
-				if !running {
-					summary = "耗时：" + formatWorkspaceCommandDuration(state.Duration)
-				}
-				if state.HasExitCode {
-					summary += fmt.Sprintf(" · 退出码：%d", state.ExitCode)
-				}
-				label(c, summary, 10, p.muted).Grow(1)
-				copyButton := ui.ButtonBase(c.Key("workspace-command-copy")).Height(32).Padding(0, 11).Radius(8).Border(1, p.line).Background(p.surface).Label("复制输出").Disabled(len(state.Lines) == 0)
-				copyButton.Children(func() { label(c, "复制输出", 11, p.text) })
-				if copyButton.Clicked() && len(state.Lines) > 0 {
-					s.copyTextToClipboard(c.Services(), workspaceCommandOutputCopyText(state.Lines, state.LineStart), "命令输出已复制")
-				}
-				if running {
-					stop := ui.ButtonBase(c.Key("workspace-command-stop")).Height(32).Padding(0, 11).Radius(8).Border(1, p.line).Background(p.surface).Label("停止执行").Disabled(state.StopRequested)
-					stop.Children(func() {
-						label(c, map[bool]string{true: "正在停止…", false: "停止执行"}[state.StopRequested], 11, map[bool]ui.Color{true: p.muted, false: p.text}[state.StopRequested])
-					})
-					if stop.Clicked() {
-						s.requestWorkspaceCommandStop()
-					}
-				} else if action(c, "workspace-command-close", "close", "关闭", p, true) {
-					open = false
-				}
-			})
-			if state.Error != "" {
-				label(c, "结果："+state.Error, 10, workspaceCommandErrorColor(s.dark)).Wrap().Selectable()
+			line := row.line.Text
+			if line == "" {
+				line = " "
+			}
+			label(line, 11, color).
+				Style(style.Width(style.Fill), style.Font("Consolas, monospace"), style.LineHeight(1.4), style.Wrap(true)).Selectable()
+		}).EstimatedRowHeight(16).FollowEnd()
+		if ui.Untrack(func() bool { return state.Scroll.Y()+.5 < state.Scroll.MaxY() }) {
+			list.HoldPlace()
+		}
+		list.Key("workspace-command-output").Label("命令输出").TrackScroll(state.Scroll).Style(logStyle)
+	})
+}
+
+func (s *app) renderWorkspaceCommandDialogActions(p palette, state *workspaceCommandUIState, view *workspaceCommandDialogView, c *ui.Context, closeDialog func()) {
+	buttonStyle := style.Of(style.Height(32), style.Padding(0, 11), style.Radius(8), style.BorderWidth(1), style.BorderColor(p.line),
+		style.Background(p.surface), style.Hover(style.Background(p.side)), style.FocusVisible(style.BorderColor(p.blue)))
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		ui.Text(func() string { return view.status.Get().summary }).Style(style.FontSize(10), style.TextColor(p.muted), style.Grow(1))
+		copyButton := ui.ButtonBase().Key("workspace-command-copy").Label("复制输出").Style(buttonStyle).
+			Disabled(func() bool { return len(view.rows.Get()) == 0 })
+		copyButton.Children(func() { label("复制输出", 11, p.text) })
+		copyButton.OnClick(func() {
+			if s.workspaceUnit.state.workspaceCommand == state && len(state.Lines) != 0 {
+				s.copyTextToClipboard(c, workspaceCommandOutputCopyText(state.Lines, state.LineStart), "命令输出已复制")
 			}
 		})
+		ui.Show(func() bool { return view.status.Get().status == workspaceCommandRunning }, func() {
+			stop := ui.ButtonBase().Key("workspace-command-stop").Label("停止执行").Style(buttonStyle).
+				Disabled(func() bool { return view.status.Get().stopping })
+			stop.Children(func() {
+				ui.Text(func() string {
+					if view.status.Get().stopping {
+						return "正在停止…"
+					}
+					return "停止执行"
+				}).Style(style.FontSize(11), style.TextColor(func() style.Color {
+					if view.status.Get().stopping {
+						return p.muted
+					}
+					return p.text
+				}))
+			})
+			stop.OnClick(func() {
+				if s.workspaceUnit.state.workspaceCommand == state {
+					s.requestWorkspaceCommandStop()
+				}
+			})
+		}, func() {
+			action("workspace-command-close", "close", "关闭", p, true).OnClick(closeDialog)
+		})
 	})
-	state.Open = running || open
-	if !state.Open && s.workspaceUnit.state.workspaceCommand == state {
-		s.workspaceUnit.state.workspaceCommand = nil
-	}
 }
 
 func workspaceCommandStatusLabel(state *workspaceCommandUIState) string {
@@ -576,24 +720,11 @@ func workspaceCommandStatusLabel(state *workspaceCommandUIState) string {
 	}
 }
 
-func workspaceCommandStatusColor(status workspaceCommandStatus, p palette, dark bool) ui.Color {
-	switch status {
-	case workspaceCommandSucceeded:
-		return p.green
-	case workspaceCommandFailed:
-		return workspaceCommandErrorColor(dark)
-	case workspaceCommandCancelled:
-		return p.muted
-	default:
-		return p.blue
-	}
-}
-
-func workspaceCommandErrorColor(dark bool) ui.Color {
+func workspaceCommandErrorColor(dark bool) style.Color {
 	if dark {
-		return ui.Hex("#F2B8B5")
+		return style.Hex("#F2B8B5")
 	}
-	return ui.Hex("#B3261E")
+	return style.Hex("#B3261E")
 }
 
 func workspaceCommandIcon(key string) string {

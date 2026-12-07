@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -20,7 +21,19 @@ func TestFileTreeHiddenRootIgnoresOldCollapseAndPreservesInputs(t *testing.T) {
 	props := FileTreeProps{Key: "hidden", HideRoot: true, Root: FileTreeRow{ID: "@root", Name: "123-需求名称", Path: "/root", Directory: true}, State: state,
 		Rows:     []FileTreeRow{{ID: "研发", Name: "研发", Path: "/root/研发", Directory: true}, {ID: "研发/说明.md", Name: "说明.md", Path: "/root/研发/说明.md", Depth: 1}, {ID: "Index.md", Name: "Index.md", Path: "/root/Index.md"}},
 		Expanded: expanded, OnInput: func(input FileTreeInput) { inputs = append(inputs, input) }}
-	tester := ui.NewTester(func(c *ui.Context) { FileTree(c, setTheme(c, false), props) }, 320, 300)
+	hidden := ui.NewSignal(true)
+	rows := ui.NewSignalFunc(props.Rows, nil)
+	props.Read = func() FileTreeData {
+		return FileTreeData{Rows: rows.Get(), Expanded: expanded, Empty: "目录为空"}
+	}
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.DynamicOn(hidden.Get, func(hide bool) {
+			next := props
+			next.HideRoot = hide
+			FileTree(p, next)
+		})
+	}, 320, 300)
 	_, rootVisible := tester.Find(props.Root.Name)
 	if rootVisible || !tester.HasText("说明.md") || !tester.HasText("Index.md") {
 		t.Fatal("hidden root or old collapse hid the contents")
@@ -29,7 +42,7 @@ func TestFileTreeHiddenRootIgnoresOldCollapseAndPreservesInputs(t *testing.T) {
 	if row.Y >= fileTreeRowHeight {
 		t.Fatal("hidden root still reserves its row")
 	}
-	if err := tester.ClickWith(ui.Ctrl, "说明.md"); err != nil {
+	if err := clickFileTreeWith(tester, ui.Ctrl, "说明.md"); err != nil {
 		t.Fatal(err)
 	}
 	if len(inputs) != 1 || inputs[0].Row.Path != "/root/研发/说明.md" || inputs[0].Modifiers != ui.Ctrl {
@@ -42,15 +55,14 @@ func TestFileTreeHiddenRootIgnoresOldCollapseAndPreservesInputs(t *testing.T) {
 	if !state.rootCollapsed || !expanded["研发"] {
 		t.Fatal("drawing modified host expansion state")
 	}
-	props.Rows = nil
-	props.Empty = "目录为空"
+	rows.Set(nil)
 	tester.Frame()
-	if !tester.HasText(props.Empty) {
+	if !tester.HasText("目录为空") {
 		t.Fatal("empty state hidden by old root collapse")
 	}
-	props.HideRoot = false
+	hidden.Set(false)
 	tester.Frame()
-	if !tester.HasText(props.Root.Name) || tester.HasText(props.Empty) {
+	if !tester.HasText(props.Root.Name) || tester.HasText("目录为空") {
 		t.Fatal("default root behavior changed")
 	}
 }
@@ -76,16 +88,14 @@ func TestMaterialsHiddenRootHeaderLayoutsAndPermissions(t *testing.T) {
 					s.materialsUnit.state.documents = append(s.materialsUnit.state.documents, application.Document{Name: "Index.md", Path: filepath.Join(root, "Index.md"), Kind: "markdown"})
 					state := s.ensureMaterialsFileManagementState()
 					state.tree.rootCollapsed = true
-					tester := ui.NewTester(func(c *ui.Context) {
-						ui.MenuScope(c, "tree-test")
-						p := setTheme(c, dark)
-						ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-							s.documentTree(c, p, width)
-							ui.Column(c).Grow(1).MinWidth(0).Background(p.surface).Padding(24).Children(func() { label(c, "文件预览", 16, p.text) })
+					tester := ui.NewTester(func() {
+						p := setTheme(dark)
+						ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
+							s.documentTree(p, width)
+							ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Background(p.surface), style.Padding(24)).Children(func() { label("文件预览", 16, p.text) })
 						})
-						s.actionDialog(c, p)
-						ui.ThemedMenus(c, "tree-test")
-					}, windowWidth, 700)
+						desktopLayer(s.desktopState(), func() bool { return s.dialogOpen }, func() { s.actionDialog(p) })
+					}, float32(windowWidth), 700)
 					_, rootVisible := tester.Find(filepath.Base(root))
 					if rootVisible || !tester.HasText("Index.md") || !tester.HasText("只读") {
 						t.Fatal("root flattening changed visible contents or permissions")
@@ -118,9 +128,14 @@ func TestMaterialsHiddenRootHeaderLayoutsAndPermissions(t *testing.T) {
 					if !tester.HasText("收起全部文件夹") || !tester.HasText("新建文档") {
 						t.Fatal("narrow menu lacks migrated actions")
 					}
-					tester.CloseMenu()
+					tester.Key(0, ui.KeyEscape)
+					if tester.HasText("快速打开文件 (Ctrl+P)") {
+						t.Fatal("Esc did not close the materials menu")
+					}
 					s.setReadingDirectoryExpanded("研发", true)
 					s.collapseMaterialsTreeDirectories()
+					s.refreshDesktop()
+					tester.Frame()
 					if s.readingExpandedDirectories()["研发"] || !state.tree.rootCollapsed {
 						t.Fatal("collapse all changed root state or missed child")
 					}

@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/documents"
@@ -82,6 +83,10 @@ func TestFullReviewCommentFilePreviewInvalidatesWithItsOwner(t *testing.T) {
 			if viewer == nil || !s.markdownLinkFileCurrent(viewer) {
 				t.Fatal("valid comment preview rejected")
 			}
+			tester := fullReviewCommentLayersTester(s)
+			if !tester.HasText("返回原文") {
+				t.Fatal("valid comment preview did not mount")
+			}
 			switch change {
 			case "account":
 				s.requirementUnit.state.requirementIdentityJobs = &requirementIdentityJobState{confirmed: true, identity: "account-2", state: application.RequirementIdentityAuthenticated}
@@ -98,17 +103,12 @@ func TestFullReviewCommentFilePreviewInvalidatesWithItsOwner(t *testing.T) {
 			case "comment":
 				composer.editCommentID = "different-comment"
 			}
-			s.observeRequirementCommentComposers()
 			if s.markdownLinkFileCurrent(viewer) {
 				t.Fatal("stale owner still accepts late file/media results")
 			}
-			tester := ui.NewTester(func(c *ui.Context) {
-				p := setTheme(c, false)
-				s.renderMarkdownLinkFile(c, p)
-				s.renderRequirementCommentLayers(c, p)
-			}, 960, 800)
+			s.refreshDesktop()
 			tester.Frame()
-			if s.materialsUnit.state.markdownLinkFile != nil || viewer.ctx.Err() == nil {
+			if tester.HasText("返回原文") || s.materialsUnit.state.markdownLinkFile != nil || viewer.ctx.Err() == nil {
 				t.Fatal("stale preview was not dismissed and cancelled")
 			}
 			if owner.doc.Source() != body {
@@ -131,13 +131,10 @@ func TestFullReviewCommentFilePreviewIsAboveComposer(t *testing.T) {
 			}
 			viewer.loading, viewer.errorText = false, ""
 			viewer.content = documents.Content{Kind: "text", Path: viewer.target.Path, Text: "local file content"}
-			tester := ui.NewTester(func(c *ui.Context) {
-				p := setTheme(c, false)
-				ui.Column(c).Fill()
-				s.renderMarkdownLinkFile(c, p)
-				s.renderRequirementCommentLayers(c, p)
-			}, 960, 800)
-			tester.Frame()
+			tester := fullReviewCommentLayersTester(s)
+			if !tester.HasText("返回原文") {
+				t.Fatal("file preview did not open above the composer")
+			}
 			if closeWith == "escape" {
 				tester.Key(0, ui.KeyEscape)
 			} else if err := tester.Click("返回原文"); err != nil {
@@ -152,4 +149,13 @@ func TestFullReviewCommentFilePreviewIsAboveComposer(t *testing.T) {
 			}
 		})
 	}
+}
+
+func fullReviewCommentLayersTester(s *app) *ui.Tester {
+	s.inputs = make(map[string]*string)
+	return ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
+		s.renderDesktopLayers(p, s.desktopState())
+	}, 960, 800)
 }

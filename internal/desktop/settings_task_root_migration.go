@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"silverwing-go/internal/application"
@@ -44,7 +45,7 @@ func (s *app) taskRootMigrationProgressUpdates(ctx context.Context, action appli
 		if request == nil || request.ctx.Err() != nil || win == nil || win.IsDestroyed() {
 			return
 		}
-		win.Update(func() { s.applyTaskRootMigrationProgress(request, progress) })
+		s.postDesktop(win, func() { s.applyTaskRootMigrationProgress(request, progress) })
 	}, request.finish
 }
 
@@ -83,54 +84,64 @@ func taskRootMigrationProgressText(plan workspace.TaskRootMigrationPreview, prog
 	return strings.Join(lines, "\n")
 }
 
-func (s *app) taskRootMigrationPathInput(c *ui.Context, p palette, value *string) {
-	s.taskRootMigrationPathField(c, p, value, true, false)
+func (s *app) taskRootMigrationPathInput(p palette, value *string) {
+	s.taskRootMigrationPathField(p, value, true, false)
 }
 
-func (s *app) taskRootMigrationPathControl(c *ui.Context, p palette, value *string, stacked bool) {
-	s.taskRootMigrationPathField(c, p, value, false, stacked)
+func (s *app) taskRootMigrationPathControl(p palette, value *string, stacked bool) {
+	s.taskRootMigrationPathField(p, value, false, stacked)
 }
 
-func (s *app) taskRootMigrationPathField(c *ui.Context, p palette, value *string, showTitle, stacked bool) {
-	var input ui.Element
+func (s *app) taskRootMigrationPathField(p palette, value *string, showTitle, stacked bool) {
+	var input *ui.TextInputElement
 	field := func() {
 		if stacked {
-			ui.Column(c).FillWidth().MinWidth(0).Gap(6).Disabled(s.busy || s.settingsUnit.state.settingsPickerBusy).Children(func() {
-				input = ui.TextInput(c.Key("settings-path-任务根目录"), value).Grow(1).MinWidth(0).FillWidth().Height(36).Placeholder("选择任务存放目录").Label("任务根目录")
-				ui.Row(c).FillWidth().Justify(ui.End).Children(func() { s.taskRootMigrationBrowse(c, p, value) })
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(6)).Disabled(func() bool { s.observeSettingsView(); return s.busy || s.settingsUnit.state.settingsPickerBusy }).Children(func() {
+				input = s.settingsTextInput(value).Placeholder("选择任务存放目录")
+				input.Key("settings-path-任务根目录").Style(style.Grow(1), style.MinWidth(0), style.Width(style.Fill), style.Height(36)).Label("任务根目录")
+				ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() { s.taskRootMigrationBrowse(p, value) })
 			})
 			return
 		}
-		ui.Row(c).FillWidth().MinWidth(0).Gap(7).Disabled(s.busy || s.settingsUnit.state.settingsPickerBusy).Children(func() {
-			input = ui.TextInput(c.Key("settings-path-任务根目录"), value).Grow(1).MinWidth(0).FillWidth().Height(36).Placeholder("选择任务存放目录").Label("任务根目录")
-			s.taskRootMigrationBrowse(c, p, value)
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(7)).Disabled(func() bool { s.observeSettingsView(); return s.busy || s.settingsUnit.state.settingsPickerBusy }).Children(func() {
+			input = s.settingsTextInput(value).Placeholder("选择任务存放目录")
+			input.Key("settings-path-任务根目录").Style(style.Grow(1), style.MinWidth(0), style.Width(style.Fill), style.Height(36)).Label("任务根目录")
+			s.taskRootMigrationBrowse(p, value)
 		})
 	}
 	if showTitle {
-		ui.Column(c).Gap(5).Children(func() {
-			label(c, "任务根目录", 11, p.text)
+		ui.Column().Style(style.Gap(5)).Children(func() {
+			label("任务根目录", 11, p.text)
 			field()
 		})
 	} else {
 		field()
 	}
-	focused := input.Focused()
-	if s.taskUnit.state.taskRootTargetFocused && !focused && !s.busy && !s.settingsUnit.state.settingsPickerBusy {
+	input.OnFocus(func(focused bool) {
+		old := s.taskUnit.state.taskRootTargetFocused
+		s.taskUnit.state.taskRootTargetFocused = focused
+		if old && !focused && !s.busy && !s.settingsUnit.state.settingsPickerBusy {
+			target := strings.TrimSpace(*value)
+			if target != "" && workspaceHealthPathKey(target) != workspaceHealthPathKey(s.configString("taskRoot")) {
+				s.requestTaskRootChange(target)
+			}
+		}
+	})
+	input.OnSubmit(func() {
 		target := strings.TrimSpace(*value)
 		if target != "" && workspaceHealthPathKey(target) != workspaceHealthPathKey(s.configString("taskRoot")) {
 			s.requestTaskRootChange(target)
 		}
-	}
-	s.taskUnit.state.taskRootTargetFocused = focused
+	})
 }
 
-func (s *app) taskRootMigrationBrowse(c *ui.Context, p palette, value *string) {
-	if action(c, "settings-browse-任务根目录", "folder", "浏览", p, false) {
+func (s *app) taskRootMigrationBrowse(p palette, value *string) {
+	actionButton("settings-browse-任务根目录", "folder", "浏览", p, false).OnClick(func() {
 		s.pickNativePath("选择任务存放目录", *value, true, nil, func(path string) {
 			*value = path
 			s.requestTaskRootChange(path)
 		})
-	}
+	})
 }
 
 func (s *app) previewTaskRootMigrationTarget(target string) {

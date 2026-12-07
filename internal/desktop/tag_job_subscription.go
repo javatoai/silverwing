@@ -68,7 +68,7 @@ func (s *app) updateTagJobSubscription(sub *tagDesktopJobSubscription, win tagGe
 		return
 	}
 	updated := make(chan struct{})
-	win.Update(func() {
+	s.postDesktop(win, func() {
 		defer close(updated)
 		if sub.ctx.Err() != nil || win.IsDestroyed() || s.releaseUnit.state.tagJobs.current != sub || s.tagJobScope() != sub.scope ||
 			(s.page != "tasks" && s.page != "archive") || s.tab != taskTagTab {

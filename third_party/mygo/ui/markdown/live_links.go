@@ -65,7 +65,7 @@ func (s *EditorState) linkAt(x, y float32) (*parser.Inline, bool) {
 	// A nearest-run hit can be in padding beside a link. Only the actual
 	// label geometry may begin a link gesture.
 	for _, run := range s.runs {
-		if run.layout == nil || !run.rect.Contains(px, py) {
+		if run.layout == nil || !run.rect.Contains(ui.Point{X: px, Y: py}) {
 			continue
 		}
 		position := run.layout.PositionAt(ui.Point{X: px - run.rect.X, Y: py - run.rect.Y})

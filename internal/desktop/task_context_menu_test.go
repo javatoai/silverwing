@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -22,6 +23,21 @@ func navigationChooseTaskMenu(t *testing.T, tester *ui.Tester, taskTitle, item s
 	if err := tester.ChooseMenuItem(item); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func mountTaskContextTestScroll(t *testing.T, scroll *ui.ScrollState, y float32) *ui.Tester {
+	t.Helper()
+	tester := ui.NewTester(func() {
+		ui.ScrollView().Style(style.Width(200), style.Height(100)).TrackScroll(scroll).Children(func() {
+			ui.Box().Style(style.Height(500), style.NoShrink(true))
+		})
+	}, 200, 100)
+	scroll.ScrollTo(0, y)
+	tester.Frame()
+	if got := scroll.Y(); got != y {
+		t.Fatalf("scroll position before lifecycle operation = %v, want %v", got, y)
+	}
+	return tester
 }
 
 func TestTaskContextMenuKeepsSelectionAndDraft(t *testing.T) {
@@ -69,7 +85,7 @@ func TestTaskContextMenuKeepsSelectionAndDraft(t *testing.T) {
 	if !found {
 		t.Fatal("task row missing")
 	}
-	tester.RightClickAt(row.X+row.W-2, row.Y+row.H/2)
+	tester.RightClickAt(ui.Point{X: row.X + row.W - 2, Y: row.Y + row.H/2})
 	if err := tester.ChooseMenuItem("取消置顶"); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +111,7 @@ func TestTaskContextMenuArchiveAndDeleteTarget(t *testing.T) {
 	}
 	s.closeTaskDeleteDialog()
 	s.page, s.taskUnit.state.selected = "archive", 3
-	tester.Frame()
+	tester = taskNavigationTester(s, 240, 500)
 	if err := tester.RightClick("已归档任务"); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +136,7 @@ func TestTaskContextMenuRejectsChangedHome(t *testing.T) {
 }
 
 func TestTaskContextMenuRejectsChangedTargetAndBusyMutations(t *testing.T) {
-	for _, change := range []string{"created", "path", "removed", "root", "page", "busy"} {
+	for _, change := range []string{"created", "path", "removed", "root", "page", "requirement", "materials", "busy"} {
 		t.Run(change, func(t *testing.T) {
 			s := taskNavigationFixture()
 			s.win = &mygo.Window{}
@@ -139,6 +155,10 @@ func TestTaskContextMenuRejectsChangedTargetAndBusyMutations(t *testing.T) {
 				s.settingsUnit.state.configJSON = `{"taskRoot":"moved"}`
 			case "page":
 				s.page = "archive"
+			case "requirement":
+				s.taskUnit.state.tasks[1].requirementURL = "https://example.invalid/another"
+			case "materials":
+				s.taskUnit.state.tasks[1].materialsPath = "another-materials-dir"
 			case "busy":
 				s.busy = true
 			}
@@ -291,13 +311,16 @@ func TestTaskRestorationKeepsArchiveBrowsingState(t *testing.T) {
 	s := taskNavigationFixture()
 	s.page, s.taskUnit.state.selected = "archive", 3
 	state := s.taskIndexBrowsingFor(true)
-	state.search, state.scroll.Y = "归档", 120
+	state.search = "归档"
+	scroll := state.scroll
+	tester := mountTaskContextTestScroll(t, scroll, 120)
 	s.taskNavigationFor().value.Recent = []string{taskNavigationKey(s.taskUnit.state.tasks[3])}
 	legacyRecent := slices.Clone(s.taskNavigationFor().value.Recent)
 	s.taskUnit.state.tasks[3].archived = false
 	s.taskUnit.state.selected = -1
 	s.applyTaskLifecycleSnapshotSelection(application.Action{Kind: "task.restore", TaskID: s.taskUnit.state.tasks[3].id}, application.ActionResult{})
-	if s.page != "archive" || s.taskUnit.state.selected != -1 || state.search != "归档" || state.scroll.Y != 120 ||
+	tester.Frame()
+	if s.page != "archive" || s.taskUnit.state.selected != -1 || state.search != "归档" || s.taskIndexBrowsingFor(true).scroll != scroll || scroll.Y() != 120 ||
 		state.revealTaskKey != "" || !slices.Equal(s.taskNavigationFor().value.Recent, legacyRecent) {
 		t.Fatal("restoration opened the restored task or reset archive browsing")
 	}
@@ -363,7 +386,9 @@ func TestTaskLifecycleSnapshotPreservesUnrelatedDraftAndArchiveRoute(t *testing.
 	s.page, s.taskUnit.state.selected = "archive", 3
 	s.taskUnit.state.tasks = append(s.taskUnit.state.tasks, task{id: "archive-next", title: "已归档的其他任务", createdAt: "next", archived: true})
 	state := s.taskIndexBrowsingFor(true)
-	state.search, state.scroll.Y = "已归档", 50
+	state.search = "已归档"
+	scroll := state.scroll
+	tester := mountTaskContextTestScroll(t, scroll, 50)
 	s.materialsUnit.state.documentPath, s.materialsUnit.state.documentContent, s.materialsUnit.state.documentDirty = "draft.md", "保留草稿", true
 	s.materialsUnit.state.documentDrafts["draft.md"] = s.materialsUnit.state.documentContent
 	snapshot := application.Snapshot{ConfigJSON: `{}`, Groups: s.snapshot.Groups}
@@ -374,8 +399,10 @@ func TestTaskLifecycleSnapshotPreservesUnrelatedDraftAndArchiveRoute(t *testing.
 	// Restore another archived task. The current archived task and draft survive.
 	s.applySnapshot(snapshot)
 	s.applyTaskLifecycleSnapshotSelection(application.Action{Kind: "task.restore", TaskID: "archive-next"}, application.ActionResult{})
+	tester.Frame()
 	if s.taskUnit.currentTask().id != "task-archived" || s.page != "archive" || s.materialsUnit.state.documentContent != "保留草稿" ||
-		!s.materialsUnit.state.documentDirty || s.materialsUnit.state.documentDrafts["draft.md"] != s.materialsUnit.state.documentContent || state.search != "已归档" || state.scroll.Y != 50 {
+		!s.materialsUnit.state.documentDirty || s.materialsUnit.state.documentDrafts["draft.md"] != s.materialsUnit.state.documentContent ||
+		state.search != "已归档" || s.taskIndexBrowsingFor(true).scroll != scroll || scroll.Y() != 50 {
 		t.Fatal("restoring a different task changed archive selection, browsing or the current draft")
 	}
 	// Restore the last matching archive: remain in the category with empty detail.
@@ -431,12 +458,11 @@ func TestTaskContextMenuThemedLayout(t *testing.T) {
 						s.page, s.taskUnit.state.selected = "archive", 3
 						title, lifecycleLabel = "已归档任务", "恢复归档"
 					}
-					tester := ui.NewTester(func(c *ui.Context) {
-						p := setTheme(c, dark)
-						ui.MenuScope(c, "task-context-layout")
-						ui.Column(c).Fill().Children(func() { s.taskIndex(c, p) })
-						ui.ThemedMenus(c, "task-context-layout")
-					}, width, 520)
+					tester := ui.NewTester(func() {
+						p := setTheme(dark)
+						ui.Current().SetMenuPresentation(ui.PopoverMenus)
+						ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.taskIndex(p) })
+					}, float32(width), 520)
 					if err := tester.RightClick(title); err != nil {
 						t.Fatal(err)
 					}
@@ -455,7 +481,7 @@ func TestTaskContextMenuThemedLayout(t *testing.T) {
 						index = 3
 					}
 					if !s.taskIsPinned(s.taskUnit.state.tasks[index]) {
-						t.Fatalf("the themed popup did not activate its context target: scope=%+v texts=%q", s.taskUnit.state.taskContextScope, tester.Texts())
+						t.Fatalf("the themed popup did not activate its context target: texts=%q", tester.Texts())
 					}
 				})
 			}
@@ -474,12 +500,11 @@ func TestTaskContextMenuExpandsAllActions(t *testing.T) {
 					index, s.page, s.taskUnit.state.selected = 3, "archive", 3
 				}
 				target := s.taskUnit.state.tasks[index]
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, archived)
-					ui.MenuScope(c, "expanded-task-menu")
-					ui.Column(c).Fill().Children(func() { s.taskIndex(c, p) })
-					ui.ThemedMenus(c, "expanded-task-menu")
-				}, 340, height)
+				tester := ui.NewTester(func() {
+					p := setTheme(archived)
+					ui.Current().SetMenuPresentation(ui.PopoverMenus)
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.taskIndex(p) })
+				}, 340, float32(height))
 				if err := tester.RightClick(target.title); err != nil {
 					t.Fatal(err)
 				}
@@ -488,7 +513,10 @@ func TestTaskContextMenuExpandsAllActions(t *testing.T) {
 				if !topVisible || !bottomVisible || top.Y < 0 || bottom.Y+bottom.H > float32(height) {
 					t.Fatalf("whole task menu is not in the window: first=%+v last=%+v", top, bottom)
 				}
-				tester.Wheel(top.X+10, top.Y+top.H/2, 0, 1000)
+				tester.Scroll(ui.Point{X: top.X + 10, Y: top.Y + top.H/2}, 0, 1000)
+				// Move off the menu before settling so the native tooltip does not
+				// share the menu item's title when looking up its bounds.
+				tester.MoveTo(ui.Point{X: 1, Y: 1})
 				tester.Advance(time.Second)
 				if after, found := tester.Find("在 Codex 中打开"); !found || after != top {
 					t.Fatalf("task menu still scrolls: first item %+v -> %+v", top, after)

@@ -5,6 +5,7 @@ import (
 
 	"silverwing-go/internal/production"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -18,43 +19,55 @@ const (
 
 // Information rows share one value column; wrapping never moves the label
 // away from the first line of its value.
-func productionInfoRow(c *ui.Context, p palette, key, name, value, tooltip string) {
-	ui.Row(c.Key(key)).FillWidth().MinWidth(0).MinHeight(20).Gap(productionInfoColumnGap).AlignItems(ui.Start).Label(key).Children(func() {
-		ui.Box(c).Width(productionInfoLabelWidth).Shrink(0).Label(key + "标签").Children(func() {
-			label(c, name, 13, p.muted).NoWrap()
+func productionInfoRow(p palette, key, name, value, tooltip string) {
+	ui.Row().Key(key).Style(style.Width(style.Fill), style.MinWidth(0), style.MinHeight(20), style.Gap(productionInfoColumnGap), style.Align(style.Start)).Label(key).Children(func() {
+		ui.Box().Style(style.Width(productionInfoLabelWidth), style.NoShrink(true)).Label(key + "标签").Children(func() {
+			label(name, 13, p.muted).Style(style.NoWrap(true))
 		})
-		ui.Box(c).Grow(1).MinWidth(0).Label(key + "值").Children(func() {
-			label(c, value, 13, p.text).FillWidth().MinWidth(0).Wrap().Selectable().Tooltip(firstNonEmpty(tooltip, value))
+		ui.Box().Style(style.Grow(1), style.MinWidth(0)).Label(key + "值").Children(func() {
+			label(value, 13, p.text).Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true)).Selectable().Tooltip(firstNonEmpty(tooltip, value))
 		})
 	})
 }
 
-func productionCard(c *ui.Context, p palette, key, title string, status productionCardStatus, body, actions func()) {
-	ui.Column(c.Key(key)).FillWidth().MinWidth(0).Padding(16).Gap(16).
-		Background(p.surface).Border(1, p.line).Radius(12).Label(title + "卡片").Children(func() {
-		ui.Row(c).FillWidth().MinWidth(0).Gap(12).AlignItems(ui.Center).Label(title + "标题行").Children(func() {
-			label(c, title, 16, p.text).FontWeight(600).Grow(1).MinWidth(0).Wrap()
-			color := p.muted
-			switch status.State {
-			case "complete", "skipped":
-				color = p.green
-			case "running", "prepared", "ready":
-				color = p.blue
-			case "warning":
-				color = p.amber
-			case "failed":
-				color = p.danger
-			}
-			ui.Row(c).Width(productionCardStatusWidth).Shrink(0).Justify(ui.End).Label(title + "状态").Tooltip(status.Tooltip).Children(func() {
-				label(c, status.Text, 12, color).NoWrap()
+func productionCard(p palette, key, title string, status productionCardStatus, body, actions func()) {
+	productionLiveCard(p, key, title, func() productionCardStatus { return status }, body, actions, nil)
+}
+
+func productionLiveCard(p palette, key, title string, status func() productionCardStatus, body, actions func(), showActions func() bool) {
+	ui.Column().Key(key).Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(16), style.Gap(16), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(12)).Label(title + "卡片").Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(12), style.Align(style.Center)).Label(title + "标题行").Children(func() {
+			label(title, 16, p.text).Style(style.FontWeight(600), style.Grow(1), style.MinWidth(0), style.Wrap(true))
+			ui.DynamicOn(status, func(status productionCardStatus) {
+				color := p.muted
+				switch status.State {
+				case "complete", "skipped":
+					color = p.green
+				case "running", "prepared", "ready":
+					color = p.blue
+				case "warning":
+					color = p.amber
+				case "failed":
+					color = p.danger
+				}
+				ui.Row().Style(style.Width(productionCardStatusWidth), style.NoShrink(true), style.Justify(style.End)).Label(title + "状态").Tooltip(status.Tooltip).Children(func() {
+					label(status.Text, 12, color).Style(style.NoWrap(true))
+				})
 			})
 		})
 		if body != nil {
 			body()
 		}
 		if actions != nil {
-			ui.Row(c).FillWidth().MinWidth(0).Gap(8).Wrap().AlignItems(ui.Center).Justify(ui.End).
-				Label(title + "操作栏").Children(actions)
+			renderActions := func() {
+				ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Justify(style.End)).
+					Label(title + "操作栏").Children(actions)
+			}
+			if showActions == nil {
+				renderActions()
+			} else {
+				ui.Show(showActions, renderActions)
+			}
 		}
 	})
 }
@@ -71,6 +84,8 @@ func (s *app) productionCardActivity(v *productionView, b *production.Batch, ste
 				text = "推送中…"
 			case "production.refresh-build":
 				text = "刷新中…"
+			case productionRebuildTagAction:
+				text = "提交重建中…"
 			case "production.abort-merge":
 				text = "撤回中…"
 			}

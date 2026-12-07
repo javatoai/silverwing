@@ -1,6 +1,7 @@
 package markdownui
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"strings"
@@ -75,19 +76,20 @@ func normalizedReplacement(text string) string {
 	return strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text)
 }
 
-func (s *EditorState) renderReplace(c *ui.Context) {
+func (s *EditorState) renderReplace() {
 	find := s.reader.find
-	if !find.ReplaceOpen {
-		return
-	}
-	ui.Row(c.Key("markdown-replace")).FillWidth().Gap(6).Padding(4).AlignItems(ui.Center).Children(func() {
-		ui.TextInput(c.Key("replacement"), &find.Replacement).Label("替换为").Placeholder("替换为（原文，含Markdown标记）").Grow(1).MinWidth(40).Height(30)
-		disabled := s.options.ReadOnly || s.native.Composing() || s.Mode() == Preview || find.Query == ""
-		if ui.Button(c, "替换").Disabled(disabled).Clicked() {
+	view := find.view()
+	ui.Row().Key("markdown-replace").Style(style.Width(style.Fill), style.Gap(6), style.Padding(4), style.Align(style.Center)).Children(func() {
+		ui.TextInput(view.replacement).Placeholder("替换为（原文，含Markdown标记）").Key("replacement").Label("替换为").Style(style.Grow(1), style.MinWidth(40), style.Height(30)).OnChange(func() { find.Replacement = view.replacement.Peek() })
+		disabled := func() bool {
+			s.native.Revision().Get()
+			return s.readOnly() || s.native.Composing() || s.presentation.mode.Get() == Preview || view.query.Get() == ""
+		}
+		ui.Button("替换").Disabled(disabled).OnClick(func() {
 			s.report(s.ReplaceCurrent(find.Replacement))
-		}
-		if ui.Button(c, "全部替换").Disabled(disabled).Clicked() {
+		})
+		ui.Button("全部替换").Disabled(disabled).OnClick(func() {
 			s.report(s.ReplaceAll(find.Replacement))
-		}
+		})
 	})
 }

@@ -26,9 +26,6 @@ func (s *app) writeMaterialTextDraft(ctx context.Context, key string, ref docume
 	payload := markdownDraftPayload(ref)
 	payload["hasUtf8Bom"], payload["newline"] = ref.hasUTF8BOM, ref.newline
 	_, err := s.dispatchMaterialsBackend(ctx, s.backend, ref.taskPath, application.Action{Kind: kind, TaskID: ref.taskID, Path: ref.path, Text: content, Payload: payload})
-	if err != nil {
-		s.invalidateInstructionEditor()
-	}
 	return err
 }
 
@@ -41,17 +38,16 @@ func (s *app) flushMaterialTextAutosave() {
 		s.lastError = err.Error()
 		return
 	}
-	engine, key := s.materialsUnit.state.markdownAutosave, state.key
+	engine, key, win := s.materialsUnit.state.markdownAutosave, state.key, s.win
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		failures := engine.Flush(ctx)
-		win := s.win
 		if win == nil || win.IsDestroyed() {
 			return
 		}
-		win.Update(func() {
-			if !s.materialTextBindingCurrent(state) {
+		s.postDesktop(win, func() {
+			if state.key != key || !s.materialTextBindingCurrent(state) {
 				return
 			}
 			for _, failure := range failures {
@@ -60,7 +56,6 @@ func (s *app) flushMaterialTextAutosave() {
 					break
 				}
 			}
-			win.Invalidate()
 		})
 	}()
 }
@@ -73,6 +68,7 @@ func (s *app) retryMaterialTextAutosave(state *materialTextEditorState, overwrit
 		s.lastError = err.Error()
 		return
 	}
+	defer s.refreshDesktop()
 	if overwrite {
 		s.materialsUnit.state.documentSaveMu.Lock()
 		ref, ok := s.materialsUnit.state.documentSaveRefs[state.key]
@@ -108,12 +104,14 @@ func (s *app) discardMaterialTextAndReload(state *materialTextEditorState) {
 	if backend == nil || win == nil || win.IsDestroyed() {
 		return
 	}
+	key := state.key
 	state.discarding = true
+	s.refreshDesktop()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		lease, err := engine.Quiesce(ctx, []string{state.key})
-		if err == nil && engine.Status(state.key).Revision != status.Revision {
+		lease, err := engine.Quiesce(ctx, []string{key})
+		if err == nil && engine.Status(key).Revision != status.Revision {
 			err = errors.New("草稿已经产生新的编辑，请再次确认丢弃")
 		}
 		var result application.ActionResult
@@ -121,7 +119,7 @@ func (s *app) discardMaterialTextAndReload(state *materialTextEditorState) {
 			result, err = s.dispatchMaterialsBackend(ctx, backend, ref.taskPath, application.Action{Kind: "document.read", TaskID: ref.taskID, Path: ref.path, Payload: markdownDraftPayload(ref)})
 		}
 		if err == nil {
-			err = engine.DiscardDraft(ctx, state.key)
+			err = engine.DiscardDraft(ctx, key)
 		}
 		if win.IsDestroyed() {
 			if lease != nil {
@@ -129,25 +127,24 @@ func (s *app) discardMaterialTextAndReload(state *materialTextEditorState) {
 			}
 			return
 		}
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			state.discarding = false
 			if lease != nil {
 				defer lease.Release()
 			}
-			if err == nil && engine.Status(state.key).Revision != status.Revision {
+			if err == nil && engine.Status(key).Revision != status.Revision {
 				err = errors.New("草稿已经产生新的编辑，最新原文已保留")
+			}
+			if state.key != key || !s.materialTextBindingCurrent(state) {
+				return
 			}
 			if err != nil {
 				s.lastError = "未能丢弃草稿：" + err.Error()
-				win.Invalidate()
 				return
 			}
-			if !s.materialTextBindingCurrent(state) {
-				return
-			}
-			engine.AcceptDisk(state.key, result.Text, true)
+			engine.AcceptDisk(key, result.Text, true)
 			state.closed = true
-			delete(s.materialsUnit.state.materialTextEditors, state.key)
+			delete(s.materialsUnit.state.materialTextEditors, key)
 			delete(s.materialsUnit.state.documentDrafts, state.path)
 			delete(s.materialsUnit.state.documentDirtyMap, state.path)
 			s.materialsUnit.state.documentDirty = false
@@ -156,7 +153,6 @@ func (s *app) discardMaterialTextAndReload(state *materialTextEditorState) {
 				result.Data = content
 			}
 			s.applyMaterialsActionResult(application.Action{Kind: "document.read", TaskID: ref.taskID, Path: ref.path}, result)
-			win.Invalidate()
 		})
 	}()
 }

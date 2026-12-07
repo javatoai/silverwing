@@ -6,16 +6,18 @@
 //
 //	comp := render.Composition{
 //		Width: 1920, Height: 1080, FPS: 30, Frames: 90,
-//		View: func(c *ui.Context, f render.Frame) {
-//			ui.Text(c, "Hello").FontSize(96).
-//				Opacity(float32(f.Interpolate([]float64{0, 20}, []float64{0, 1})))
+//		View: func(f render.Frame) {
+//			ui.Text("Hello").Style(s.Dynamic(func() s.Attr {
+//				return s.Of(s.FontSize(96), s.Opacity(float32(f.Interpolate([]float64{0, 20}, []float64{0, 1}))))
+//			}))
 //		},
 //	}
 //	err := render.Video(ctx, comp, "hello.mp4", render.Options{})
 //
-// Frames are built, laid out and painted by package ui, as a window's
-// are, then drawn by its renderers: Metal on macOS, Direct3D 11 on
-// Windows, OpenGL on Linux (through EGL, without a display), or the CPU
+// The view runs once, as a window's does, and follows the frame as it
+// follows signals; each frame lays out and paints what changed, as a
+// window's frames do, then is drawn by its renderers: Metal on macOS, Direct3D 11 on
+// Windows, Vulkan on Linux (without a window), or the CPU
 // renderer, which draws the same pixels, where the GPU's cannot run. No
 // browser is involved: a frame costs what a frame of a window costs.
 //
@@ -34,6 +36,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -56,14 +59,18 @@ type Composition struct {
 	// that a 1920×1080 video at scale 2 is laid out as a 960×540 window
 	// of a Retina display.
 	Scale float32
-	// View builds the frame f.
-	View func(c *ui.Context, f Frame)
+	// View makes the composition's elements, which show the frame f: it
+	// runs once for each worker (Options.Workers), each making every
+	// frame, and its bindings read the frame (Frame.Index, Interpolate…),
+	// running again as it changes. It must show the same frame the same
+	// way each time, and read what it shares, never change it.
+	View func(f Frame)
 
 	// Background fills the frames behind the view; zero is the theme's
 	// background. Transparent leaves what the view does not paint
 	// transparent instead, for the codecs with alpha (ProRes4444) and
 	// PNGs; other codecs show it black.
-	Background  ui.Color
+	Background  style.Color
 	Transparent bool
 	// Dark builds the view in the dark appearance, Preferences with the
 	// desktop's settings that controls follow, and Locale in a language
@@ -165,6 +172,12 @@ type Options struct {
 	From, To int
 	// Renderer chooses what draws the frames.
 	Renderer Renderer
+	// Workers is how many frames are drawn at once, each by a worker of
+	// its own on a thread of its own: 1 draws them one after another, and
+	// zero chooses: one for a video without motion blur, which goes as
+	// fast as its encoder takes frames, else half the cores, up to 4. See
+	// Composition.View for what a view does with more than one.
+	Workers int
 	// Progress is called after each frame written, on the goroutine
 	// rendering.
 	Progress func(Progress)
@@ -186,6 +199,12 @@ type Options struct {
 	// Quality is that of the JPEGs of Images, from 1 to 100, 90 when
 	// zero.
 	Quality int
+	// ConstantFrameRate has Video encode every frame. Otherwise a frame
+	// that shows what the frame before showed is neither drawn nor
+	// encoded: the one before lasts longer, as one sample of the video, so
+	// a video that holds still is made and played at little cost. Some
+	// video editors take constant frame rates alone.
+	ConstantFrameRate bool
 }
 
 // Progress tells how a render goes.
@@ -253,6 +272,25 @@ type sink interface {
 	abort()
 }
 
+// A holder is a sink of a video, which shows a frame that shows what the
+// frame before showed by showing that one longer, rather than encoding it
+// again.
+type holder interface {
+	sink
+	// hold takes frame i, which shows what frame i-1 showed.
+	hold(i int) error
+}
+
+// holder returns out as a holder, unless it is none or o asks for every
+// frame (ConstantFrameRate).
+func (o Options) holder(out sink) holder {
+	h, ok := out.(holder)
+	if !ok || o.ConstantFrameRate {
+		return nil
+	}
+	return h
+}
+
 // A sceneSink draws frames itself into the buffers its encoder takes, on
 // the GPU of the drawer it was opened with: without copying them through
 // memory. A sink is one only when it can.
@@ -299,33 +337,51 @@ type session struct {
 	comp     Composition
 	num, den int64 // frames a second, num/den
 	rec      *ui.Recorder
-	// frame is the frame the view builds.
-	frame Frame
-	// plays are the sounds the view played in the frame it built last.
-	plays []play
-	mix   *mixer
+	// pos is where the render is, which the view's Frame reads.
+	pos *ui.Signal[position]
+	// voices are the sounds the view plays (Frame.Audio), and plays what
+	// they play in the frame made last.
+	voices []*sounding
+	plays  []play
+	mix    *mixer
 	// acc sums the samples of motion blur.
 	acc accumulator
+
+	// track has the session follow what changes from scene to scene
+	// (follow), for the frames that show what the frame before showed
+	// (held), and the scenes its drawer holds already (current).
+	track bool
+	diff  scene.Differ
+	// cur is the frame built last; firstStill tells that its first scene
+	// showed what the scene before it showed, and moved that a later one
+	// (a sample of its motion blur) did not; wasMoved is moved of the
+	// frame before.
+	cur                         int
+	firstStill, moved, wasMoved bool
+	// current tells that the drawer holds the scene built last: it drew
+	// it, or a scene showing the same.
+	current bool
 }
 
 func newSession(comp Composition) *session {
-	s := &session{comp: comp}
+	s := &session{comp: comp, cur: -1, pos: ui.NewSignal(position{})}
+	s.diff.Wide = true
 	s.num, s.den = comp.rate()
 	s.mix = newMixer(s.num, s.den)
 	view := comp.View
 	bg, transparent := comp.Background, comp.Transparent
-	s.rec = ui.NewRecorder(func(c *ui.Context) {
-		// Each pass of a frame plays what it builds: the last one's count.
-		s.plays = s.plays[:0]
-		if transparent || bg != (ui.Color{}) {
+	frame := Frame{Count: comp.Frames, FPS: float64(s.num) / float64(s.den), s: s}
+	s.rec = ui.NewRecorder(func() {
+		c := ui.Current()
+		if transparent || bg != (style.Color{}) {
 			t := *c.Theme()
 			t.Background = bg
 			if transparent {
-				t.Background = ui.Transparent
+				t.Background = style.Transparent
 			}
 			c.SetTheme(&t)
 		}
-		view(c, s.frame)
+		view(frame)
 	}, ui.RecorderOptions{
 		Width: comp.Width, Height: comp.Height, Scale: comp.Scale,
 		Dark: comp.Dark, Preferences: comp.Preferences, Locale: comp.Locale,
@@ -345,29 +401,113 @@ func (s *session) build(i int) *scene.Scene { return s.buildAt(i, 0) }
 // buildAt builds frame i at sub frames from its time, as a sample of
 // motion blur does.
 func (s *session) buildAt(i int, sub float64) *scene.Scene {
-	s.frame = Frame{Index: i, Count: s.comp.Frames, FPS: float64(s.num) / float64(s.den), s: s, at: i, sub: sub}
 	at := s.at(i)
 	if sub != 0 {
 		at = time.Duration(math.Round((float64(i) + sub) * float64(s.den) * float64(time.Second) / float64(s.num)))
 	}
-	return s.rec.Frame(at)
+	sc := s.rec.Frame(at, func() { s.pos.Set(position{i, sub}) })
+	if len(s.voices) > 0 {
+		s.rec.Do(s.heard)
+	} else {
+		s.plays = s.plays[:0]
+	}
+	if s.track {
+		s.follow(i, sc)
+	}
+	return sc
+}
+
+// follow notes whether sc, built for frame i, shows what the scene built
+// before it showed: the Differ that renderers redraw only what changed
+// with finds no change within the frame.
+func (s *session) follow(i int, sc *scene.Scene) {
+	still := false
+	if damage, known := s.diff.Diff(sc); known {
+		still = true
+		frame := image.Rect(0, 0, sc.Width, sc.Height)
+		for _, r := range damage {
+			if r.Overlaps(frame) {
+				still = false
+				break
+			}
+		}
+	}
+	s.diff.Remember(sc)
+	if i != s.cur {
+		s.cur, s.firstStill, s.wasMoved, s.moved = i, still, s.moved, false
+	} else if !still {
+		s.moved = true
+	}
+	s.current = s.current && still
+}
+
+// held reports whether frame i, built last, shows what frame i-1 showed:
+// each of its scenes (its motion blur's samples) shows what the scene
+// before showed, and frame i-1's did after its first.
+func (s *session) held(i int) bool {
+	return s.track && s.cur == i && s.firstStill && !s.moved && !s.wasMoved
+}
+
+// drawn has d draw sc, the scene built last, unless it holds a scene
+// showing the same already.
+func (s *session) drawn(d drawer, sc *scene.Scene) error {
+	if s.current {
+		return nil
+	}
+	if err := d.submit(sc); err != nil {
+		return err
+	}
+	s.current = s.track
+	return nil
 }
 
 // blurred draws frame i as the mean of its motion blur's samples, the
-// earliest first, and returns its pixels, valid until the next call.
+// earliest first, and returns its pixels, valid until the next call. A
+// sample showing what the drawer holds already is not drawn again, and
+// a frame held (held) is the pixels of its samples, which all show the
+// same.
 func (s *session) blurred(i int, d drawer) ([]byte, error) {
 	n, shutter := s.comp.MotionBlur.shutter()
+	var pix []byte
 	for k := n - 1; k >= 0; k-- {
-		if err := d.submit(s.buildAt(i, -shutter*float64(k)/float64(n))); err != nil {
+		if err := s.drawn(d, s.buildAt(i, -shutter*float64(k)/float64(n))); err != nil {
 			return nil, err
 		}
-		pix, err := d.pixels()
-		if err != nil {
+		var err error
+		if pix, err = d.pixels(); err != nil {
 			return nil, err
 		}
 		s.acc.add(pix, k == n-1)
 	}
+	if s.held(i) {
+		return pix, nil
+	}
 	return s.acc.mean(n), nil
+}
+
+// kept is a drawer whose pixels are read once for each frame drawn: read
+// again, as for a frame that shows what the one before showed, they are
+// those read.
+type kept struct {
+	drawer
+	pix  []byte
+	read bool
+}
+
+func (k *kept) submit(s *scene.Scene) error {
+	k.read = false
+	return k.drawer.submit(s)
+}
+
+func (k *kept) pixels() ([]byte, error) {
+	if k.read {
+		return k.pix, nil
+	}
+	pix, err := k.drawer.pixels()
+	if err == nil {
+		k.pix, k.read = pix, true
+	}
+	return pix, err
 }
 
 // run renders the frames o chooses of comp into the sink open returns.
@@ -379,19 +519,24 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
 	if err != nil {
 		return err
 	}
-	// One thread draws: OpenGL's context is current on it.
+	if n := o.workers(comp, to-from); n > 1 {
+		return runWorkers(ctx, comp, o, from, to, n, open)
+	}
+	// One thread draws, as drawers may keep state of their thread.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
 	s := newSession(comp)
+	s.track = true
 	defer s.rec.Close()
-	d, err := newDrawer(o.Renderer, comp.Width, comp.Height)
+	raw, err := newDrawer(o.Renderer, comp.Width, comp.Height)
 	if err != nil {
 		return err
 	}
-	defer d.release()
+	defer raw.release()
+	d := &kept{drawer: raw}
 	s.mix.start = from
-	out, err := open(s, d)
+	out, err := open(s, raw)
 	if err != nil {
 		return err
 	}
@@ -400,6 +545,7 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
 			out.abort()
 		}
 	}()
+	hold := o.holder(out)
 	scenes, _ := out.(sceneSink)
 	samples, _ := comp.MotionBlur.shutter()
 	if samples > 1 {
@@ -419,6 +565,8 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
 		}
 		s.build(i)
 	}
+	// prev is the frame drawn last, whose pixels are not written yet, or
+	// -1.
 	prev := -1
 	for i := from; i < to; i++ {
 		if err := ctx.Err(); err != nil {
@@ -429,14 +577,31 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
 			if err != nil {
 				return err
 			}
-			if err := out.frame(i, pix); err != nil {
+			if hold != nil && i > from && s.held(i) {
+				err = hold.hold(i)
+			} else {
+				err = out.frame(i, pix)
+			}
+			if err != nil {
 				return err
 			}
 			report(i)
 			continue
 		}
 		sc := s.build(i)
+		held := hold != nil && i > from && s.held(i)
 		if scenes != nil {
+			if held {
+				if err := hold.hold(i); err != nil {
+					return err
+				}
+				if prev >= 0 {
+					report(prev)
+					prev = -1
+				}
+				report(i)
+				continue
+			}
 			if err := scenes.scene(i, sc); err != nil {
 				return err
 			}
@@ -453,8 +618,18 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
 				return err
 			}
 			report(prev)
+			prev = -1
 		}
-		if err := d.submit(sc); err != nil {
+		if held {
+			if err := hold.hold(i); err != nil {
+				return err
+			}
+			report(i)
+			continue
+		}
+		// A frame showing what the one before showed is not drawn again:
+		// its pixels are those read.
+		if err := s.drawn(d, sc); err != nil {
 			return err
 		}
 		prev = i
@@ -465,13 +640,15 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
 		return out.close()
 	case scenes != nil:
 		err = scenes.flush()
-	default:
+	case prev >= 0:
 		err = writePixels(d, out, prev)
 	}
 	if err != nil {
 		return err
 	}
-	report(prev)
+	if prev >= 0 {
+		report(prev)
+	}
 	return out.close()
 }
 

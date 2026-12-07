@@ -11,6 +11,7 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -36,6 +37,20 @@ type workspaceGitFlowState struct {
 	Messages          map[string]string
 	Previews          map[string]workspace.WorkspaceGitChangePreview
 	Result            *workspace.WorkspaceGitBatchResult
+	changes           *ui.Signal[uint64]
+}
+
+func (f *workspaceGitFlowState) viewChanges() *ui.Signal[uint64] {
+	if f.changes == nil {
+		f.changes = ui.NewSignal(uint64(0))
+	}
+	return f.changes
+}
+
+func (f *workspaceGitFlowState) publish() {
+	if f.changes != nil {
+		f.changes.Update(func(version uint64) uint64 { return version + 1 })
+	}
 }
 
 var (
@@ -91,22 +106,28 @@ func (s *app) openWorkspaceGitSingle(task task, item application.Workspace, mode
 
 func (s *workspaceController) cancelWorkspaceGitFlow() {
 	if state := s.state.workspaceGit; state != nil && state.flow != nil {
-		if state.flow.PreviewCancel != nil {
-			state.flow.PreviewCancel()
-			state.flow.PreviewCancel = nil
+		flow := state.flow
+		if flow.PreviewCancel != nil {
+			flow.PreviewCancel()
+			flow.PreviewCancel = nil
 		}
-		state.flow.PreviewGeneration++
+		flow.PreviewGeneration++
+		flow.Open, flow.ResultOpen = false, false
 		state.flow = nil
+		flow.publish()
 	}
 }
 
 func (s *app) requestWorkspaceGitPreview() {
 	state := s.ensureWorkspaceGitState()
 	flow := state.flow
-	if flow == nil || s.backend == nil || s.win == nil {
-		if flow != nil {
-			flow.Error = "应用后端不可用，无法读取 Git 预览。"
-		}
+	if flow == nil {
+		return
+	}
+	defer s.refreshDesktop()
+	defer flow.publish()
+	if s.backend == nil || s.win == nil {
+		flow.Error = "应用后端不可用，无法读取 Git 预览。"
 		return
 	}
 	if flow.PreviewCancel != nil {
@@ -143,17 +164,17 @@ func (s *app) requestWorkspaceGitPreview() {
 		if win.IsDestroyed() {
 			return
 		}
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			current := s.workspaceUnit.state.workspaceGit
 			if current == nil || current.flow != flow || flow.PreviewGeneration != generation ||
 				flow.TaskID != s.taskUnit.currentTask().id || flow.TaskKey != taskKey || workspaceHealthTaskKey(s.taskUnit.currentTask()) != taskKey {
 				return
 			}
+			defer flow.publish()
 			flow.PreviewCancel = nil
 			flow.Loading = false
 			if err != nil {
 				flow.Error = err.Error()
-				s.win.Invalidate()
 				return
 			}
 			if flow.Scope == "single" {
@@ -175,7 +196,6 @@ func (s *app) requestWorkspaceGitPreview() {
 					flow.PreviewLoaded = true
 				}
 			}
-			s.win.Invalidate()
 		})
 	}()
 }
@@ -185,6 +205,7 @@ func (s *app) submitWorkspaceGitFlow() {
 	if flow == nil || s.busy || flow.Loading || !flow.PreviewLoaded {
 		return
 	}
+	defer flow.publish()
 	if flow.Scope == "single" {
 		key := workspaceGitUIKey(flow.Single.Path)
 		preview, ok := flow.Previews[key]
@@ -255,6 +276,7 @@ func (s *app) applyWorkspaceGitFlowResult(action application.Action, result appl
 	if !workspaceGitFlowMatches(flow, action) {
 		return
 	}
+	defer flow.publish()
 	flow.Loading = false
 	flow.Error = ""
 	switch action.Kind {
@@ -301,6 +323,7 @@ func (s *app) applyWorkspaceGitFlowFailure(action application.Action, err error)
 		}
 		return
 	}
+	defer flow.publish()
 	flow.Loading = false
 	flow.Error = err.Error()
 	flow.Open = true
@@ -329,174 +352,258 @@ func (s *app) currentWorkspaceGitFlow() *workspaceGitFlowState {
 	return s.workspaceUnit.state.workspaceGit.flow
 }
 
-func (s *app) renderWorkspaceGitDialogs(c *ui.Context, p palette) {
+func (s *app) renderWorkspaceGitDialogs(p palette) {
+	c := ui.Current()
 	flow := s.currentWorkspaceGitFlow()
 	if flow == nil {
 		return
 	}
-	if flow.Open {
-		ui.DialogBase(c.Key("workspace-git-flow-dialog"), &flow.Open, func(backdrop, panel ui.Element) {
-			backdrop.Background(ui.RGBA(0, 0, 0, 0.34))
-			w, h := c.Size()
-			panel.Width(max(360, min(820, w-48))).MaxHeight(max(320, min(700, h-48))).Padding(18).Gap(10).Background(p.surface).Border(1, p.line).Radius(16)
-			panel.Children(func() {
-				if flow.Scope == "single" {
-					s.renderSingleWorkspaceGitDialog(c, p, flow)
-				} else {
-					s.renderBatchWorkspaceGitDialog(c, p, flow)
-				}
-			})
+	changes := flow.viewChanges()
+	open, results := ui.NewSignal(false), ui.NewSignal(false)
+	type dialogs struct{ open, results bool }
+	ui.Watch(func() dialogs {
+		changes.Get()
+		return dialogs{flow.Open, flow.ResultOpen}
+	}, func(state, _ dialogs) {
+		open.Set(state.open)
+		results.Set(state.results)
+	})
+	dismiss := func() { s.dismissWorkspaceGitFlow(flow) }
+	ui.DialogBaseDismiss(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.34)))
+		panel.Key("workspace-git-flow-dialog").Style(
+			style.Width(func() style.Length { return style.Px(max(360, min(820, c.Size().Get().Width-48))) }),
+			style.MaxHeight(func() style.Length { return style.Px(max(320, min(700, c.Size().Get().Height-48))) }),
+			style.Padding(18), style.Gap(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(16),
+		).Children(func() {
+			if flow.Scope == "single" {
+				s.renderSingleWorkspaceGitDialog(p, flow)
+			} else {
+				s.renderBatchWorkspaceGitDialog(p, flow)
+			}
 		})
-		if !flow.Open && !flow.ResultOpen {
-			s.workspaceUnit.cancelWorkspaceGitFlow()
-		}
-	}
-	if flow.ResultOpen {
-		ui.DialogBase(c.Key("workspace-git-result-dialog"), &flow.ResultOpen, func(backdrop, panel ui.Element) {
-			backdrop.Background(ui.RGBA(0, 0, 0, 0.34))
-			w, h := c.Size()
-			panel.Width(max(360, min(820, w-48))).MaxHeight(max(320, min(680, h-48))).Padding(18).Gap(10).Background(p.surface).Border(1, p.line).Radius(16)
-			panel.Children(func() { s.renderBatchWorkspaceGitResult(c, p, flow) })
-		})
-		if !flow.ResultOpen {
-			s.workspaceUnit.cancelWorkspaceGitFlow()
-		}
-	}
+	}, dismiss)
+	ui.DialogBaseDismiss(results, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.34)))
+		panel.Key("workspace-git-result-dialog").Style(
+			style.Width(func() style.Length { return style.Px(max(360, min(820, c.Size().Get().Width-48))) }),
+			style.MaxHeight(func() style.Length { return style.Px(max(320, min(680, c.Size().Get().Height-48))) }),
+			style.Padding(18), style.Gap(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(16),
+		).Children(func() { s.renderBatchWorkspaceGitResult(p, flow) })
+	}, dismiss)
 }
 
-func (s *app) renderSingleWorkspaceGitDialog(c *ui.Context, p palette, flow *workspaceGitFlowState) {
+func (s *app) dismissWorkspaceGitFlow(flow *workspaceGitFlowState) {
+	if s.currentWorkspaceGitFlow() != flow {
+		return
+	}
+	s.workspaceUnit.cancelWorkspaceGitFlow()
+	s.refreshDesktop()
+}
+
+func (s *app) workspaceGitDialogBusy(flow *workspaceGitFlowState) bool {
+	flow.viewChanges().Get()
+	if s.shell != nil {
+		s.shell.changes.Get()
+	}
+	return s.busy || flow.Loading
+}
+
+func (s *app) renderSingleWorkspaceGitDialog(p palette, flow *workspaceGitFlowState) {
 	title := "提交"
 	if flow.Mode == workspaceGitModeCommitAndPush {
 		title = "提交并推送"
 	}
-	label(c, title, 17, p.text).FontWeight(600)
-	label(c, flow.Single.Name+" · "+flow.Single.Branch, 12, p.muted).SingleLine().Tooltip(flow.Single.Path)
+	label(title, 17, p.text).Style(style.FontWeight(600))
+	label(flow.Single.Name+" · "+s.workspaceDisplayBranch(flow.Single, flow.Single.Branch), 12, p.muted).Style(style.SingleLine(true)).Tooltip(flow.Single.Path)
 	key := workspaceGitUIKey(flow.Single.Path)
-	message := flow.Messages[key]
-	ui.TextArea(c.Key("workspace-git-single-message"), &message).Label("提交信息 "+flow.Single.Name).
-		OnChange(func() { flow.Messages[key] = message }).FillWidth().Height(86).Padding(10).Background(p.surface).Border(1, p.line).Radius(8)
-	s.renderWorkspaceGitPreviewState(c, p, flow, key)
-	ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-		if action(c, "workspace-git-preview-retry", "refresh", "重新读取预览", p, false) && !flow.Loading && !s.busy {
-			s.requestWorkspaceGitPreview()
-		}
-		if action(c, "workspace-git-single-cancel", "close", "取消", p, false) {
-			flow.Open = false
-			s.workspaceUnit.cancelWorkspaceGitFlow()
-		}
-		canSubmit := flow.PreviewLoaded && !flow.Loading && !s.busy && flow.Error == "" && strings.TrimSpace(message) != "" && hasWorkspaceGitPreview(flow, key)
-		button := ui.ButtonBase(c.Key("workspace-git-single-submit")).Row().Gap(7).Height(34).Padding(0, 16).Radius(20).Label("确认").Tooltip("确认")
-		button.Background(p.blue).Disabled(!canSubmit).Children(func() {
-			label(c, title, 13, p.surface).NoWrap()
-		})
-		if button.Clicked() && canSubmit {
-			s.submitWorkspaceGitFlow()
-		}
+	message := ui.NewSignal(flow.Messages[key])
+	ui.TextArea(message).Key("workspace-git-single-message").Label("提交信息 "+flow.Single.Name).
+		OnChange(func() { flow.Messages[key] = message.Peek() }).
+		Style(style.Width(style.Fill), style.Height(86), style.Padding(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8))
+	s.renderWorkspaceGitPreviewState(p, flow, key)
+	ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+		action("workspace-git-preview-retry", "refresh", "重新读取预览", p, false).
+			Disabled(func() bool { return s.workspaceGitDialogBusy(flow) }).
+			OnClick(s.requestWorkspaceGitPreview)
+		action("workspace-git-single-cancel", "close", "取消", p, false).
+			OnClick(func() { s.dismissWorkspaceGitFlow(flow) })
+		ui.ButtonBase().Key("workspace-git-single-submit").
+			Style(style.Direction(style.Horizontal), style.Gap(7), style.Height(34), style.Padding(0, 16), style.Radius(20), style.Background(p.blue)).
+			Label("确认").Tooltip("确认").
+			Disabled(func() bool {
+				if s.workspaceGitDialogBusy(flow) {
+					return true
+				}
+				return !flow.PreviewLoaded || flow.Error != "" || strings.TrimSpace(message.Get()) == "" || !hasWorkspaceGitPreview(flow, key)
+			}).
+			OnClick(s.submitWorkspaceGitFlow).
+			Children(func() { label(title, 13, p.surface).Style(style.NoWrap(true)) })
 	})
 }
 
-func (s *app) renderBatchWorkspaceGitDialog(c *ui.Context, p palette, flow *workspaceGitFlowState) {
+func (s *app) renderBatchWorkspaceGitDialog(p palette, flow *workspaceGitFlowState) {
 	title := workspaceGitModeTitle(flow.Mode)
-	label(c, title, 17, p.text).FontWeight(600)
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		label(c, "确认后仅预检并操作所选物理工作区。", 11, p.muted).Grow(1).Wrap()
-		if action(c, "workspace-git-select-all", "check", "全选", p, false) {
-			for _, item := range taskPhysicalGitWorkspaces(s.taskUnit.currentTask()) {
+	workspaces := taskPhysicalGitWorkspaces(s.taskUnit.currentTask())
+	changes := flow.viewChanges()
+	label(title, 17, p.text).Style(style.FontWeight(600))
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		label("确认后仅预检并操作所选物理工作区。", 11, p.muted).Style(style.Grow(1), style.Wrap(true))
+		action("workspace-git-select-all", "check", "全选", p, false).OnClick(func() {
+			for _, item := range workspaces {
 				flow.Selected[workspaceGitUIKey(item.Path)] = true
 			}
-		}
-		if action(c, "workspace-git-select-none", "close", "全不选", p, false) {
-			flow.Selected = make(map[string]bool)
+			flow.publish()
+		})
+		action("workspace-git-select-none", "close", "全不选", p, false).OnClick(func() {
+			clear(flow.Selected)
+			flow.publish()
+		})
+	})
+	ui.ScrollView().Style(style.Grow(1), style.MinHeight(150), style.Padding(2), style.Gap(8)).Children(func() {
+		for index, item := range workspaces {
+			s.renderWorkspaceGitBatchItem(p, flow, index, item)
 		}
 	})
-	workspaces := taskPhysicalGitWorkspaces(s.taskUnit.currentTask())
-	ui.Scroll(c).Grow(1).MinHeight(150).Padding(2).Gap(8).Children(func() {
-		for index, item := range workspaces {
-			key := workspaceGitUIKey(item.Path)
-			selected := flow.Selected[key]
-			preview, hasPreview := flow.Previews[key]
-			ui.Column(c).FillWidth().Padding(9, 10).Gap(6).Background(p.surface).Border(1, p.line).Radius(10).Children(func() {
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Checkbox(c.Key(fmt.Sprintf("workspace-git-select-%d", index)), &selected, "").Label("选择工作区 " + item.Name).
-						Disabled(s.busy).OnChange(func() { flow.Selected[key] = selected }).Shrink(0)
-					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-						name, module := s.workspaceNames(s.taskUnit.taskByID(flow.TaskID).groupID, item)
-						if module != "" && module != name {
-							name += " · " + module
-						}
-						label(c, name, 12, p.text).FontWeight(600).SingleLine()
-						branch := item.Branch
-						if health, ok := s.workspaceHealth(item.Path); ok && health.ActualBranch != nil && strings.TrimSpace(*health.ActualBranch) != "" {
-							branch = *health.ActualBranch
-						}
-						identity := branch
-						if strings.TrimSpace(item.PushRemote) != "" {
-							identity += " · " + item.PushRemote
-						}
-						identity += " · " + item.Path
-						label(c, identity, 10, p.muted).SingleLine().Tooltip(item.Path)
-					})
-					if selected {
-						s.renderWorkspaceGitDisposition(c, p, flow, key, hasPreview, preview)
+	s.renderWorkspaceGitPreviewState(p, flow, "")
+	if flow.Mode == workspaceGitModeCommitAndPush {
+		ui.Show(func() bool {
+			changes.Get()
+			return s.workspaceGitBatchOnlyPushes(flow)
+		}, func() {
+			ui.Box().Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(8), style.Background(p.selected)).Children(func() {
+				label("所选工作区都没有未提交文件；本次不会创建新提交，只会推送已有的未推送提交。", 11, p.blue).Style(style.Wrap(true))
+			})
+		})
+	}
+	ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+		action("workspace-git-batch-preview-retry", "refresh", "重新读取预览", p, false).
+			Disabled(func() bool { return s.workspaceGitDialogBusy(flow) }).
+			OnClick(s.requestWorkspaceGitPreview)
+		action("workspace-git-batch-cancel", "close", "取消", p, false).
+			OnClick(func() { s.dismissWorkspaceGitFlow(flow) })
+		ui.ButtonBase().Key("workspace-git-batch-submit").
+			Style(style.Direction(style.Horizontal), style.Gap(7), style.Height(34), style.Padding(0, 16), style.Radius(20), style.Background(p.blue)).
+			Label("确认执行").Tooltip("确认执行").
+			Disabled(func() bool {
+				return s.workspaceGitDialogBusy(flow) || !flow.PreviewLoaded || !s.workspaceGitBatchCanSubmit(flow, workspaces)
+			}).
+			OnClick(s.submitWorkspaceGitFlow).
+			Children(func() { label("确认执行", 13, p.surface).Style(style.NoWrap(true)) })
+	})
+}
+
+func (s *app) renderWorkspaceGitBatchItem(p palette, flow *workspaceGitFlowState, index int, item application.Workspace) {
+	key := workspaceGitUIKey(item.Path)
+	changes := flow.viewChanges()
+	selected := ui.NewSignal(flow.Selected[key])
+	ui.Watch(func() bool {
+		changes.Get()
+		return flow.Selected[key]
+	}, func(value, _ bool) { selected.Set(value) })
+
+	// Rebuild the readonly files and status only when the preview changes.
+	type previewView struct {
+		generation uint64
+		available  bool
+	}
+	preview := func() previewView {
+		changes.Get()
+		available := selected.Get() && hasWorkspaceGitPreview(flow, key)
+		return previewView{flow.PreviewGeneration, available}
+	}
+	ui.Column().Key(key).Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(6), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(10)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Checkbox(selected, "").Key(fmt.Sprintf("workspace-git-select-%d", index)).Label("选择工作区 " + item.Name).
+				Disabled(func() bool {
+					if s.shell != nil {
+						s.shell.changes.Get()
 					}
+					return s.busy
+				}).
+				OnChange(func() {
+					flow.Selected[key] = selected.Peek()
+					flow.publish()
+				}).Style(style.NoShrink(true))
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+				name, module := s.workspaceNames(s.taskUnit.taskByID(flow.TaskID).groupID, item)
+				if module != "" && module != name {
+					name += " · " + module
+				}
+				label(name, 12, p.text).Style(style.FontWeight(600), style.SingleLine(true))
+				ui.Text(func() string {
+					if s.shell != nil {
+						s.shell.changes.Get()
+					}
+					branch := item.Branch
+					if health, ok := s.workspaceHealth(item.Path); ok && health.ActualBranch != nil && strings.TrimSpace(*health.ActualBranch) != "" {
+						branch = *health.ActualBranch
+					}
+					remote := s.workspaceSoleRemote(item)
+					identity := displayGitBranch(branch, remote)
+					if strings.TrimSpace(item.PushRemote) != "" && item.PushRemote != remote {
+						identity += " · " + item.PushRemote
+					}
+					return identity + " · " + item.Path
+				}).Style(style.FontSize(10), style.TextColor(p.muted), style.SingleLine(true)).Tooltip(item.Path)
+			})
+			ui.Show(selected, func() {
+				ui.DynamicOn(preview, func(view previewView) {
+					s.renderWorkspaceGitDisposition(p, flow, view.available, flow.Previews[key])
 				})
-				if selected && hasPreview && flow.Mode != workspaceGitModePush && len(preview.Files) > 0 {
-					message := flow.Messages[key]
-					ui.TextArea(c.Key("workspace-git-message-"+fmt.Sprint(index)), &message).Label("提交信息 "+item.Name).
-						OnChange(func() { flow.Messages[key] = message }).FillWidth().Height(66).Padding(8).Placeholder("提交信息").Background(p.surface).Border(1, p.line).Radius(7)
-				}
-				if selected && hasPreview {
-					s.renderWorkspaceGitPreviewFiles(c, p, preview)
-				}
+			})
+		})
+		if flow.Mode != workspaceGitModePush {
+			ui.Show(func() bool { return preview().available && len(flow.Previews[key].Files) > 0 }, func() {
+				message := ui.NewSignal(flow.Messages[key])
+				ui.TextArea(message).
+					Placeholder("提交信息").Key(fmt.Sprintf("workspace-git-message-%d", index)).Label("提交信息 "+item.Name).
+					OnChange(func() {
+						flow.Messages[key] = message.Peek()
+						flow.publish()
+					}).Style(style.Width(style.Fill), style.Height(66), style.Padding(8), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(7))
 			})
 		}
-	})
-	s.renderWorkspaceGitPreviewState(c, p, flow, "")
-	if flow.Mode == workspaceGitModeCommitAndPush && s.workspaceGitBatchOnlyPushes(flow) {
-		ui.Box(c).FillWidth().Padding(8, 10).Radius(8).Background(p.selected).Children(func() {
-			label(c, "所选工作区都没有未提交文件；本次不会创建新提交，只会推送已有的未推送提交。", 11, p.blue).Wrap()
+		ui.DynamicOn(preview, func(view previewView) {
+			if view.available {
+				s.renderWorkspaceGitPreviewFiles(p, flow.Previews[key])
+			}
 		})
+	})
+}
+
+func (s *app) renderWorkspaceGitPreviewState(p palette, flow *workspaceGitFlowState, key string) {
+	type previewStatus struct {
+		loading, missing bool
+		err              string
 	}
-	ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-		if action(c, "workspace-git-batch-preview-retry", "refresh", "重新读取预览", p, false) && !flow.Loading && !s.busy {
-			s.requestWorkspaceGitPreview()
+	changes := flow.viewChanges()
+	ui.DynamicOn(func() previewStatus {
+		changes.Get()
+		missing := key != "" && flow.PreviewLoaded && !hasWorkspaceGitPreview(flow, key) && flow.Error == ""
+		return previewStatus{flow.Loading, missing, flow.Error}
+	}, func(state previewStatus) {
+		if state.loading {
+			message := "正在读取 Git 变更预览…"
+			if flow.Scope == "single" {
+				message = "正在读取变更预览…"
+			}
+			label(message, 11, p.muted)
 		}
-		if action(c, "workspace-git-batch-cancel", "close", "取消", p, false) {
-			flow.Open = false
-			s.workspaceUnit.cancelWorkspaceGitFlow()
+		if state.err != "" {
+			ui.Box().Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(8), style.Background(p.amberBg)).Children(func() {
+				label(state.err, 11, p.amber).Style(style.Wrap(true))
+			})
 		}
-		canSubmit := s.workspaceGitBatchCanSubmit(flow, workspaces) && !flow.Loading && !s.busy && flow.PreviewLoaded
-		button := ui.ButtonBase(c.Key("workspace-git-batch-submit")).Row().Gap(7).Height(34).Padding(0, 16).Radius(20).Label("确认执行").Tooltip("确认执行").Disabled(!canSubmit)
-		button.Background(p.blue).Children(func() { label(c, "确认执行", 13, p.surface).NoWrap() })
-		if button.Clicked() && canSubmit {
-			s.submitWorkspaceGitFlow()
+		if state.missing {
+			label("预览中没有返回当前工作区。", 11, p.amber).Style(style.Wrap(true))
 		}
 	})
 }
 
-func (s *app) renderWorkspaceGitPreviewState(c *ui.Context, p palette, flow *workspaceGitFlowState, key string) {
-	if flow.Loading {
-		message := "正在读取 Git 变更预览…"
-		if flow.Scope == "single" {
-			message = "正在读取变更预览…"
-		}
-		label(c, message, 11, p.muted)
-	}
-	if flow.Error != "" {
-		ui.Box(c).FillWidth().Padding(8, 10).Radius(8).Background(p.amberBg).Children(func() {
-			label(c, flow.Error, 11, p.amber).Wrap()
-		})
-	}
-	if key != "" && flow.PreviewLoaded {
-		if _, ok := flow.Previews[key]; !ok && flow.Error == "" {
-			label(c, "预览中没有返回当前工作区。", 11, p.amber).Wrap()
-		}
-	}
-}
-
-func (s *app) renderWorkspaceGitDisposition(c *ui.Context, p palette, flow *workspaceGitFlowState, key string, hasPreview bool, preview workspace.WorkspaceGitChangePreview) {
+func (s *app) renderWorkspaceGitDisposition(p palette, flow *workspaceGitFlowState, hasPreview bool, preview workspace.WorkspaceGitChangePreview) {
 	if !hasPreview {
-		label(c, "正在确认变更", 10, p.muted).SingleLine()
+		label("正在确认变更", 10, p.muted).Style(style.SingleLine(true))
 		return
 	}
 	if flow.Mode == workspaceGitModePush {
@@ -509,40 +616,41 @@ func (s *app) renderWorkspaceGitDisposition(c *ui.Context, p palette, flow *work
 	if flow.Mode == workspaceGitModeCommitAndPush {
 		text = "无本地变更，仅推送已有提交"
 	}
-	label(c, text, 10, p.muted).SingleLine()
+	label(text, 10, p.muted).Style(style.SingleLine(true))
 }
 
-func (s *app) renderWorkspaceGitPreviewFiles(c *ui.Context, p palette, preview workspace.WorkspaceGitChangePreview) {
-	label(c, fmt.Sprintf("变更文件 %d 个", len(preview.Files)), 10, p.muted)
-	ui.Column(c).FillWidth().Gap(2).Children(func() {
+func (s *app) renderWorkspaceGitPreviewFiles(p palette, preview workspace.WorkspaceGitChangePreview) {
+	label(fmt.Sprintf("变更文件 %d 个", len(preview.Files)), 10, p.muted)
+	ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 		limit := min(20, len(preview.Files))
 		for _, file := range preview.Files[:limit] {
-			label(c, file, 10, p.muted).SingleLine().Tooltip(file).Selectable()
+			label(file, 10, p.muted).Style(style.SingleLine(true)).Tooltip(file).Selectable()
 		}
 		if len(preview.Files) > limit {
-			label(c, fmt.Sprintf("…还有 %d 个", len(preview.Files)-limit), 10, p.muted)
+			label(fmt.Sprintf("…还有 %d 个", len(preview.Files)-limit), 10, p.muted)
 		}
 	})
 	if strings.TrimSpace(preview.DiffStat) != "" {
-		ui.TextArea(c.Key("workspace-git-diffstat-"+workspaceGitUIKey(preview.WorkspacePath)), &preview.DiffStat).FillWidth().Height(48).Padding(6).Font("Consolas, monospace").FontSize(10).ReadOnly(true).Background(p.soft).Border(1, p.line).Radius(7)
+		ui.TextArea(ui.NewSignal(preview.DiffStat)).Key("workspace-git-diffstat-"+workspaceGitUIKey(preview.WorkspacePath)).
+			Style(style.Width(style.Fill), style.Height(48), style.Padding(6), style.Font("Consolas, monospace"), style.FontSize(10), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(7)).ReadOnly(true)
 	}
 }
 
-func (s *app) renderBatchWorkspaceGitResult(c *ui.Context, p palette, flow *workspaceGitFlowState) {
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		icon(c, "git", 18, p.blue)
-		label(c, "批量 Git 操作结果", 17, p.text).FontWeight(600).Grow(1)
-		if iconButton(c, "workspace-git-result-close", "close", "关闭", p).Clicked() {
-			flow.ResultOpen = false
-			s.workspaceUnit.cancelWorkspaceGitFlow()
-		}
+func (s *app) renderBatchWorkspaceGitResult(p palette, flow *workspaceGitFlowState) {
+	c := ui.Current()
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		icon("git", 18, p.blue)
+		label("批量 Git 操作结果", 17, p.text).Style(style.FontWeight(600), style.Grow(1))
+		iconButton("workspace-git-result-close", "close", "关闭", p).OnClick(func() {
+			s.dismissWorkspaceGitFlow(flow)
+		})
 	})
 	if flow.Result == nil || len(flow.Result.Items) == 0 {
-		ui.Column(c).Grow(1).FillWidth().Center().Background(p.soft).Radius(9).Children(func() {
-			label(c, "没有返回工作区结果。", 12, p.muted)
+		ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Background(p.soft), style.Radius(9)).Children(func() {
+			label("没有返回工作区结果。", 12, p.muted)
 		})
 	} else {
-		ui.Scroll(c).Grow(1).MinHeight(160).Padding(8).Gap(8).Background(p.soft).Radius(9).Children(func() {
+		ui.ScrollView().Style(style.Grow(1), style.MinHeight(160), style.Padding(8), style.Gap(8), style.Background(p.soft), style.Radius(9)).Children(func() {
 			for index, item := range flow.Result.Items {
 				failed := item.CommitState == workspace.WorkspaceGitFailed || item.PushState == workspace.WorkspaceGitFailed
 				skipped := item.CommitState == workspace.WorkspaceGitSkipped && item.PushState == workspace.WorkspaceGitNotRun
@@ -552,49 +660,43 @@ func (s *app) renderBatchWorkspaceGitResult(c *ui.Context, p palette, flow *work
 				} else if skipped {
 					stateText, color = "已跳过", p.muted
 				}
-				ui.Column(c).FillWidth().Padding(9, 10).Gap(4).Background(p.surface).Border(1, p.line).Radius(9).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						label(c, firstNonEmpty(item.ServiceName, filepath.Base(item.WorkspacePath)), 12, p.text).FontWeight(600).Grow(1).SingleLine()
-						label(c, stateText, 10, color).NoWrap()
+				ui.Column().Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(4), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(9)).Children(func() {
+					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+						label(firstNonEmpty(item.ServiceName, filepath.Base(item.WorkspacePath)), 12, p.text).Style(style.FontWeight(600), style.Grow(1), style.SingleLine(true))
+						label(stateText, 10, color).Style(style.NoWrap(true))
 					})
-					label(c, item.Branch, 10, p.muted).SingleLine()
+					label(item.Branch, 10, p.muted).Style(style.SingleLine(true))
 					if item.Message != "" {
-						label(c, item.Message, 11, color).Wrap().Selectable()
+						label(item.Message, 11, color).Style(style.Wrap(true)).Selectable()
 					}
-					if failed && action(c, fmt.Sprintf("workspace-git-open-failed-%d", index), "folder", "打开失败工作区", p, false) {
-						s.act("system.reveal", flow.TaskID, "", "", item.WorkspacePath, "", nil)
+					if failed {
+						action(fmt.Sprintf("workspace-git-open-failed-%d", index), "folder", "打开失败工作区", p, false).
+							OnClick(func() { s.act("system.reveal", flow.TaskID, "", "", item.WorkspacePath, "", nil) })
 					}
 				})
 			}
 		})
 	}
-	ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-		if action(c, "workspace-git-copy-results", "copy", "复制全部结果", p, false) {
-			s.copyTextToClipboard(c.Services(), workspaceGitBatchResultText(flow.Result), "Git 操作结果已复制")
-		}
+	ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+		action("workspace-git-copy-results", "copy", "复制全部结果", p, false).OnClick(func() {
+			s.copyTextToClipboard(c, workspaceGitBatchResultText(flow.Result), "Git 操作结果已复制")
+		})
 		if len(workspaceGitFailedPaths(flow.Result)) > 0 {
-			if action(c, "workspace-git-retry-failed", "refresh", "仅重试失败项", p, false) {
+			action("workspace-git-retry-failed", "refresh", "仅重试失败项", p, false).OnClick(func() {
 				failed := workspaceGitFailedPaths(flow.Result)
-				mode := flow.Mode
-				messages := make(map[string]string, len(flow.Messages))
-				for key, value := range flow.Messages {
-					messages[key] = value
-				}
 				task := s.taskUnit.currentTask()
-				s.openWorkspaceGitBatch(task, mode, failed)
-				if retry := s.currentWorkspaceGitFlow(); retry != nil {
-					for key, value := range messages {
+				s.openWorkspaceGitBatch(task, flow.Mode, failed)
+				if retry := s.currentWorkspaceGitFlow(); retry != nil && retry != flow {
+					for key, value := range flow.Messages {
 						if _, exists := retry.Messages[key]; exists {
 							retry.Messages[key] = value
 						}
 					}
 				}
-			}
+			})
 		}
-		if action(c, "workspace-git-result-dismiss", "close", "关闭", p, true) {
-			flow.ResultOpen = false
-			s.workspaceUnit.cancelWorkspaceGitFlow()
-		}
+		action("workspace-git-result-dismiss", "close", "关闭", p, true).
+			OnClick(func() { s.dismissWorkspaceGitFlow(flow) })
 	})
 }
 

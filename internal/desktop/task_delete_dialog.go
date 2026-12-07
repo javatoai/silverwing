@@ -11,6 +11,7 @@ import (
 	"silverwing-go/internal/systemtrash"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -50,6 +51,7 @@ func (s *app) openTaskDeleteDialog(t task) {
 }
 
 func (s *app) requestTaskDeleteRisks() {
+	defer s.refreshDesktop()
 	state := s.taskUnit.state.taskDeleteDialog
 	if state == nil || !state.Open || state.Submitting {
 		return
@@ -85,9 +87,7 @@ func (s *app) closeTaskDeleteDialog() {
 	}
 	state.Open = false
 	s.taskUnit.state.taskDeleteDialog = nil
-	if s.win != nil {
-		s.win.Invalidate()
-	}
+	s.refreshDesktop()
 }
 
 // closeStaleTaskDeleteSubmission belongs to the action's request ID, so an old
@@ -291,6 +291,7 @@ func forceGuard(state *taskDeleteDialogState, confirmed bool) string {
 }
 
 func (s *app) confirmTaskDelete() {
+	defer s.refreshDesktop()
 	action, ok := s.taskDeleteConfirmationAction()
 	if !ok {
 		return
@@ -316,119 +317,183 @@ func (s *app) confirmTaskDelete() {
 	})
 }
 
-func (s *app) renderTaskDeleteDialog(c *ui.Context, p palette) {
-	s.observeTaskDeleteRiskJobs()
+func (s *app) renderTaskDeleteDialog(p palette) {
 	state := s.taskUnit.state.taskDeleteDialog
-	if state == nil {
+	if state == nil || !state.Open {
 		return
 	}
-	if !state.Open {
-		s.closeTaskDeleteDialog()
-		return
+	size := ui.Current().Size()
+	changed := s.desktopState().changes
+	open := ui.NewSignal(true)
+	externalClosed := s.lifecycleCheckboxValue(&state.ExternalWindowsClosed, changed)
+	deleteMaterials := s.lifecycleCheckboxValue(&state.DeleteMaterials, changed)
+	discardChanges := s.lifecycleCheckboxValue(&state.DiscardChanges, changed)
+	forceConfirmed := s.lifecycleCheckboxValue(&state.ForceConfirmed, changed)
+	working := func() bool { changed.Get(); return state.Loading || state.Submitting }
+	forceReview := func() bool { changed.Get(); return state.ForceReview }
+	setForceReview := func(on bool) {
+		if s.taskUnit.state.taskDeleteDialog == state && !working() {
+			state.ForceReview = on
+			state.ForceConfirmed = false
+			s.refreshDesktop()
+		}
 	}
-	ui.DialogBase(c.Key("task-delete-dialog"), &state.Open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.34))
-		width, height := c.Size()
-		panel.Width(maxFloat32(380, minFloat32(620, width-48))).MaxHeight(maxFloat32(300, minFloat32(640, height-32))).Padding(20).Gap(12).Background(p.surface).Border(1, p.line).Radius(16)
-		panel.Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				icon(c, "delete", 18, p.danger)
-				label(c, "删除任务", 17, p.text).FontWeight(600).Grow(1)
+	height := func() float32 { return max(1, min(640, size.Get().Height-32)) }
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		lifecyclePanel(p, backdrop, panel, "task-delete-dialog",
+			func() style.Length { return style.Px(max(1, min(620, size.Get().Width-48))) },
+			func() style.Length { return style.Px(height()) },
+		)
+		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			icon("delete", 18, p.danger)
+			label("删除任务", 17, p.text).Style(style.FontWeight(600), style.Grow(1))
+		})
+		ui.ScrollView().Style(
+			style.Width(style.Fill), style.MinHeight(0),
+			style.MaxHeight(func() style.Length { return style.Px(max(1, height()-106)) }),
+			style.Gap(12),
+		).Children(func() {
+			label(fmt.Sprintf("“%s”的任务目录和工作区文件将移入系统%s。独立资料按下方选项处理，本地和远程分支保留。", state.FolderName, systemtrash.Label()), 12, p.text).Style(style.Wrap(true))
+			ui.Box().Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(9), style.Background(p.amberBg), style.BorderWidth(1), style.BorderColor(p.line)).Children(func() {
+				label("删除前请确认已关闭：Codex 中关联的项目或任务、IDE 中打开的此任务或工作区窗口，以及文件管理器中打开的任务目录。它们可能占用文件，导致删除失败。silverwing 不会自动关闭这些外部窗口。", 11, p.danger).Style(style.Wrap(true))
 			})
-			label(c, fmt.Sprintf("“%s”的任务目录和工作区文件将移入系统%s。独立资料按下方选项处理，本地和远程分支保留。", state.FolderName, systemtrash.Label()), 12, p.text).Wrap()
-			ui.Box(c).FillWidth().Padding(10, 12).Radius(9).Background(p.amberBg).Border(1, p.line).Children(func() {
-				label(c, "删除前请确认已关闭：Codex 中关联的项目或任务、IDE 中打开的此任务或工作区窗口，以及文件管理器中打开的任务目录。它们可能占用文件，导致删除失败。silverwing 不会自动关闭这些外部窗口。", 11, p.danger).Wrap()
+			ui.Checkbox(externalClosed, "我已关闭上述 Codex 项目、IDE 窗口和文件夹").Key("task-delete-external-windows").Style(style.Width(style.Fill))
+			ui.Checkbox(deleteMaterials, "删除任务资料目录").Key("task-delete-materials").Style(style.Width(style.Fill)).Disabled(func() bool {
+				changed.Get()
+				return state.Loading || !state.Materials.CanDelete
 			})
-			ui.Checkbox(c.Key("task-delete-external-windows"), &state.ExternalWindowsClosed, "我已关闭上述 Codex 项目、IDE 窗口和文件夹").FillWidth()
-			ui.Checkbox(c.Key("task-delete-materials"), &state.DeleteMaterials, "删除任务资料目录").FillWidth().Disabled(state.Loading || !state.Materials.CanDelete)
-			if state.Materials.Root != "" {
-				label(c, state.Materials.Root, 11, p.muted).Wrap().Selectable()
-			}
-			if state.Materials.Reason != "" {
-				label(c, state.Materials.Reason, 11, p.muted).Wrap()
-			}
-			if state.Force.Reason != "" {
-				label(c, state.Force.Reason, 11, p.danger).Wrap().Selectable()
-			}
-			if state.Force.CanForce {
-				if !state.ForceReview {
-					if action(c, "task-delete-force-open", "delete", "强制删除…", p, false) && !state.Loading && !state.Submitting {
-						state.ForceReview = true
-						state.ForceConfirmed = false
-					}
-				} else {
-					ui.Scroll(c.Key("task-delete-force-review")).FillWidth().MinHeight(0).MaxHeight(maxFloat32(120, minFloat32(340, height-280))).Padding(10, 12).Gap(7).Radius(9).Background(p.amberBg).Border(1, p.line).Children(func() {
-						label(c, "确认后会将任务目录及以下工作区移入"+systemtrash.Label()+"。工作区登记会在回收后清理，本地与远程分支保留。", 11, p.danger).Wrap()
-						label(c, "任务目录："+firstNonEmpty(state.Force.TaskPath, state.TaskPath), 11, p.text).Wrap().Selectable()
-						label(c, "工作区路径", 11, p.text).FontWeight(600)
-						for _, path := range state.Force.Workspaces {
-							label(c, path, 11, p.text).Wrap().Selectable()
+			ui.DynamicOn(func() string { changed.Get(); return state.Materials.Root }, func(root string) {
+				if root != "" {
+					label(root, 11, p.muted).Style(style.Wrap(true)).Selectable()
+				}
+			})
+			ui.DynamicOn(func() string { changed.Get(); return state.Materials.Reason }, func(reason string) {
+				if reason != "" {
+					label(reason, 11, p.muted).Style(style.Wrap(true))
+				}
+			})
+			ui.DynamicOn(func() string { changed.Get(); return state.Force.Reason }, func(reason string) {
+				if reason != "" {
+					label(reason, 11, p.danger).Style(style.Wrap(true)).Selectable()
+				}
+			})
+			ui.Show(func() bool { changed.Get(); return state.Force.CanForce }, func() {
+				ui.Show(forceReview, func() {
+					renderTaskForceReview(p, state, forceConfirmed, working)
+				}, func() {
+					action("task-delete-force-open", "delete", "强制删除…", p, false).
+						Disabled(working).OnClick(func() { setForceReview(true) })
+				})
+			})
+			ui.Show(func() bool { changed.Get(); return state.Loading }, func() {
+				ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
+					ui.Spinner().Style(style.Width(15), style.Height(15), style.TextColor(p.blue)).Label("检查中")
+					ui.Text(func() string {
+						changed.Get()
+						if state.Submitting {
+							return "正在移入" + systemtrash.Label() + "…"
 						}
-						if len(state.Force.Risks) > 0 {
-							ui.Column(c.Key("task-delete-force-risks")).FillWidth().Gap(4).Children(func() {
-								label(c, "工作区风险", 11, p.danger).FontWeight(600)
-								for index, risk := range state.Force.Risks {
-									label(c, "• "+taskDeleteRiskSummary(risk, index), 11, p.danger).Wrap().Selectable()
-								}
-							})
-						}
-						ui.Checkbox(c.Key("task-delete-force-confirmed"), &state.ForceConfirmed, "我已核对路径和风险，确认将工作区及本地改动移入"+systemtrash.Label()).FillWidth().Disabled(state.Loading || state.Submitting)
+						return "正在检查 Git 状态…"
+					}).Style(style.FontSize(12), style.TextColor(p.muted))
+				})
+			})
+			ui.DynamicOn(func() string { changed.Get(); return state.Error }, func(message string) {
+				if message != "" {
+					ui.Column().Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(6), style.Radius(8), style.Background(p.amberBg)).Children(func() {
+						label("删除检查失败："+message, 12, p.danger).Style(style.Wrap(true)).Selectable()
+						action("task-delete-risk-retry", "refresh", "重新检查", p, false).Disabled(working).OnClick(s.requestTaskDeleteRisks)
 					})
 				}
-			}
-
-			if state.Loading {
-				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-					ui.Spinner(c).Size(15, 15).TextColor(p.blue).Label("检查中")
-					if state.Submitting {
-						label(c, "正在移入"+systemtrash.Label()+"…", 12, p.muted)
-					} else {
-						label(c, "正在检查 Git 状态…", 12, p.muted)
-					}
-				})
-			}
-			if state.Error != "" {
-				ui.Column(c).FillWidth().Padding(9, 10).Gap(6).Radius(8).Background(p.amberBg).Children(func() {
-					label(c, "删除检查失败："+state.Error, 12, p.danger).Wrap().Selectable()
-					if action(c, "task-delete-risk-retry", "refresh", "重新检查", p, false) && !state.Loading {
-						s.requestTaskDeleteRisks()
-					}
-				})
-			}
-			if len(state.Risks) > 0 && !state.ForceReview {
-				ui.Scroll(c).FillWidth().MaxHeight(180).Padding(9).Gap(5).Background(p.soft).Border(1, p.line).Radius(8).Children(func() {
+			})
+			ui.Show(func() bool { changed.Get(); return len(state.Risks) > 0 && !state.ForceReview }, func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(9), style.Gap(5), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8)).Children(func() {
 					for index, risk := range state.Risks {
-						label(c, "• "+taskDeleteRiskSummary(risk, index), 11, p.danger).Wrap().Selectable()
+						label("• "+taskDeleteRiskSummary(risk, index), 11, p.danger).Style(style.Wrap(true)).Selectable()
 					}
 				})
-			}
-			if s.taskDeleteNeedsDiscardAck() && !state.ForceReview {
-				ui.Checkbox(c.Key("task-delete-discard-risk"), &state.DiscardChanges, "确认将包含未提交改动的工作区移入"+systemtrash.Label()).FillWidth()
-			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if state.ForceReview && action(c, "task-delete-force-cancel", "close", "返回普通删除", p, false) && !state.Loading && !state.Submitting {
-					state.ForceReview = false
-					state.ForceConfirmed = false
-				}
-				if action(c, "task-delete-cancel", "close", "取消", p, false) {
-					s.closeTaskDeleteDialog()
-				}
-				_, canDelete := s.taskDeleteConfirmationAction()
-				confirmLabel := "移入" + systemtrash.Label()
-				if state.ForceReview {
-					confirmLabel = "确认强制删除"
-				}
-				button := ui.ButtonBase(c.Key("task-delete-confirm")).Row().Gap(7).Height(34).Padding(0, 16).Radius(20).Label(confirmLabel).Tooltip(confirmLabel).Disabled(!canDelete)
-				button.Background(p.danger).Children(func() {
-					icon(c, "delete", 16, ui.Hex("#FFFFFF"))
-					label(c, confirmLabel, 12, ui.Hex("#FFFFFF")).NoWrap()
-				})
-				if button.Clicked() && canDelete {
-					s.confirmTaskDelete()
-				}
+			})
+			ui.Show(func() bool { changed.Get(); return s.taskDeleteNeedsDiscardAck() && !state.ForceReview }, func() {
+				ui.Checkbox(discardChanges, "确认将包含未提交改动的工作区移入"+systemtrash.Label()).Key("task-delete-discard-risk").Style(style.Width(style.Fill))
 			})
 		})
+		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.NoShrink(true), style.Wrap(true)).Children(func() {
+			ui.Show(forceReview, func() {
+				action("task-delete-force-cancel", "close", "返回普通删除", p, false).
+					Disabled(working).OnClick(func() { setForceReview(false) })
+			})
+			action("task-delete-cancel", "close", "取消", p, false).AutoFocus().OnClick(func() { open.Set(false) })
+			confirmLabel := func() string {
+				if forceReview() {
+					return "确认强制删除"
+				}
+				return "移入" + systemtrash.Label()
+			}
+			lifecyclePrimary("task-delete-confirm", "delete", confirmLabel, p.danger, style.Hex("#FFFFFF")).Disabled(func() bool {
+				changed.Get()
+				_, ok := s.taskDeleteConfirmationAction()
+				return !ok
+			}).OnClick(s.confirmTaskDelete)
+		})
 	})
+	ui.Watch(open.Get, func(on, _ bool) {
+		if !on && s.taskUnit.state.taskDeleteDialog == state {
+			s.closeTaskDeleteDialog()
+		}
+	})
+}
+
+func renderTaskForceReview(p palette, state *taskDeleteDialogState, confirmed *ui.Signal[bool], working func() bool) {
+	ui.Column().Key("task-delete-force-review").Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(7), style.Radius(9), style.Background(p.amberBg), style.BorderWidth(1), style.BorderColor(p.line)).Children(func() {
+		label("确认后会将任务目录及以下工作区移入"+systemtrash.Label()+"。工作区登记会在回收后清理，本地与远程分支保留。", 11, p.danger).Style(style.Wrap(true))
+		label("任务目录："+firstNonEmpty(state.Force.TaskPath, state.TaskPath), 11, p.text).Style(style.Wrap(true)).Selectable()
+		label("工作区路径", 11, p.text).Style(style.FontWeight(600))
+		for _, path := range state.Force.Workspaces {
+			label(path, 11, p.text).Style(style.Wrap(true)).Selectable()
+		}
+		if len(state.Force.Risks) > 0 {
+			ui.Column().Key("task-delete-force-risks").Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+				label("工作区风险", 11, p.danger).Style(style.FontWeight(600))
+				for index, risk := range state.Force.Risks {
+					label("• "+taskDeleteRiskSummary(risk, index), 11, p.danger).Style(style.Wrap(true)).Selectable()
+				}
+			})
+		}
+		ui.Checkbox(confirmed, "我已核对路径和风险，确认将工作区及本地改动移入"+systemtrash.Label()).Key("task-delete-force-confirmed").Style(style.Width(style.Fill)).Disabled(working)
+	})
+}
+
+func lifecyclePanel(p palette, backdrop, panel ui.Element, key string, width, height func() style.Length) {
+	backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.34)))
+	panel.Key(key).Style(
+		style.Width(width), style.MaxHeight(height), style.Padding(20), style.Gap(12),
+		style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(16),
+	)
+}
+
+func lifecyclePrimary[V ui.StringValue](key, name string, text V, background, foreground style.Color) ui.Element {
+	return ui.ButtonBase().Key(key).Label(text).Tooltip(text).Style(
+		style.Direction(style.Horizontal), style.Gap(7), style.Height(34),
+		style.Padding(0, 16), style.Radius(20), style.Align(style.Center), style.Background(background),
+	).Children(func() {
+		icon(name, 16, foreground)
+		ui.Text(text).Style(style.FontSize(12), style.TextColor(foreground), style.NoWrap(true))
+	})
+}
+
+// The controller keeps the approval alongside its matching preview. Rechecks
+// clear that value, so the mounted checkbox follows both user and job updates.
+func (s *app) lifecycleCheckboxValue(value *bool, changed ui.Reader[uint64]) *ui.Signal[bool] {
+	checked := ui.NewSignal(*value)
+	ui.Watch(func() bool { changed.Get(); return *value }, func(current, _ bool) {
+		checked.Set(current)
+	})
+	ui.Watch(checked.Get, func(current, _ bool) {
+		if *value != current {
+			*value = current
+			s.refreshDesktop()
+		}
+	})
+	return checked
 }
 
 func taskDeleteRiskSummary(risk domain.DeleteRisk, index int) string {

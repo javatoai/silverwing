@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"silverwing-go/internal/application"
@@ -31,7 +32,7 @@ func (s *app) projectInstructionsConfigured() bool {
 }
 
 func (s *app) observeProjectInstructions() {
-	if s.projectInstructionsClosed || s.backend == nil || s.win == nil || s.win.IsDestroyed() {
+	if s.projectMaterials != nil || s.projectInstructionsClosed || s.backend == nil || s.win == nil || s.win.IsDestroyed() {
 		return
 	}
 	cfg, err := s.readCurrentAppConfig()
@@ -120,7 +121,7 @@ func (s *app) scheduleProjectInstructionsSync(view *projectInstructionsView) {
 	window := s.win
 	view.timer = time.AfterFunc(time.Duration(view.syncSettings.IntervalMinutes)*time.Minute, func() {
 		if view.ctx.Err() == nil && !window.IsDestroyed() {
-			window.Update(func() {
+			s.postDesktop(window, func() {
 				if view.timerGeneration == generation {
 					s.syncProjectInstructions(view, false)
 				}
@@ -139,7 +140,7 @@ func (s *app) projectInstructionsJob(view *projectInstructionsView, worker func(
 		if window.IsDestroyed() {
 			return
 		}
-		window.Update(func() {
+		s.postDesktop(window, func() {
 			if s.projectInstructionsCurrent(view) && apply != nil {
 				apply()
 			}
@@ -261,14 +262,14 @@ func (s *app) captureProjectInstructionsInput() bool {
 	return true
 }
 
-func (s *app) renderProjectInstructions(c *ui.Context, p palette) {
+func (s *app) renderProjectInstructions(p palette) {
 	view := s.projectInstructions
 	if !s.projectInstructionsCurrent(view) {
-		label(c, "正在准备项目资料…", 13, p.muted).Padding(16)
+		label("正在准备项目资料…", 13, p.muted).Style(style.Padding(16))
 		return
 	}
-	ui.Column(c.Key("project-instructions-browser:" + view.scope.Root + "\x00" + view.scope.Branch)).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-		view.browser.materials(c, p)
+	ui.Column().Key("project-instructions-browser:"+view.scope.Root+"\x00"+view.scope.Branch).Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0)).Children(func() {
+		view.browser.materials(p)
 	})
 }
 
@@ -279,7 +280,7 @@ func (s *app) retireProjectInstructions(view *projectInstructionsView) {
 	view.stop()
 	s.runProjectInstructionsWorker(func() {
 		if err := view.drain(); err != nil && s.win != nil && !s.win.IsDestroyed() {
-			s.win.Update(func() { s.lastError = err.Error() })
+			s.postDesktop(s.win, func() { s.lastError = err.Error() })
 		}
 	})
 }

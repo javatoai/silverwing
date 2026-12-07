@@ -71,7 +71,7 @@ func TestMarkdownCodeGapInMaterialsWritesOnlyOutsideFences(t *testing.T) {
 			if !found || gap.H < 12 {
 				t.Fatal("adjacent code cards do not expose a real, usable insertion row")
 			}
-			view.ClickAt(gap.X+min(float32(12), gap.W/2), gap.Y+gap.H/2)
+			view.ClickAt(ui.Point{X: gap.X + min(float32(12), gap.W/2), Y: gap.Y + gap.H/2})
 			if buffer.Version() != version || buffer.OriginalText() != text {
 				t.Fatal("focusing the virtual gap modified document bytes")
 			}

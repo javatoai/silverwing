@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -40,8 +41,27 @@ func readingObservationFixture(tb testing.TB) *app {
 }
 
 func TestReadingObservationSkipsUnchangedHistory(t *testing.T) {
+	// AllocsPerRun measures the whole process. Other desktop tests can leave
+	// native rendering callbacks active while this test measures the hot path.
+	const allocationProcess = "SILVERWING_READING_ALLOCATION_TEST"
+	if os.Getenv(allocationProcess) != "1" {
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		command := exec.CommandContext(t.Context(), executable, "-test.run=^TestReadingObservationSkipsUnchangedHistory$")
+		command.Env = append(os.Environ(), allocationProcess+"=1")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("isolated allocation check failed: %v\n%s", err, output)
+		}
+		return
+	}
+
 	s := readingObservationFixture(t)
 	s.setReadingZoom(125)
+	if err := s.readingSession.store.Flush(s.readingSession.cache); err != nil {
+		t.Fatal(err)
+	}
 	read := func() {
 		_ = s.readingMode()
 		_ = s.readingZoom()
@@ -81,12 +101,13 @@ func TestReadingObservationPersistsUIAndExplicitChanges(t *testing.T) {
 	}
 	binding := readingScrollBinding{
 		taskPath: normalizedReadingPath(s.taskUnit.state.tasks[0].path), root: normalizedReadingRoot(s.taskUnit.state.tasks[0].materialsPath),
-		document: "current.md", id: "markdown", state: &ui.ScrollState{Y: 100},
+		document: "current.md", id: "markdown", state: ui.NewScrollState(),
 	}
+	binding.restore(100)
 	session.scrollStates[readingScrollBindingKey(binding)] = binding
-	check("new scroll binding")
-	binding.state.Y = 250
-	check("native scrolling")
+	check("pending scroll restoration before layout")
+	binding.restore(250)
+	check("updated scroll request before layout")
 	s.materialsUnit.state.documentTabs = append(s.materialsUnit.state.documentTabs, filepath.Join(s.taskUnit.state.tasks[0].materialsPath, "second.md"))
 	check("document tabs")
 	s.materialsUnit.state.documentsCollapsed = true

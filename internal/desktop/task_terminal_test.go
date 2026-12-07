@@ -30,8 +30,8 @@ func (f *fakeTaskTerminal) Close() error {
 	f.once.Do(func() { close(f.done) })
 	return f.closeErr
 }
-func (f *fakeTaskTerminal) View(c *ui.Context) ui.Element {
-	return ui.Box(c).Focusable().Label("测试终端控制台")
+func (f *fakeTaskTerminal) View() ui.Element {
+	return ui.Box().Focusable().Label("测试终端控制台")
 }
 func (f *fakeTaskTerminal) exit(code int) {
 	f.code.Store(int32(code))
@@ -321,7 +321,7 @@ func TestTaskTerminalButtonsAndCompactTabLayout(t *testing.T) {
 		s, _ := taskTerminalFixture(t)
 		o := s.ensureTaskTerminalsCurrent()
 		awaitTaskTerminal(t, s, func() bool { return o.sessions[0].process != nil })
-		tester := ui.NewTester(func(c *ui.Context) { s.renderTaskTerminals(c, setTheme(c, dark)) }, 500, 320)
+		tester := ui.NewTester(func() { s.renderTaskTerminals(setTheme(dark)) }, 500, 320)
 		tester.Click("新建终端")
 		if len(o.sessions) != 2 || o.selected != o.sessions[1].id {
 			t.Fatal("plus did not create/select tab")
@@ -344,7 +344,7 @@ func TestTaskTerminalButtonsAndCompactTabLayout(t *testing.T) {
 			s.addTaskTerminal(o)
 		}
 		tester.Frame()
-		if o.scroll.MaxX <= 0 {
+		if o.scroll.MaxX() <= 0 {
 			t.Fatal("many tabs must scroll without squeezing console")
 		}
 		if bounds, ok := tester.Find("新建终端"); !ok || bounds.X+bounds.W > 500 || bounds.Y < 280 {
@@ -444,7 +444,7 @@ func TestTaskTerminalDeferredSpawnFailureRetriesSameTab(t *testing.T) {
 	if !session.failedStart() || session.process != failed {
 		t.Fatal("spawn failure must retain console output")
 	}
-	tester := ui.NewTester(func(c *ui.Context) { s.renderTaskTerminals(c, setTheme(c, false)) }, 600, 400)
+	tester := ui.NewTester(func() { s.renderTaskTerminals(setTheme(false)) }, 600, 400)
 	tester.Click("重试启动终端")
 	if len(o.sessions) != 1 || o.sessions[0] != session {
 		t.Fatal("retry must preserve tab identity")
@@ -457,5 +457,26 @@ func TestTaskTerminalDeferredSpawnFailureRetriesSameTab(t *testing.T) {
 	awaitTaskTerminal(t, s, func() bool { return session.exited })
 	if session.failedStart() {
 		t.Fatal("ordinary nonzero exit classified as spawn failure")
+	}
+}
+
+func TestTaskTerminalNaturalExitDoesNotRemountSelectedConsole(t *testing.T) {
+	s, _ := taskTerminalFixture(t)
+	owner := s.ensureTaskTerminalsCurrent()
+	s.addTaskTerminal(owner)
+	awaitTaskTerminal(t, s, func() bool {
+		return owner.sessions[0].process != nil && owner.sessions[1].process != nil
+	})
+	tester := ui.NewTester(func() { s.renderTaskTerminals(setTheme(false)) }, 600, 400)
+	before := owner.view.console
+	if !before.Valid() {
+		t.Fatal("selected console was not mounted")
+	}
+	background := owner.sessions[0]
+	background.process.(*fakeTaskTerminal).exit(0)
+	awaitTaskTerminal(t, s, func() bool { return background.exited })
+	tester.Frame()
+	if owner.view.console != before || !before.Valid() {
+		t.Fatal("completion of a background terminal remounted the selected console")
 	}
 }

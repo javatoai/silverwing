@@ -24,12 +24,19 @@ var (
 	clsidFileSaveDialog = guid("c0b4e2f3-ba21-4773-8dba-335ec946eb8b")
 	iidIFileSaveDialog  = guid("84bccd23-5fde-4cdb-aea4-af64b83d78ab")
 	iidIShellItem       = guid("43826d1e-e718-42ee-bc55-a1e261c37bfe")
+
+	iidIFileDialogEvents = guid("973510db-7d7f-452b-8975-74a85828d354")
+	iidIOleWindow        = guid("00000114-0000-0000-c000-000000000046")
+	clsidShellLibrary    = guid("d9b3211d-e57f-4426-aaef-30a806add397")
+	iidIShellLibrary     = guid("11a66efa-382e-451a-9234-1e0e12ef3085")
 )
 
 // IFileDialog (IModalWindow) and IFileOpenDialog vtable indices.
 const (
 	fdShow             = 3
 	fdSetFileTypes     = 4
+	fdAdvise           = 7
+	fdUnadvise         = 8
 	fdSetOptions       = 9
 	fdGetOptions       = 10
 	fdSetFolder        = 12
@@ -41,8 +48,15 @@ const (
 	fodGetResults      = 27
 
 	siGetDisplayName = 5
+	siGetAttributes  = 6
 	siaGetCount      = 7
 	siaGetItemAt     = 8
+
+	oleWindowGetWindow     = 3 // IOleWindow::GetWindow
+	slLoadLibraryFromItem  = 3 // IShellLibrary::LoadLibraryFromItem
+	slGetDefaultSaveFolder = 9 // IShellLibrary::GetDefaultSaveFolder
+	stgmRead               = 0
+	dsftDetect             = 1
 
 	fosOverwritePrompt  = 0x2
 	fosPickFolders      = 0x20
@@ -52,9 +66,9 @@ const (
 	fosFileMustExist    = 0x1000
 	fosForceShowHidden  = 0x10000000
 
-	sigdnFileSysPath    = 0x80058000
-	fileDialogCancelled = 0x800704c7
-	fileDialogNoPointer = 0x80004003
+	sigdnFileSysPath   = 0x80058000
+	sfgaoFileSystem    = 0x40000000
+	fileDialogCanceled = 0x800704c7
 )
 
 func ownerOf(pw platform.Window) uintptr {
@@ -71,40 +85,40 @@ func (d dialogs) ShowOpenDialog(parent platform.Window, o *platform.OpenDialogOp
 		return
 	}
 	defer release(dlg)
-	opts := uint32(fosForceFileSystem | fosPathMustExist)
-	if o.OpenDirectories {
-		opts |= fosPickFolders
-	} else {
-		opts |= fosFileMustExist
-	}
-	if o.Multiple {
-		opts |= fosAllowMultiselect
-	}
-	if o.ShowHiddenFiles {
-		opts |= fosForceShowHidden
-	}
-	if err := setupFileDialog(dlg, opts, o.Title, o.ButtonLabel, "", o.DefaultPath, o.Filters); err != nil {
+	current, err := dialogOptions(dlg)
+	if err != nil {
 		cb(nil, err)
 		return
 	}
-	paths, err := openDialogPaths(dlg, ownerOf(parent))
-	cb(paths, err)
+	if err := setupFileDialog(dlg, openDialogOptions(current, o), o.Title, o.ButtonLabel, "", o.DefaultPath, o.Filters); err != nil {
+		cb(nil, err)
+		return
+	}
+	unadvise := func() {}
+	if o.OpenDirectories {
+		unadvise = d.checkFolders(dlg)
+	}
+	hr := comCall(dlg, fdShow, ownerOf(parent))
+	unadvise()
+	if accepted, err := fileDialogShowResult(hr); !accepted {
+		cb(nil, err)
+		return
+	}
+	paths, err := chosenPaths(dlg)
+	cb(fileSystemPaths(paths), err)
 }
 
-func openDialogPaths(dlg, owner uintptr) ([]string, error) {
-	hr := comCall(dlg, fdShow, owner)
-	if uint32(hr) == fileDialogCancelled {
-		return nil, nil
-	}
-	if failed(hr) {
-		return nil, hresultError("IFileDialog.Show", hr)
-	}
+// chosenPaths returns the paths of the items chosen in an open dialog, ""
+// for those that have none, as This PC; a library, as Documents, has the
+// path of the folder it saves to. It works once the dialog closed and
+// during OnFileOk.
+func chosenPaths(dlg uintptr) ([]string, error) {
 	var items uintptr
 	if hr := comCall(dlg, fodGetResults, uintptr(unsafe.Pointer(&items))); failed(hr) {
 		return nil, hresultError("IFileOpenDialog.GetResults", hr)
 	}
 	if items == 0 {
-		return nil, hresultError("IFileOpenDialog.GetResults returned no items", fileDialogNoPointer)
+		return nil, hresultError("IFileOpenDialog.GetResults returned no items", ePointer)
 	}
 	defer release(items)
 	var n uint32
@@ -118,9 +132,9 @@ func openDialogPaths(dlg, owner uintptr) ([]string, error) {
 			return nil, hresultError("IShellItemArray.GetItemAt", hr)
 		}
 		if item == 0 {
-			return nil, hresultError("IShellItemArray.GetItemAt returned no item", fileDialogNoPointer)
+			return nil, hresultError("IShellItemArray.GetItemAt returned no item", ePointer)
 		}
-		path, err := itemPath(item)
+		path, err := chosenItemPath(item)
 		release(item)
 		if err != nil {
 			return nil, err
@@ -128,6 +142,174 @@ func openDialogPaths(dlg, owner uintptr) ([]string, error) {
 		paths = append(paths, path)
 	}
 	return paths, nil
+}
+
+func chosenItemPath(item uintptr) (string, error) {
+	path, err := readItemPath(item)
+	if err == nil {
+		return path, nil
+	}
+	if path := libraryFolder(item); path != "" {
+		return path, nil
+	}
+	// A virtual item such as This PC has no path. Let the folder picker
+	// refuse it, while surfacing read errors for actual filesystem items.
+	var attributes uint32
+	if hr := comCall(item, siGetAttributes, sfgaoFileSystem, uintptr(unsafe.Pointer(&attributes))); !failed(hr) && attributes&sfgaoFileSystem == 0 {
+		return "", nil
+	}
+	return "", err
+}
+
+// libraryFolder returns the path of the folder a library saves to, "" when
+// item is not a library or that folder has no path.
+func libraryFolder(item uintptr) string {
+	lib, err := coCreate(clsidShellLibrary, iidIShellLibrary)
+	if err != nil {
+		return ""
+	}
+	defer release(lib)
+	if failed(comCall(lib, slLoadLibraryFromItem, item, stgmRead)) {
+		return ""
+	}
+	var folder uintptr
+	if failed(comCall(lib, slGetDefaultSaveFolder, dsftDetect, uintptr(unsafe.Pointer(&iidIShellItem)), uintptr(unsafe.Pointer(&folder)))) || folder == 0 {
+		return ""
+	}
+	defer release(folder)
+	return itemPath(folder)
+}
+
+// refused reports whether a folder picker refuses the chosen paths
+// (chosenPaths): those of items that are not folders of the file system,
+// "", which it would close on without FOS_FORCEFILESYSTEM.
+func refused(paths []string) bool { return slices.Contains(paths, "") }
+
+// A folderCheck is the IFileDialogEvents of a folder picker. The picker
+// leaves out FOS_FORCEFILESYSTEM (openDialogOptions), with which Windows
+// refuses items that are not folders of the file system, as This PC, and
+// stays open: the check refuses them instead, in OnFileOk, and says why
+// in a message the picker owns. Its callbacks are created once, as for
+// drop targets, and it stays in folderChecks until its last release.
+// Main thread only.
+type folderCheck struct {
+	vtbl *[10]uintptr
+	refs int32
+	b    *Backend
+	dlg  uintptr // the IFileOpenDialog, which holds the check while advised
+}
+
+var (
+	folderCheckOnce sync.Once
+	folderCheckVtbl [10]uintptr
+	folderChecks    = map[uintptr]*folderCheck{}
+)
+
+func initFolderCheck() {
+	ok := syscall.NewCallback(func(this, a, b uintptr) uintptr { return sOK })
+	notImpl := syscall.NewCallback(func(this, a, b, c uintptr) uintptr { return eNotImpl })
+	folderCheckVtbl = [10]uintptr{
+		syscall.NewCallback(func(this, riid, out uintptr) uintptr {
+			if iid := *(*GUID)(native(riid)); iid != iidIUnknown && iid != iidIFileDialogEvents {
+				*(*uintptr)(native(out)) = 0
+				return eNoInterface
+			}
+			*(*uintptr)(native(out)) = this
+			folderChecks[this].refs++
+			return sOK
+		}),
+		syscall.NewCallback(func(this uintptr) uintptr {
+			c := folderChecks[this]
+			c.refs++
+			return uintptr(c.refs)
+		}),
+		syscall.NewCallback(func(this uintptr) uintptr {
+			c := folderChecks[this]
+			if c.refs--; c.refs == 0 {
+				delete(folderChecks, this)
+			}
+			return uintptr(c.refs)
+		}),
+		// OnFileOk(dialog)
+		syscall.NewCallback(func(this, dlg uintptr) uintptr { return folderChecks[this].fileOk(dlg) }),
+		ok,      // OnFolderChanging(dialog, folder)
+		ok,      // OnFolderChange(dialog)
+		ok,      // OnSelectionChange(dialog)
+		notImpl, // OnShareViolation(dialog, item, response): the default response
+		ok,      // OnTypeChange(dialog)
+		notImpl, // OnOverwrite(dialog, item, response): the default response
+	}
+}
+
+// checkFolders makes the folder picker dlg refuse items that are not
+// folders of the file system (folderCheck), and returns the function that
+// stops it, to call once Show returned.
+func (d dialogs) checkFolders(dlg uintptr) (unadvise func()) {
+	folderCheckOnce.Do(initFolderCheck)
+	c := &folderCheck{vtbl: &folderCheckVtbl, refs: 1, b: d.b, dlg: dlg}
+	p := uintptr(unsafe.Pointer(c))
+	folderChecks[p] = c
+	defer release(p) // the dialog holds its own reference while advised
+	var cookie uint32
+	if failed(comCall(dlg, fdAdvise, p, uintptr(unsafe.Pointer(&cookie)))) {
+		return func() {}
+	}
+	return func() { comCall(dlg, fdUnadvise, uintptr(cookie)) }
+}
+
+// fileOk answers OnFileOk: S_FALSE, which keeps the dialog open, when an
+// item chosen is not a folder of the file system, after saying so in a
+// message the dialog owns.
+func (c *folderCheck) fileOk(dlg uintptr) uintptr {
+	paths, err := chosenPaths(c.dlg)
+	if err != nil || !refused(paths) {
+		return sOK
+	}
+	var owner uintptr
+	if w := queryInterface(dlg, &iidIOleWindow); w != 0 {
+		comCall(w, oleWindowGetWindow, uintptr(unsafe.Pointer(&owner)))
+		release(w)
+	}
+	tx := platform.CurrentTexts()
+	c.b.messageBox(owner, &platform.MessageBoxOptions{Type: "warning", Message: tx.NotAFolder, Buttons: []string{tx.OK}})
+	return sFalse
+}
+
+// openDialogOptions returns the options of an open dialog for o, from the
+// dialog's own (current). A folder picker leaves out FOS_FORCEFILESYSTEM,
+// also when it is a default: with it, leaving a folder without
+// subfolders on a WSL share (\\wsl.localhost\...) freezes the dialog,
+// and the app's window with it, for 25 s or more (#2024). Without it the
+// dialog would close on an item that is not a folder of the file system,
+// such as This PC: a folderCheck refuses those instead, and
+// fileSystemPaths drops any left.
+func openDialogOptions(current uint32, o *platform.OpenDialogOptions) uint32 {
+	opts := current | fosPathMustExist
+	if o.OpenDirectories {
+		opts = opts&^fosForceFileSystem | fosPickFolders
+	} else {
+		opts |= fosForceFileSystem | fosFileMustExist
+	}
+	if o.Multiple {
+		opts |= fosAllowMultiselect
+	}
+	if o.ShowHiddenFiles {
+		opts |= fosForceShowHidden
+	}
+	return opts
+}
+
+// fileSystemPaths keeps the chosen items' paths, leaving out the items
+// with none ("" from chosenPaths), and is nil when none remain, as when
+// the dialog is canceled.
+func fileSystemPaths(paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func (d dialogs) ShowSaveDialog(parent platform.Window, o *platform.SaveDialogOptions, cb func(string, error)) {
@@ -141,31 +323,41 @@ func (d dialogs) ShowSaveDialog(parent platform.Window, o *platform.SaveDialogOp
 	if o.ShowHiddenFiles {
 		opts |= fosForceShowHidden
 	}
-	if err := setupFileDialog(dlg, opts, o.Title, o.ButtonLabel, o.NameFieldLabel, o.DefaultPath, o.Filters); err != nil {
+	current, err := dialogOptions(dlg)
+	if err != nil {
 		cb("", err)
 		return
 	}
-	path, err := saveDialogPath(dlg, ownerOf(parent))
-	cb(path, err)
-}
-
-func saveDialogPath(dlg, owner uintptr) (string, error) {
-	hr := comCall(dlg, fdShow, owner)
-	if uint32(hr) == fileDialogCancelled {
-		return "", nil
+	if err := setupFileDialog(dlg, current|opts, o.Title, o.ButtonLabel, o.NameFieldLabel, o.DefaultPath, o.Filters); err != nil {
+		cb("", err)
+		return
 	}
-	if failed(hr) {
-		return "", hresultError("IFileDialog.Show", hr)
+	if accepted, err := fileDialogShowResult(comCall(dlg, fdShow, ownerOf(parent))); !accepted {
+		cb("", err)
+		return
 	}
 	var item uintptr
 	if hr := comCall(dlg, fdGetResult, uintptr(unsafe.Pointer(&item))); failed(hr) {
-		return "", hresultError("IFileDialog.GetResult", hr)
+		cb("", hresultError("IFileDialog.GetResult", hr))
+		return
 	}
 	if item == 0 {
-		return "", hresultError("IFileDialog.GetResult returned no item", fileDialogNoPointer)
+		cb("", hresultError("IFileDialog.GetResult returned no item", ePointer))
+		return
 	}
 	defer release(item)
-	return itemPath(item)
+	path, err := readItemPath(item)
+	cb(path, err)
+}
+
+func fileDialogShowResult(hr uintptr) (bool, error) {
+	if uint32(hr) == fileDialogCanceled {
+		return false, nil
+	}
+	if failed(hr) {
+		return false, hresultError("IFileDialog.Show", hr)
+	}
+	return true, nil
 }
 
 func createFileDialog(clsid, iid *GUID) (uintptr, error) {
@@ -175,17 +367,24 @@ func createFileDialog(clsid, iid *GUID) (uintptr, error) {
 		return 0, hresultError("CoCreateInstance(IFileDialog)", hr)
 	}
 	if dlg == 0 {
-		return 0, hresultError("CoCreateInstance(IFileDialog) returned no dialog", fileDialogNoPointer)
+		return 0, hresultError("CoCreateInstance(IFileDialog) returned no dialog", ePointer)
 	}
 	return dlg, nil
 }
 
-func setupFileDialog(dlg uintptr, opts uint32, title, button, nameLabel, defaultPath string, filters []platform.FileFilter) error {
-	var current uint32
-	if hr := comCall(dlg, fdGetOptions, uintptr(unsafe.Pointer(&current))); failed(hr) {
-		return hresultError("IFileDialog.GetOptions", hr)
+// dialogOptions returns the options a dialog has, its defaults until set.
+func dialogOptions(dlg uintptr) (uint32, error) {
+	var opts uint32
+	if hr := comCall(dlg, fdGetOptions, uintptr(unsafe.Pointer(&opts))); failed(hr) {
+		return 0, hresultError("IFileDialog.GetOptions", hr)
 	}
-	if hr := comCall(dlg, fdSetOptions, uintptr(current|opts)); failed(hr) {
+	return opts, nil
+}
+
+// setupFileDialog sets a dialog's options (all of them: start from
+// dialogOptions), its labels, folder and filters.
+func setupFileDialog(dlg uintptr, opts uint32, title, button, nameLabel, defaultPath string, filters []platform.FileFilter) error {
+	if hr := comCall(dlg, fdSetOptions, uintptr(opts)); failed(hr) {
 		return hresultError("IFileDialog.SetOptions", hr)
 	}
 	if title != "" {
@@ -209,9 +408,8 @@ func setupFileDialog(dlg uintptr, opts uint32, title, button, nameLabel, default
 			dir, name = filepath.Dir(defaultPath), filepath.Base(defaultPath)
 		}
 		var folder uintptr
-		hr, _, _ := procSHCreateItemFromParsingName.Call(uintptr(unsafe.Pointer(u16(dir))), 0, uintptr(unsafe.Pointer(&iidIShellItem)), uintptr(unsafe.Pointer(&folder)))
 		// An unavailable initial folder is optional; the user can choose another.
-		if !failed(hr) && folder != 0 {
+		if hr, _, _ := procSHCreateItemFromParsingName.Call(uintptr(unsafe.Pointer(u16(dir))), 0, uintptr(unsafe.Pointer(&iidIShellItem)), uintptr(unsafe.Pointer(&folder))); !failed(hr) && folder != 0 {
 			hr = comCall(dlg, fdSetFolder, folder)
 			release(folder)
 			if failed(hr) {
@@ -260,17 +458,22 @@ func setupFileDialog(dlg uintptr, opts uint32, title, button, nameLabel, default
 	return nil
 }
 
-func itemPath(item uintptr) (string, error) {
+func itemPath(item uintptr) string {
+	path, _ := readItemPath(item)
+	return path
+}
+
+func readItemPath(item uintptr) (string, error) {
 	var p uintptr
 	if hr := comCall(item, siGetDisplayName, sigdnFileSysPath, uintptr(unsafe.Pointer(&p))); failed(hr) {
 		return "", hresultError("IShellItem.GetDisplayName", hr)
 	}
 	if p == 0 {
-		return "", hresultError("IShellItem.GetDisplayName returned no path", fileDialogNoPointer)
+		return "", hresultError("IShellItem.GetDisplayName returned no path", ePointer)
 	}
 	path := takeWstr(p)
 	if path == "" {
-		return "", hresultError("IShellItem.GetDisplayName returned an empty path", 0x80004005)
+		return "", hresultError("IShellItem.GetDisplayName returned an empty path", eFail)
 	}
 	return path, nil
 }

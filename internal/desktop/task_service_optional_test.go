@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -23,6 +24,7 @@ func TestServiceOptionalCreationValidationAndLayout(t *testing.T) {
 				form.draft.Branch = ""
 				form.draft.MetadataHint = nil
 				form.config.Services = nil
+				tester.Publish()
 				tester.Frame()
 				if message, _ := s.taskCreationValidationFailure(); message != "" {
 					t.Fatal(message)
@@ -56,6 +58,7 @@ func TestServiceOptionalCreationValidationAndLayout(t *testing.T) {
 				}
 				form.services = map[string]bool{}
 				form.draft.Branch = ""
+				tester.Publish()
 				tester.Frame()
 				captureTaskCreationLeft(t, tester, fmt.Sprintf("no-services-%d-dark-%t", width, dark))
 			})
@@ -174,8 +177,10 @@ func TestTaskOpenToolsSettingsCard(t *testing.T) {
 		{ID: "cursor", DisplayName: "Cursor", Available: true},
 	}
 	state.workspaceToolsLoaded = true
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.settingsWorkspaceTools(c, setTheme(c, false)) })
+	s.settingsUnit.state.settingsLoaded = s.snapshot.Home + "\x00" + s.settingsUnit.state.settingsTab + "/" + s.settingsContentKey()
+	tester := ui.NewTester(func() {
+		s.mountSettingsView()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.settingsWorkspaceTools(setTheme(false)) })
 	}, 960, 760)
 	if !tester.HasText("任务打开工具") || !tester.HasText("启用 Codex") || tester.HasText("启用 Cursor") || tester.HasText("Cursor") {
 		t.Fatalf("unexpected workspace tool settings: %v", tester.Texts())
@@ -189,6 +194,7 @@ func TestTaskOpenToolsSettingsCard(t *testing.T) {
 	}
 	configureTaskOpenTools(t, s, []string{})
 	state.workspaceToolsScope = s.settingsExtensionCurrentScope()
+	s.publishSettingsView()
 	tester.Frame()
 	control, hasControl = tester.AccessByRole(ui.RoleSwitch, "自动发送首条消息")
 	editor, hasEditor = tester.AccessByRole(ui.RoleTextField, "首条消息")
@@ -197,6 +203,7 @@ func TestTaskOpenToolsSettingsCard(t *testing.T) {
 	}
 	configureTaskOpenTools(t, s, []string{"codex"})
 	state.workspaceToolsScope = s.settingsExtensionCurrentScope()
+	s.publishSettingsView()
 	tester.Frame()
 	if err := tester.Click("首条消息"); err != nil {
 		t.Fatal(err)
@@ -228,7 +235,9 @@ func TestServiceOptionalDetailAndToolSettingsLayout(t *testing.T) {
 				s, _ := taskMenuFixture(t)
 				configureTaskOpenTools(t, s, []string{"codex", "cursor"})
 				s.taskUnit.state.tasks[0].workspaces = nil
-				detail := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { s.taskDetails(c, setTheme(c, dark)) }) }, width, 800)
+				detail := ui.NewTester(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.taskDetails(setTheme(dark)) })
+				}, float32(width), 800)
 				if !detail.HasText("暂未关联服务") || detail.HasText("查看分支信息") {
 					t.Fatal("no-service details expose Git controls")
 				}
@@ -238,9 +247,9 @@ func TestServiceOptionalDetailAndToolSettingsLayout(t *testing.T) {
 				state.workspaceToolsScope = s.settingsExtensionCurrentScope()
 				state.workspaceTools = []taskCreationWorkspaceToolOption{{ID: "codex", DisplayName: "Codex", Available: true}}
 				state.workspaceToolsLoaded = true
-				settings := ui.NewTester(func(c *ui.Context) {
-					ui.Scroll(c).Fill().Padding(20).Gap(16).Children(func() { s.settingsTaskCreation(c, setTheme(c, dark)) })
-				}, width, 800)
+				settings := ui.NewTester(func() {
+					ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(16)).Children(func() { s.settingsTaskCreation(setTheme(dark)) })
+				}, float32(width), 800)
 				for _, name := range []string{"任务打开工具", "创建后打开 Codex", "自动发送首条消息", "首条消息"} {
 					bounds, found := settings.Find(name)
 					if !found || bounds.X < 0 || bounds.X+bounds.W > float32(width) {
@@ -249,12 +258,11 @@ func TestServiceOptionalDetailAndToolSettingsLayout(t *testing.T) {
 				}
 				captureDesktopTestFrame(t, settings, fmt.Sprintf("task-tool-settings-%d-dark-%t", width, dark))
 				s.page = "tasks"
-				menu := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.MenuScope(c, "task-tools-layout")
-					ui.Column(c).Fill().Children(func() { s.taskIndex(c, p) })
-					ui.ThemedMenus(c, "task-tools-layout")
-				}, width, 800)
+				menu := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.Current().SetMenuPresentation(ui.PopoverMenus)
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.taskIndex(p) })
+				}, float32(width), 800)
 				if err := menu.RightClick(s.taskUnit.state.tasks[1].title); err != nil {
 					t.Fatal(err)
 				}
@@ -280,8 +288,8 @@ func TestTaskDetailHidesRetiredWorkspaceToolLaunch(t *testing.T) {
 		{ToolID: "cursor", Status: domain.WorkspaceToolFailed},
 		{ToolID: "codex", Status: domain.WorkspaceToolFailed},
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.taskWorkspaceDetail(c, setTheme(c, false)) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.taskWorkspaceDetail(setTheme(false)) })
 	}, 960, 760)
 	if tester.HasText("工作区工具 · cursor") || !tester.HasText("工作区工具 · codex") {
 		t.Fatalf("unexpected launch history: %v", tester.Texts())

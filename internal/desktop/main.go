@@ -94,7 +94,6 @@ func Run(backend application.Backend, opts Options) error {
 	mygo.App.SetPath(mygo.PathResources, buildinfo.ResourceRoot(executable))
 
 	captureFrame := &captureFrameState{}
-	updateHealthReported := false
 	mygo.App.WhenReady(func() {
 		s.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:     buildinfo.ProductName,
@@ -103,24 +102,14 @@ func Run(backend application.Backend, opts Options) error {
 			Maximized: opts.CapturePath == "" && !explicitWindowSize && s.desktopPreferences.store != nil && s.desktopPreferences.value.Maximized,
 			MinWidth:  960,
 			MinHeight: 760,
-			Content: ui.View(func(c *ui.Context) {
-				s.view(c)
-				if !updateHealthReported && !s.loading && s.snapshot.Home == opts.Home && opts.UpdateHealthPath != "" && s.win != nil {
-					width, height := c.Size()
-					if width > 0 && height > 0 {
-						updateHealthReported = true
-						go func() {
-							if err := native.Acknowledge(opts.Home, opts.UpdateHealthPath, opts.UpdateHealthToken); err != nil {
-								log.Print(err)
-							}
-						}()
-					}
+			Content: ui.View(func() {
+				c := ui.Current()
+				s.view()
+				if opts.UpdateHealthPath != "" {
+					s.bindUpdateHealth(c, opts)
 				}
-				s.observeDesktopPreferences()
-				s.observeReadingSession()
 				if opts.CapturePath != "" {
-					width, height := c.Size()
-					captureFrame.ready = width > 0 && height > 0 && s.captureReady()
+					s.bindCaptureReadiness(c, captureFrame)
 				}
 			}),
 		})
@@ -133,12 +122,14 @@ func Run(backend application.Backend, opts Options) error {
 		}
 		s.win.OnClosed(s.stopDesktopFeatures)
 		s.win.OnFocus(func() {
-			s.onMaterialsWindowFocused()
-			if pane := s.visibleProjectMaterials(); pane != nil {
-				pane.onMaterialsWindowFocused()
-			}
-			s.onRequirementWindowFocused()
-			s.onMeegleProjectPickerWindowFocused()
+			s.postDesktop(s.win, func() {
+				s.onMaterialsWindowFocused()
+				if pane := s.visibleProjectMaterials(); pane != nil {
+					pane.onMaterialsWindowFocused()
+				}
+				s.onRequirementWindowFocused()
+				s.onMeegleProjectPickerWindowFocused()
+			})
 		})
 		s.win.OnResize(s.recordDesktopWindowBounds)
 		s.win.OnMaximize(s.recordDesktopWindowBounds)
@@ -167,7 +158,7 @@ func (s *app) loadInitialSnapshot() {
 	if s.win == nil {
 		return
 	}
-	s.win.Update(func() {
+	s.postDesktop(s.win, func() {
 		s.loading = false
 		if err != nil {
 			s.lastError = err.Error()
@@ -187,14 +178,51 @@ func validPage(page string) bool {
 	}
 }
 
-// Only the UI thread reads or writes this state. CapturePage reuses MyGO's last
-// scene, so readiness must include a frame built after asynchronous reads settle.
+func (s *app) bindUpdateHealth(c *ui.Context, opts Options) {
+	reported := false
+	size := c.Size()
+	ui.Watch(func() bool {
+		frame := size.Get()
+		readiness := s.desktopState().readiness.Get()
+		return frame.Width > 0 && frame.Height > 0 && !readiness.loading && readiness.home == opts.Home
+	}, func(ready, _ bool) {
+		if !ready || reported {
+			return
+		}
+		reported = true
+		go func() {
+			if err := native.Acknowledge(opts.Home, opts.UpdateHealthPath, opts.UpdateHealthToken); err != nil {
+				log.Print(err)
+			}
+		}()
+	})
+}
+
+// The capture window alone waits for a painted frame after data settles.
 type captureFrameState struct {
-	ready bool
+	ready, finished bool
+}
+
+func (s *app) bindCaptureReadiness(c *ui.Context, frame *captureFrameState) {
+	size := c.Size()
+	previousFrameReady := false
+	ui.OnFrame(func(ui.Frame) bool {
+		if frame.finished {
+			return false
+		}
+		windowSize := size.Peek()
+		ready := windowSize.Width > 0 && windowSize.Height > 0 && s.captureReady()
+		frame.ready = ready && previousFrameReady
+		previousFrameReady = ready
+		return !frame.ready
+	})
 }
 
 func captureWindow(s *app, frame *captureFrameState, path string, captureOnly bool) {
 	defer func() {
+		if s.win != nil && !s.win.IsDestroyed() {
+			s.win.Update(func() { frame.finished = true })
+		}
 		if captureOnly {
 			mygo.App.Quit()
 		}

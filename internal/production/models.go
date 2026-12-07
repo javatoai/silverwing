@@ -28,6 +28,7 @@ type Target struct {
 
 type Preview struct {
 	Target               Target                     `json:"target"`
+	SoleRemote           string                     `json:"-"`
 	ObservedAt           string                     `json:"observedAt"`
 	ProductionCandidates []string                   `json:"productionCandidates"`
 	RuntimeAvailable     bool                       `json:"runtimeAvailable"`
@@ -91,6 +92,7 @@ type Tag struct {
 	Object   string                     `json:"object"`
 	PushedAt string                     `json:"pushedAt"`
 	Status   domain.GenbuTagProbeStatus `json:"status"`
+	Rebuild  *tagRebuildAttempt         `json:"rebuild,omitempty"`
 }
 
 type TagPlan struct {

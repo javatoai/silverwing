@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -46,7 +47,7 @@ func (s *app) startTaskRequirementCommentSync() {
 				if !open || window.IsDestroyed() {
 					return
 				}
-				window.Update(func() {
+				s.postDesktop(window, func() {
 					if ctx.Err() == nil && !window.IsDestroyed() {
 						s.observeTaskRequirementCommentSync()
 					}
@@ -212,46 +213,81 @@ func (s *app) taskRequirementCommentNotice(item task) *taskRequirementCommentSyn
 	return nil
 }
 
-func (s *app) renderTaskRequirementLinkRow(c *ui.Context, p palette, item task, copyKey string, headerVisible bool) {
-	notice := s.taskRequirementCommentNotice(item)
-	status, color := "", p.muted
-	failure := notice != nil && taskRequirementCommentSyncNeedsAttention(notice.status.State)
-	switch {
-	case failure:
-		status, color = "评论同步未完成", p.danger
-	case notice != nil && (notice.status.State == "pending" || notice.status.State == "syncing"):
-		status = "评论同步中"
-	case notice != nil && notice.status.State == "synced":
-		if remaining := notice.successUntil.Sub(c.Now()); remaining > 0 {
-			status, color = "评论已同步", p.green
-			c.After(remaining)
-		}
-	}
-	ui.Row(c).FillWidth().MinWidth(0).Gap(5).AlignItems(ui.Center).Children(func() {
-		s.renderRequirementURLLink(c, p, item.id, item.requirementURL, 12)
-		if copyKey != "" && iconButton(c, copyKey, "copy", "复制需求链接", p).Shrink(0).Clicked() {
-			s.copyTextToClipboard(c.Services(), item.requirementURL, "已复制需求链接")
-		}
-		if status != "" {
-			label(c, status, 11, color).Shrink(0).NoWrap()
-		}
-		if failure && sameRequirementReaderLink(notice.status.RequirementURL, item.requirementURL) &&
-			ui.Button(c.Key("retry-task-requirement-comment-sync"), "重试同步").Height(28).Shrink(0).Clicked() {
-			s.retryTaskRequirementCommentSync(item)
-			c.Invalidate()
-		}
-	})
-	if failure {
-		if headerVisible {
-			s.taskUnit.state.requirementCommentSync.inlineFailureKey = taskNavigationKey(item)
-		}
-		if reason := strings.TrimSpace(notice.status.Message); reason != "" {
-			label(c, reason, 11, p.danger).FillWidth().MinWidth(0).Wrap().Selectable()
-		}
-	}
+type taskRequirementLinkStatus struct {
+	state, reason string
+	retry         bool
+	successUntil  time.Time
 }
 
-func (s *app) renderTaskRequirementCommentSyncNotifications(c *ui.Context) {
+func (s *app) renderTaskRequirementLinkRow(p palette, item task, copyKey string, headerVisible bool) {
+	c := ui.Current()
+	changes := s.desktopState().changes
+	status := ui.NewMemo(func() taskRequirementLinkStatus {
+		changes.Get()
+		notice := s.taskRequirementCommentNotice(item)
+		if notice == nil {
+			return taskRequirementLinkStatus{}
+		}
+		return taskRequirementLinkStatus{
+			state: notice.status.State, reason: strings.TrimSpace(notice.status.Message),
+			retry: taskRequirementCommentSyncNeedsAttention(notice.status.State) &&
+				sameRequirementReaderLink(notice.status.RequirementURL, item.requirementURL),
+			successUntil: notice.successUntil,
+		}
+	})
+	if headerVisible {
+		if view := s.taskUnit.state.requirementCommentSync; view != nil {
+			key := taskNavigationKey(item)
+			if view.inlineFailureKey != key {
+				view.inlineFailureKey = key
+				c.Post(s.refreshDesktop)
+			}
+			ui.OnCleanup(func() {
+				if view.inlineFailureKey == key {
+					view.inlineFailureKey = ""
+					c.Post(s.refreshDesktop)
+				}
+			})
+		}
+	}
+
+	ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(5), style.Align(style.Center)).Children(func() {
+		s.renderRequirementURLLink(p, item.id, item.requirementURL, 12)
+		if copyKey != "" {
+			iconButton(copyKey, "copy", "复制需求链接", p).Style(style.NoShrink(true)).
+				OnClick(func() { s.copyTextToClipboard(c, item.requirementURL, "已复制需求链接") })
+		}
+		ui.DynamicOn(status.Get, func(current taskRequirementLinkStatus) {
+			switch {
+			case taskRequirementCommentSyncNeedsAttention(current.state):
+				label("评论同步未完成", 11, p.danger).Style(style.NoShrink(true), style.NoWrap(true))
+				if current.retry {
+					ui.Button("重试同步").Key("retry-task-requirement-comment-sync").Style(style.Height(28), style.NoShrink(true)).
+						OnClick(func() { s.retryTaskRequirementCommentSync(item); s.refreshDesktop() })
+				}
+			case current.state == "pending" || current.state == "syncing":
+				label("评论同步中", 11, p.muted).Style(style.NoShrink(true), style.NoWrap(true))
+			case current.state == "synced":
+				if duration := time.Until(current.successUntil); duration > 0 {
+					show := ui.NewSignal(true)
+					ui.OnCleanup(c.After(duration, func() { show.Set(false) }))
+					ui.Show(show, func() {
+						label("评论已同步", 11, p.green).Style(style.NoShrink(true), style.NoWrap(true))
+					})
+				}
+			}
+		})
+	})
+	ui.Show(func() bool {
+		current := status.Get()
+		return current.reason != "" && taskRequirementCommentSyncNeedsAttention(current.state)
+	}, func() {
+		ui.Text(func() string { return status.Get().reason }).
+			Style(style.FontSize(11), style.TextColor(p.danger), style.Width(style.Fill), style.MinWidth(0), style.Wrap(true)).Selectable()
+	})
+}
+
+func (s *app) renderTaskRequirementCommentSyncNotifications() {
 	view := s.taskUnit.state.requirementCommentSync
 	if view == nil {
 		return
@@ -259,20 +295,19 @@ func (s *app) renderTaskRequirementCommentSyncNotifications(c *ui.Context) {
 	const prefix = "task-requirement-comment-sync-"
 	empty := ""
 	inlineKey := view.inlineFailureKey
-	view.inlineFailureKey = ""
 	for key, notice := range view.tasks {
 		if key == inlineKey {
 			// Closing a toast on navigation should not dismiss its underlying failure.
 			failure := notice.failure
-			s.operationNotifications.present(c, prefix+key, &empty, &empty)
+			s.operationNotifications.present(prefix+key, &empty, &empty)
 			notice.failure = failure
 			continue
 		}
-		s.operationNotifications.present(c, prefix+key, &empty, &notice.failure)
+		s.operationNotifications.present(prefix+key, &empty, &notice.failure)
 	}
 	for scope := range s.operationNotifications.shown {
 		if key, ok := strings.CutPrefix(scope, prefix); ok && view.tasks[key] == nil {
-			s.operationNotifications.present(c, scope, &empty, &empty)
+			s.operationNotifications.present(scope, &empty, &empty)
 			delete(s.operationNotifications.shown, scope)
 		}
 	}

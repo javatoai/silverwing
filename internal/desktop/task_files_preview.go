@@ -2,13 +2,13 @@ package desktop
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/documents"
 	markdownui "silverwing-go/internal/ui/markdown"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	md "github.com/egoist/mygo/ui/markdown"
 )
@@ -27,7 +27,7 @@ type taskFilesPreview struct {
 	revealFragment           string
 	viewer                   string
 	viewerZoom               int
-	viewerScroll             ui.ScrollState
+	viewerScroll             *ui.ScrollState
 }
 
 func (view *taskFilesView) retirePreview(jobs *taskFilesJobs) {
@@ -142,69 +142,110 @@ func taskFilesTextKind(kind string) bool {
 	return false
 }
 
-func (s *app) renderTaskFilePreview(c *ui.Context, p palette, view *taskFilesView) {
-	preview := view.preview
-	if preview == nil {
-		return
+type taskFilePreviewKind uint8
+
+const (
+	taskFilePreviewLoading taskFilePreviewKind = iota
+	taskFilePreviewFailure
+	taskFilePreviewExternal
+	taskFilePreviewFallback
+	taskFilePreviewMarkdown
+	taskFilePreviewCode
+	taskFilePreviewMedia
+	taskFilePreviewUnsupported
+)
+
+func (preview *taskFilesPreview) kind() taskFilePreviewKind {
+	switch {
+	case preview.loading:
+		return taskFilePreviewLoading
+	case preview.error != "":
+		return taskFilePreviewFailure
+	case preview.read.Content.Kind == "external":
+		return taskFilePreviewExternal
+	case preview.read.FallbackReason != "":
+		return taskFilePreviewFallback
+	case preview.reader != nil:
+		return taskFilePreviewMarkdown
+	case preview.code.view != nil:
+		return taskFilePreviewCode
+	case preview.media != nil:
+		return taskFilePreviewMedia
+	default:
+		return taskFilePreviewUnsupported
 	}
-	if preview.loading {
-		label(c, "正在读取文件…", 13, p.muted).Padding(20)
-		return
-	}
-	if preview.error != "" {
-		ui.Column(c).FillWidth().Padding(20).Gap(10).Children(func() {
-			label(c, preview.error, 13, p.amber).Wrap()
-			if ui.Button(c, "重试读取文件").Clicked() {
-				s.openTaskFilePreview(view, preview.relative, true)
-			}
-		})
-		return
-	}
-	if preview.read.Content.Kind == "external" {
-		s.renderTaskFilesFallback(c, p, view, preview, "")
-		return
-	}
-	if preview.read.FallbackReason != "" {
-		s.renderTaskFilesFallback(c, p, view, preview, preview.read.FallbackReason)
-		return
-	}
-	if preview.reader != nil {
-		preview.native.Image = func(ctx *ui.Context, block, start, end int, destination, alt string) {
-			s.renderTaskFilesMarkdownImage(ctx.Key(fmt.Sprintf("task-image:%d:%d:%d", block, start, end)), p, view, preview, destination, alt)
-		}
-		ui.Column(c.Key("task-file-markdown")).Grow(1).FillWidth().MinHeight(0).MinWidth(0).Padding(12, 18).Children(func() {
-			markdownui.MarkdownReader(c, preview.reader, markdownui.ReaderOptions{Theme: transientMarkdownTheme(p), Native: &preview.native,
-				OnNavigate: func(target markdownui.LinkTarget) { s.navigateTaskFilesLink(view, preview, target) },
-				OnError: func(err error) {
-					if s.taskFilesCurrent(view) && view.preview == preview {
-						view.operationError = err.Error()
-					}
-				},
-			}).Grow(1).FillWidth().MinHeight(0).MinWidth(0)
-		})
-		s.renderTaskFilesInlineViewer(c, p, view, preview)
-		return
-	}
-	if preview.code.view != nil {
-		renderNativeCodePreview(c, p, &preview.code, view.identity.documentID(preview.relative), preview.read.Content.Path,
-			preview.read.Content.Text, "task-file-code").Grow(1).FillWidth().MinWidth(0).MinHeight(0)
-		return
-	}
-	if preview.media != nil {
-		s.renderTaskFilesMedia(c, p, view, preview)
-		return
-	}
-	s.renderTaskFilesFallback(c, p, view, preview, "此文件类型不支持内置预览。")
 }
 
-func (s *app) renderTaskFilesFallback(c *ui.Context, p palette, view *taskFilesView, preview *taskFilesPreview, reason string) {
-	ui.Column(c.Key("task-file-fallback")).Grow(1).FillWidth().Padding(20).Gap(10).Children(func() {
+func (s *app) renderTaskFilePreview(p palette, view *taskFilesView, viewport ui.Reader[ui.Size]) {
+	ui.DynamicOn(func() *taskFilesPreview { view.observe(); return view.preview }, func(preview *taskFilesPreview) {
+		if preview == nil {
+			return
+		}
+		ui.DynamicOn(func() taskFilePreviewKind { view.observe(); return preview.kind() }, func(kind taskFilePreviewKind) {
+			switch kind {
+			case taskFilePreviewLoading:
+				label("正在读取文件…", 13, p.muted).Style(style.Padding(20))
+			case taskFilePreviewFailure:
+				ui.Column().Style(style.Width(style.Fill), style.Padding(20), style.Gap(10)).Children(func() {
+					view.renderMessage(func() string { return preview.error }, p.amber, 13, 0)
+					ui.Button("重试读取文件").OnClick(func() {
+						s.openTaskFilePreview(view, preview.relative, true)
+						view.publish()
+					})
+				})
+			case taskFilePreviewExternal:
+				s.renderTaskFilesFallback(p, view, preview, "")
+			case taskFilePreviewFallback:
+				s.renderTaskFilesFallback(p, view, preview, preview.read.FallbackReason)
+			case taskFilePreviewMarkdown:
+				s.renderTaskFilesMarkdownPreview(p, view, preview)
+			case taskFilePreviewCode:
+				renderNativeCodePreview(p, &preview.code, view.identity.documentID(preview.relative), preview.read.Content.Path,
+					preview.read.Content.Text, "task-file-code").Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0))
+			case taskFilePreviewMedia:
+				s.renderTaskFilesMedia(p, view, preview, viewport)
+			default:
+				s.renderTaskFilesFallback(p, view, preview, "此文件类型不支持内置预览。")
+			}
+		})
+	})
+}
+
+func (s *app) renderTaskFilesMarkdownPreview(p palette, view *taskFilesView, preview *taskFilesPreview) {
+	ctx := ui.Current()
+	preview.native.Image = func(_, _, _ int, destination, alt string) {
+		s.renderTaskFilesMarkdownImage(p, view, preview, destination, alt)
+	}
+	ui.Column().Key("task-file-markdown").Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0),
+		style.MinWidth(0), style.Padding(12, 18),
+	).Children(func() {
+		markdownui.MarkdownReader(preview.reader, markdownui.ReaderOptions{
+			Theme: transientMarkdownTheme(p), Native: &preview.native,
+			OnNavigate: func(target markdownui.LinkTarget) { s.navigateTaskFilesLink(view, preview, target) },
+			OnError: func(err error) {
+				ctx.Post(func() {
+					if s.taskFilesCurrent(view) && view.preview == preview {
+						view.operationError = err.Error()
+						view.publish()
+					}
+				})
+			},
+		}).Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0))
+	})
+	s.renderTaskFilesInlineViewer(p, view, preview)
+}
+
+func (s *app) renderTaskFilesFallback(p palette, view *taskFilesView, preview *taskFilesPreview, reason string) {
+	ui.Column().Key("task-file-fallback").Style(style.Grow(1), style.Width(style.Fill), style.Padding(20), style.Gap(10)).Children(func() {
 		if reason != "" {
-			label(c, reason, 13, p.muted).Wrap()
+			label(reason, 13, p.muted).Style(style.Wrap(true))
 		}
-		if ui.Button(c, "使用系统应用打开").Clicked() {
-			s.taskFilesExternalAction(view, preview.relative, "task.files.open")
-		}
+		ui.Button("使用系统应用打开").OnClick(func() {
+			if s.taskFilesCurrent(view) && view.preview == preview {
+				s.taskFilesExternalAction(view, preview.relative, "task.files.open")
+				view.publish()
+			}
+		})
 	})
 }
 
@@ -212,6 +253,7 @@ func (s *app) navigateTaskFilesLink(view *taskFilesView, preview *taskFilesPrevi
 	if !s.taskFilesCurrent(view) || view.preview != preview {
 		return
 	}
+	defer view.publish()
 	if target.URL != "" {
 		s.act("system.open", "", "", "", target.URL, "", nil)
 		return

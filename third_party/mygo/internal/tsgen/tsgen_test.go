@@ -2,6 +2,7 @@ package tsgen
 
 import (
 	"context"
+	"encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,6 +49,9 @@ func generate(t *testing.T) string {
 		if m.Name == "Watch" {
 			tasks.Methods[i].Channels = []bool{false, true}
 		}
+		if m.Name == "Upload" {
+			tasks.Methods[i].Sources = []bool{false, true}
+		}
 	}
 	out, err := Generate(Model{
 		Services: []Service{tasks},
@@ -62,7 +66,7 @@ func generate(t *testing.T) string {
 func TestGenerate(t *testing.T) {
 	src := generate(t)
 	for _, want := range []string{
-		`import { bind, event, type Channel } from "mygo-runtime";`,
+		`import { bind, event, type Channel, type Source } from "mygo-runtime";`,
 		`export type Status = "todo" | "done";`,
 		`export type Priority = 0 | 1 | 2;`,
 		"export interface FixtureChannel {\n  name: string;\n}",
@@ -100,6 +104,7 @@ func TestGenerate(t *testing.T) {
 		"  dispatch: bind<[string, string], void>(\"Tasks.Dispatch\", (call_: string, call__: string) => [call_, call__]),",
 		"  dispatchMany: bind<[...string[]], void>(\"Tasks.DispatchMany\", (...call_: string[]) => [...call_]),",
 		"  watch: bind<[Status, Channel<Task>], void>(\"Tasks.Watch\", (status: Status, updates: Channel<Task>) => [status, updates]),",
+		"  upload: bind<[string, Source<Task>], void>(\"Tasks.Upload\", (name: string, data: Source<Task>) => [name, data]),",
 		`  taskAdded: event<Task>("task-added"),`,
 	} {
 		if !strings.Contains(src, want) {
@@ -294,5 +299,35 @@ func TestStructFieldConflicts(t *testing.T) {
 	// Name is ambiguous at the same depth and dropped, like encoding/json.
 	if got := strings.Join(names, ","); got != "OnlyA,Name2,own" {
 		t.Errorf("fields = %s", got)
+	}
+}
+
+type level uint8
+
+type levels struct {
+	Bytes []byte   `json:"bytes"`
+	Four  [4]byte  `json:"four"`
+	Slice []level  `json:"slice"`
+	Array [2]level `json:"array"`
+}
+
+// Bytes are base64, as encoding/json/v2 writes them, and those of a named type
+// of them arrays.
+func TestNamedBytes(t *testing.T) {
+	data, err := json.Marshal(levels{Slice: []level{1, 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), `{"bytes":"","four":"AAAAAA==","slice":[1,2],"array":[0,0]}`; got != want {
+		t.Fatalf("JSON %s, want %s", got, want)
+	}
+	out, err := Generate(Model{Events: []Event{{Name: "e", Type: reflect.TypeFor[levels]()}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"bytes: string;", "four: string;", "slice: Level[];", "array: Level[];"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
 	}
 }

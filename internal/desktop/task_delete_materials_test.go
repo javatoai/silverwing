@@ -130,7 +130,7 @@ func TestTaskDeleteForceReviewKeepsConfirmationVisibleAtShortHeight(t *testing.T
 		Risks:      []domain.DeleteRisk{{ServiceName: "message-push", Staged: true, Untracked: true, UnpushedCommits: 3}},
 	}
 	state.ForceReview, state.ForceConfirmed = true, true
-	tester := ui.NewTester(func(c *ui.Context) { s.renderTaskDeleteDialog(c, setTheme(c, false)) }, 800, 480)
+	tester := ui.NewTester(func() { s.renderTaskDeleteDialog(setTheme(false)) }, 800, 480)
 	confirm, ok := tester.Find("确认强制删除")
 	if !ok || confirm.Y < 0 || confirm.Y+confirm.H > 480 {
 		t.Fatalf("force confirmation is not visible at a short window height: %+v, found=%t", confirm, ok)
@@ -166,5 +166,47 @@ func TestTaskDeleteForceFailureRequiresFreshInspection(t *testing.T) {
 	}
 	if _, ok := s.taskDeleteConfirmationAction(); ok {
 		t.Fatal("stale force preview remained confirmable after failure")
+	}
+}
+
+func TestTaskDeleteRetainedApprovalsFollowPreview(t *testing.T) {
+	s := taskNavigationFixture()
+	s.openTaskDeleteDialog(s.taskUnit.state.tasks[1])
+	state := s.taskUnit.state.taskDeleteDialog
+	result := application.Action{Kind: "task.delete-risks", TaskID: state.TaskID, Path: state.TaskPath,
+		Payload: map[string]any{"taskDeleteRequestID": fmt.Sprint(state.RequestID)}}
+	s.applyTaskDeleteRiskResult(result, application.ActionResult{Data: workspace.TaskDeletePreview{
+		Materials: workspace.TaskMaterialsDeletePreview{CanDelete: true, Guard: "captured"},
+	}})
+	tester := ui.NewTester(func() { s.renderTaskDeleteDialog(setTheme(false)) }, 800, 480)
+	if !tester.Focused("取消") {
+		t.Fatal("a destructive dialog must open with Cancel focused")
+	}
+	if _, ok := s.taskDeleteConfirmationAction(); ok {
+		t.Fatal("confirmation was enabled before acknowledging external windows")
+	}
+	for _, caption := range []string{"我已关闭上述 Codex 项目、IDE 窗口和文件夹", "删除任务资料目录"} {
+		if err := tester.Click(caption); err != nil {
+			t.Fatal(err)
+		}
+		if !tester.Checked(caption) {
+			t.Fatalf("checkbox %q did not retain the user selection", caption)
+		}
+	}
+	action, ok := s.taskDeleteConfirmationAction()
+	if !ok || action.Payload["deleteMaterials"] != true || action.Payload["materialsGuard"] != "captured" {
+		t.Fatalf("UI approvals did not reach the matched confirmation: %+v, allowed=%t", action, ok)
+	}
+
+	s.requestTaskDeleteRisks()
+	tester.Frame()
+	if state.DeleteMaterials || tester.Checked("删除任务资料目录") {
+		t.Fatal("rechecking retained a stale materials approval")
+	}
+	if err := tester.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := tester.Find("删除任务"); found || s.taskUnit.state.taskDeleteDialog != nil {
+		t.Fatal("cancel did not dismiss the dialog and its task scope")
 	}
 }

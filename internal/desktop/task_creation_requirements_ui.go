@@ -1,113 +1,140 @@
 package desktop
 
 import (
-	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (s *app) renderTaskCreationRequirements(c *ui.Context, p palette) {
+func (s *app) renderTaskCreationRequirements(p palette) {
 	form := s.taskUnit.state.taskCreation
-	state := s.ensureTaskCreationRequirements()
-	if form == nil || state == nil || state.closed {
+	state := form.requirements
+	view := form.view
+	if state == nil || state.closed {
 		return
 	}
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
-		label(c, "需求", 12, p.muted)
-		var combo ui.ComboboxParts
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			combo = ui.ComboboxBase(c.Key("task-create-requirement"), &state.query)
-			combo.Input.Grow(1).MinWidth(0).FillWidth().Height(36).Padding(0, 30, 0, 9).
-				Placeholder("可留空，或粘贴需求链接 / 搜索标题").Background(p.surface).Border(1, p.line).Radius(8).
-				Label("需求链接或搜索").Tooltip(firstNonEmpty(taskCreationRequirementTitle(form.draft.RequirementTitle), state.selectedTitle, "粘贴完整需求链接或输入标题搜索")).
-				OnChange(s.editTaskCreationRequirementInput)
-			if form.taskFieldFocus == "requirement" {
-				combo.Input.Focus().ScrollIntoView()
-				form.taskFieldFocus = ""
-			}
-			drawTaskComboboxChevron(combo.Input, p)
-			if state.hasWorkItemLink() {
-				refreshLabel := "重新读取需求"
-				if state.linkReadError != "" {
-					refreshLabel = "重试读取需求"
+	ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
+		label("需求", 12, p.muted)
+		var combo *ui.ComboboxParts
+		ui.Row().Style(style.Width(style.Fill), style.Gap(6), style.Align(style.Center)).Children(func() {
+			combo = ui.ComboboxBase(view.requirement).HighlightFirstOnType()
+			input := combo.Input
+			input.Placeholder("可留空，或粘贴需求链接 / 搜索标题")
+			input.Key("task-create-requirement").Label("需求链接或搜索").Style(taskComboboxInputStyle(p, 36)).Tooltip(func() string {
+				_ = view.revision.Get()
+				return firstNonEmpty(taskCreationRequirementTitle(form.draft.RequirementTitle), state.selectedTitle, "粘贴完整需求链接或输入标题搜索")
+			})
+			input.OnChange(func() {
+				state.query = view.requirement.Peek()
+				s.editTaskCreationRequirementInput()
+				s.taskCreationViewChanged()
+			})
+			taskCreationFocus(view, input.Element, func() bool { return form.taskFieldFocus == "requirement" }, func() { form.taskFieldFocus = "" })
+			drawTaskComboboxChevron(input.Element, p)
+			ui.Show(func() bool {
+				_ = view.revision.Get()
+				return state.hasWorkItemLink()
+			}, func() {
+				text := func() string {
+					_ = view.revision.Get()
+					if state.linkReadError != "" {
+						return "重试读取需求"
+					}
+					return "重新读取需求"
 				}
-				if iconButtonDisabled(c, "task-create-requirement-link-refresh", "refresh", refreshLabel, p, form.draft.MetadataLoading).Clicked() {
+				iconButton("task-create-requirement-link-refresh", "refresh", text(), p).Label(text).Tooltip(text).
+					Disabled(func() bool { _ = view.revision.Get(); return form.draft.MetadataLoading }).OnClick(func() {
 					s.startTaskCreationRequirementRead(form, state, true)
-				}
-				return
-			}
-			refreshLabel := "刷新需求候选"
-			if state.candidatesError != "" {
-				refreshLabel = "重试读取需求候选"
-			}
-			if iconButtonDisabled(c, "task-create-requirement-candidate-refresh", "refresh", refreshLabel, p, state.candidatesLoading).Clicked() {
-				state.candidatesLoaded = false
-				state.candidatesError, state.candidatesWarning = "", ""
-				s.startTaskCreationRequirementCandidates(form, state)
-			}
-		})
-		link := state.hasWorkItemLink()
-		if link && combo.Filtering() {
-			combo.SetOpen(false)
-		}
-		combo.Popup(func(panel ui.Element) {
-			panel.Padding(4).MaxHeight(280).Background(p.surface).Border(1, p.line).Radius(9).Shadow(0, 5, 16, 0, ui.RGBA(0, 0, 0, 0.14))
-			ui.Scroll(c).FillWidth().MaxHeight(272).Padding(2).Gap(3).Children(func() {
-				options := state.candidates
-				if combo.Filtering() {
-					options = filterTaskCreationRequirementCandidates(options, state.query)
-				}
-				for index, candidate := range options {
-					candidate := candidate
-					value := fmt.Sprintf("%s\x00%s\x00%d", candidate.URL, candidate.Title, index)
-					item := combo.Item(value).FillWidth().Height(46).Padding(6, 8).Radius(6)
-					if item.Highlighted() {
-						item.Background(p.selected)
+					s.taskCreationViewChanged()
+				})
+			}, func() {
+				text := func() string {
+					_ = view.revision.Get()
+					if state.candidatesError != "" {
+						return "重试读取需求候选"
 					}
-					item.Children(func() {
-						ui.Column(c).FillWidth().Gap(2).Children(func() {
-							label(c, firstNonEmpty(candidate.Title, "未读取到需求标题"), 11, p.text).SingleLine().Tooltip(candidate.Title)
-							label(c, candidate.URL, 9, p.muted).SingleLine().Tooltip(candidate.URL)
-						})
-					})
+					return "刷新需求候选"
 				}
-				if len(options) == 0 && (!link || state.candidatesLoading) {
-					message := "没有匹配的需求，可直接填写完整链接。"
-					if state.candidatesLoading {
-						message = "正在读取需求候选…"
-					} else if len(form.config.MeegleProjects) == 0 {
-						message = "未配置 Meegle 项目，可直接填写完整链接。"
-					}
-					label(c, message, 10, p.muted).Padding(6, 8).Wrap()
-				}
+				iconButton("task-create-requirement-candidate-refresh", "refresh", text(), p).Label(text).Tooltip(text).
+					Disabled(func() bool { _ = view.revision.Get(); return state.candidatesLoading }).OnClick(func() {
+					state.candidatesLoaded = false
+					state.candidatesError, state.candidatesWarning = "", ""
+					s.startTaskCreationRequirementCandidates(form, state)
+					s.taskCreationViewChanged()
+				})
 			})
 		})
-		if chosen, ok := combo.Chosen(); ok {
-			parts := strings.SplitN(chosen, "\x00", 3)
-			if len(parts) >= 2 {
-				s.selectTaskCreationRequirementCandidate(taskCreationRequirementCandidate{URL: parts[0], Title: parts[1]})
+		ui.Watch(combo.Open, func(open, _ bool) {
+			if state.candidatesOpen != open {
+				state.candidatesOpen = open
+				s.taskCreationViewChanged()
 			}
-		}
-		state.candidatesOpen = combo.Open()
-		if !state.inputIsQuery {
-			if title := firstNonEmpty(taskCreationRequirementTitle(form.draft.RequirementTitle), state.selectedTitle); title != "" {
-				label(c, title, 11, p.muted).FillWidth().Wrap()
+		})
+		ui.Watch(func() bool {
+			_ = view.revision.Get()
+			return combo.Filtering() && state.hasWorkItemLink()
+		}, func(close, _ bool) {
+			if close {
+				combo.Close()
 			}
-		}
-		if state.inputIsQuery {
-			label(c, "请选择匹配需求，或填写完整需求链接。", 10, p.muted).Wrap()
-		}
-		switch {
-		case link && form.draft.MetadataLoading:
-			label(c, "正在读取需求…", 11, p.muted).FillWidth().Wrap()
-		case link && state.linkReadError != "":
-			label(c, "读取需求失败："+state.linkReadError, 11, p.amber).FillWidth().Wrap()
-		case !link && state.candidatesError != "":
-			label(c, state.candidatesError, 10, p.amber).Wrap()
-		case !link && state.candidatesWarning != "":
-			label(c, state.candidatesWarning, 10, p.amber).Wrap()
-		}
+		})
+		combo.Popup(func(panel ui.Element) {
+			panel.Style(taskComboboxPopupStyle(p, 280))
+			ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(272), style.Padding(2), style.Gap(3)).Children(func() {
+				ui.For(func() []taskCreationRequirementCandidate {
+					_ = view.revision.Get()
+					return filterTaskCreationRequirementCandidates(state.candidates, combo.Filter())
+				}, func(item taskCreationRequirementCandidate) taskCreationRequirementCandidate { return item }, func(candidate taskCreationRequirementCandidate) {
+					combo.Item(candidate.URL).Style(taskComboboxOptionStyle(p), style.Height(46), style.Padding(6, 8)).
+						OnClick(func() {
+							s.selectTaskCreationRequirementCandidate(candidate)
+							s.taskCreationViewChanged()
+						}).Children(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
+							label(firstNonEmpty(candidate.Title, "未读取到需求标题"), 11, p.text).Style(style.SingleLine(true)).Tooltip(candidate.Title)
+							label(candidate.URL, 9, p.muted).Style(style.SingleLine(true)).Tooltip(candidate.URL)
+						})
+					})
+				})
+				combo.Empty(func() {
+					taskCreationText(func() string {
+						_ = view.revision.Get()
+						switch {
+						case state.candidatesLoading:
+							return "正在读取需求候选…"
+						case len(form.config.MeegleProjects) == 0:
+							return "未配置 Meegle 项目，可直接填写完整链接。"
+						default:
+							return "没有匹配的需求，可直接填写完整链接。"
+						}
+					}, 10, p.muted).Style(style.Padding(6, 8), style.Wrap(true))
+				})
+			})
+		})
+		taskCreationDescription(func() string {
+			_ = view.revision.Get()
+			if state.inputIsQuery {
+				return ""
+			}
+			return firstNonEmpty(taskCreationRequirementTitle(form.draft.RequirementTitle), state.selectedTitle)
+		}, 11, p.muted)
+		ui.Show(func() bool { _ = view.revision.Get(); return state.inputIsQuery }, func() {
+			label("请选择匹配需求，或填写完整需求链接。", 10, p.muted).Style(style.Wrap(true))
+		})
+		ui.Show(func() bool { _ = view.revision.Get(); return state.hasWorkItemLink() && form.draft.MetadataLoading }, func() {
+			label("正在读取需求…", 11, p.muted).Style(style.Width(style.Fill), style.Wrap(true))
+		})
+		taskCreationDescription(func() string {
+			_ = view.revision.Get()
+			if state.hasWorkItemLink() {
+				if state.linkReadError != "" {
+					return "读取需求失败：" + state.linkReadError
+				}
+				return ""
+			}
+			return firstNonEmpty(state.candidatesError, state.candidatesWarning)
+		}, 10, p.amber)
 	})
 }
 

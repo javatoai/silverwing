@@ -19,6 +19,9 @@ import (
 type surface struct {
 	w      *window
 	handle uintptr
+	// width and height are the native surface's size, as the host last
+	// told of it (SurfaceChanged).
+	width, height float64
 	// refresh is how many times a second the display refreshes.
 	refresh float64
 
@@ -51,6 +54,15 @@ type surface struct {
 	access     *platform.AccessTree
 	accessOn   bool
 }
+
+// renewsOnResize tells that the content makes its GPU renderer's surface
+// anew on the native surface as its size changes, on Android, as
+// GLSurfaceView and Flutter make their EGL surfaces: the driver takes the
+// buffers' size and rotation (the transform hint) as an EGL surface is
+// made, and one made before the screen rotated draws the next frame at the
+// old size or rotation, which the system drops (#2219). The host holds the
+// window's draw back until the frame on the new one (FirstFrame).
+var renewsOnResize = runtime.GOOS == "android"
 
 func newSurface(w *window) *surface {
 	return &surface{w: w, refresh: 60, fingers: map[int][2]float64{}}
@@ -125,9 +137,36 @@ func (s *surface) RequestFrame() {
 
 func (s *surface) RefreshRate() float64 { return s.refresh }
 
-// frame draws the frame the content asked for, at a refresh.
+// frame draws the frame the content asked for, at a refresh. Frames
+// following each other come at the display's refreshes (Paced), as macOS's
+// display link's do: one the GPU renderer cannot draw yet, as the drawable
+// it fetches for the last is not free until the display lets one go, waits
+// for it off the main thread and draws once it is (FrameNow), rather than
+// block Go's main thread most of a refresh, while the fingers that move
+// meanwhile wait for it.
 func (s *surface) frame() {
 	s.pending = false
+	s.draw(true)
+}
+
+// FrameNow draws a frame at once, for one a refresh left to draw until the
+// renderer had a drawable (platform.PacedSurface).
+func (s *surface) FrameNow() { s.draw(false) }
+
+var _ platform.PacedSurface = (*surface)(nil)
+
+// FrameAhead: on Android, a frame asked for goes through the pipe to the
+// UI thread before Choreographer asks for the next refresh, so the content
+// asks for its next frame as it starts one while it animates
+// (platform.FrameAheadSurface). pending, and the host's own, coalesce the
+// request the frame's end makes. iOS's display link asks at once.
+func (s *surface) FrameAhead() bool { return runtime.GOOS == "android" }
+
+var _ platform.FrameAheadSurface = (*surface)(nil)
+
+// draw sends the content a frame, paced or not, unless there is nothing
+// to draw on.
+func (s *surface) draw(paced bool) {
 	if s.gone || s.handle == 0 || s.w.width == 0 {
 		return
 	}
@@ -137,7 +176,7 @@ func (s *surface) frame() {
 		s.deferred = true
 		return
 	}
-	s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
+	s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame, Paced: paced})
 	if s.text.Active {
 		s.syncText()
 	}
@@ -151,9 +190,30 @@ func (s *surface) foreground() {
 	}
 }
 
+// SetFrameRate has the host's display link tick fps times a second while
+// frames follow each other, or at the display's rate for 0
+// (platform.FrameRateSurface): on a ProMotion display, the display then
+// refreshes as often, and a drawing asking for fewer frames
+// (Painter.AnimationFrameRate) wakes the app no more often than it draws.
+// Android's Choreographer ticks at the display's rate whatever it is told.
+func (s *surface) SetFrameRate(fps float64) {
+	if s.gone {
+		return
+	}
+	s.w.b.call(&wire.SetFrameRate{ID: s.w.id, FPS: fps}, nil)
+}
+
+var _ platform.FrameRateSurface = (*surface)(nil)
+
 // PresentPixels has nothing to show frames drawn in memory on: phones
 // draw with their GPUs.
 func (s *surface) PresentPixels([]byte, int, int, int) {}
+
+// CaptureKeys has nothing to do: the hosts give the keys of a hardware
+// keyboard to the content first, and an app has no menus with shortcuts
+// on a phone. What the system keeps (an iPad's Cmd+Tab and Globe keys,
+// Android's Home) never reaches the app.
+func (s *surface) CaptureKeys(on bool) {}
 
 // SetCursor shows a mouse's or a trackpad's pointer, on an iPad or a Chromebook.
 func (s *surface) SetCursor(c platform.Cursor) {
@@ -229,6 +289,8 @@ func (s *surface) ShowEditMenu(x, y float64, actions []string) {
 	s.w.b.call(&wire.ShowMenu{ID: s.w.id, X: x, Y: y, Actions: actions}, nil)
 }
 
+func (s *surface) HideEditMenu() { s.w.b.call(&wire.HideMenu{ID: s.w.id}, nil) }
+
 func (s *surface) SetBackAvailable(on bool) {
 	s.w.b.call(&wire.SetBackAvailable{ID: s.w.id, On: on}, nil)
 }
@@ -241,9 +303,10 @@ func (s *surface) CanStack() bool { return !s.w.opts.OwnScene && s.w.parent == n
 func (s *surface) StackMoves() bool { return runtime.GOOS == "ios" }
 
 func (s *surface) SetStack(screens []platform.StackScreen) {
-	c := wire.SetStack{ID: s.w.id, Titles: make([]string, len(screens)), Keys: make([]string, len(screens))}
+	c := wire.SetStack{ID: s.w.id, Titles: make([]string, len(screens)), Keys: make([]string, len(screens)), HideTabs: make([]bool, len(screens))}
 	for i, sc := range screens {
 		c.Titles[i], c.Keys[i] = sc.Title, strconv.FormatUint(sc.Key, 10)
+		c.HideTabs[i] = sc.HideTabs
 	}
 	s.w.b.call(&c, &wire.SetStackReply{})
 }
@@ -351,8 +414,8 @@ func (s *surface) touch(e *wire.TouchEvent) {
 		} else {
 			s.taps = 1
 		}
-		s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: e.X, Y: e.Y, Touch: true})
-		s.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: e.X, Y: e.Y, Clicks: s.taps, Touch: true})
+		s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: e.X, Y: e.Y, Touch: true, Pointer: platform.PointerTouch})
+		s.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: e.X, Y: e.Y, Clicks: s.taps, Touch: true, Pointer: platform.PointerTouch})
 	case "move":
 		if _, ok := s.fingers[e.Pointer]; !ok {
 			return
@@ -362,14 +425,14 @@ func (s *surface) touch(e *wire.TouchEvent) {
 			d := s.spread()
 			if s.pinchDist > 0 && d > 0 {
 				cx, cy := s.center()
-				s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: cx, Y: cy, Touch: true})
+				s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: cx, Y: cy, Touch: true, Pointer: platform.PointerTouch})
 				s.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: cx, Y: cy, Scale: d / s.pinchDist, Touch: true})
 			}
 			s.pinchDist = d
 			return
 		}
 		if s.touching && e.Pointer == s.primary {
-			s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: e.X, Y: e.Y, Touch: true})
+			s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: e.X, Y: e.Y, Touch: true, Pointer: platform.PointerTouch})
 		}
 	case "up", "cancel":
 		delete(s.fingers, e.Pointer)
@@ -386,7 +449,7 @@ func (s *surface) touch(e *wire.TouchEvent) {
 			s.cancel()
 			return
 		}
-		s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: e.X, Y: e.Y, Clicks: s.taps, Touch: true})
+		s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: e.X, Y: e.Y, Clicks: s.taps, Touch: true, Pointer: platform.PointerTouch})
 		s.send(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
 		s.lastTapX, s.lastTapY, s.lastTapTime = e.X, e.Y, e.Time
 	}
@@ -396,7 +459,7 @@ func (s *surface) touch(e *wire.TouchEvent) {
 // what it pressed.
 func (s *surface) cancel() {
 	s.touching = false
-	s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: -1e6, Y: -1e6, Touch: true, Canceled: true})
+	s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: -1e6, Y: -1e6, Touch: true, Pointer: platform.PointerTouch, Canceled: true})
 	s.send(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
 	s.taps = 0
 }
@@ -584,7 +647,9 @@ func (b *Backend) handleSurface(op uint64, r *wire.Reader, w *wire.Writer) bool 
 			if e.Refresh > 0 {
 				s.refresh = e.Refresh
 			}
-			if old != 0 && s.handle != old {
+			resized := e.Width != s.width || e.Height != s.height
+			s.width, s.height = e.Width, e.Height
+			if old != 0 && (s.handle != old || resized && renewsOnResize) {
 				s.send(platform.SurfaceEvent{Kind: platform.SurfaceRenew})
 			}
 			if s.handle != 0 {
@@ -596,7 +661,8 @@ func (b *Backend) handleSurface(op uint64, r *wire.Reader, w *wire.Writer) bool 
 		e.Decode(r)
 		if s := sf(e.ID); s != nil && s.handle != 0 {
 			s.handle = 0
-			// The content lets go of its renderer at once.
+			// The content lets go of what draws into the surface at once:
+			// on Android its EGL surface, keeping the context for the next.
 			s.send(platform.SurfaceEvent{Kind: platform.SurfaceRenew})
 		}
 	case wire.EventTouch:

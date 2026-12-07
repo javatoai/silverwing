@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -44,18 +45,17 @@ func TestAnnualMaterialsTreePermissionsAndLayouts(t *testing.T) {
 				s.setReadingDirectoryExpanded(sub, true)
 				s.setReadingDirectoryExpanded("temp", true)
 				s.setReadingDirectoryExpanded("测试同事的测试用例和验收记录目录", true)
-				tester := ui.NewTester(func(c *ui.Context) {
-					ui.MenuScope(c, "annual-materials")
-					p := setTheme(c, dark)
-					ui.Row(c).Fill().AlignItems(ui.Stretch).Background(p.bg).Children(func() {
-						s.documentTree(c, p, 300)
-						ui.Column(c).Grow(1).MinWidth(0).Padding(16).Children(func() {
-							label(c, "年度需求资料", 18, p.text)
-							label(c, "选择左侧资料，正式资料和 temp 可写；同事资料只读。", 13, p.muted).Wrap()
+				tester := ui.NewTester(func() {
+					ui.Current().SetMenuPresentation(ui.PopoverMenus)
+					p := setTheme(dark)
+					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch), style.Background(p.bg)).Children(func() {
+						s.documentTree(p, 300)
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Padding(16)).Children(func() {
+							label("年度需求资料", 18, p.text)
+							label("选择左侧资料，正式资料和 temp 可写；同事资料只读。", 13, p.muted).Style(style.Wrap(true))
 						})
 					})
-					ui.ThemedMenus(c, "annual-materials")
-				}, width, 760)
+				}, float32(width), 760)
 				for _, name := range []string{sub, "temp", "测试同事的测试用例和验收记录目录"} {
 					r, ok := tester.Find(name)
 					if !ok || r.X < 0 || r.X+r.W > 301 {
@@ -81,8 +81,13 @@ func TestAnnualMaterialsTreePermissionsAndLayouts(t *testing.T) {
 				if err := tester.RightClick("测试同事的测试用例和验收记录目录"); err != nil {
 					t.Fatal(err)
 				}
+				if rename, ok := tester.AccessByRole(ui.RoleMenuItem, "重命名…"); !ok || !rename.Disabled {
+					t.Fatalf("peer menu did not disable rename: %+v", rename)
+				}
 				tester.Key(0, ui.KeyEscape)
-				tester.CloseMenu()
+				if tester.HasText("重命名…") {
+					t.Fatal("Escape did not dismiss the peer folder menu")
+				}
 				captureDesktopTestFrame(t, tester, fmt.Sprintf("annual-materials-%d-dark-%t", width, dark))
 			})
 		}

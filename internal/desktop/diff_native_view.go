@@ -6,6 +6,7 @@ import (
 
 	"silverwing-go/internal/tools"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -40,7 +41,7 @@ func newDiffNativeViewState(oldText, newText string) *diffNativeViewState {
 			Old:            editor.NewBuffer(oldText),
 			New:            editor.NewBuffer(newText),
 			Layout:         editor.DiffSplit,
-			SplitRatio:     .5,
+			SplitPercent:   50,
 			SyncHorizontal: true,
 			Inline:         editor.DiffInlineWordAlt,
 			Indicators:     editor.DiffClassic,
@@ -80,18 +81,15 @@ func nativeDiffLineCount(text string) int {
 	return strings.Count(text, "\n") + 1
 }
 
-func (view *diffNativeViewState) render(c *ui.Context, p palette, collapse, wrap bool) ui.Element {
+func (view *diffNativeViewState) render(p palette, collapse, wrap bool) ui.Element {
 	if view == nil {
-		return ui.Box(c)
+		return ui.Box()
 	}
-	if collapse != view.collapsed || !view.collapseKnown {
-		if collapse {
-			view.view.CollapseAll()
-		} else {
-			view.view.ExpandAll()
-		}
-		view.collapsed, view.collapseKnown = collapse, true
-	}
+	view.applyOptions(p, collapse, wrap)
+	return editor.DiffView(&view.view).Style(s.Grow(1), s.MinHeight(0), s.Width(s.Fill))
+}
+
+func (view *diffNativeViewState) applyOptions(p palette, collapse, wrap bool) {
 	view.view.Layout = editor.DiffSplit
 	if view.singlePane {
 		view.view.Layout = editor.DiffUnified
@@ -109,32 +107,37 @@ func (view *diffNativeViewState) render(c *ui.Context, p palette, collapse, wrap
 	view.view.NoLineNumbers = false
 	view.view.Wrap = wrap
 	view.view.SyncHorizontal = true
-	view.view.Font = ui.Font{Family: "monospace", Size: textEditorFontSize}
+	view.view.Font = editor.Font{Family: "monospace", Size: textEditorFontSize}
 	view.view.LineHeight = textEditorLineHeight
 	view.view.Theme = textEditorTheme(p)
-	view.view.RenderSeparator = func(c *ui.Context, sep ui.Element, part *editor.DiffSeparator) {
-		renderDiffNativeSeparator(c, sep, part, p)
+	view.view.RenderSeparator = func(sep ui.Element, part *editor.DiffSeparator) {
+		renderDiffNativeSeparator(sep, part, p)
 	}
-	return editor.DiffView(c, &view.view).Grow(1).MinHeight(0).FillWidth()
+	if collapse != view.collapsed || !view.collapseKnown {
+		if collapse {
+			view.view.CollapseAll()
+		} else {
+			view.view.ExpandAll()
+		}
+		view.collapsed, view.collapseKnown = collapse, true
+	}
 }
 
-func renderDiffNativeSeparator(c *ui.Context, sep ui.Element, part *editor.DiffSeparator, p palette) {
-	sep.Padding(4).Children(func() {
+func renderDiffNativeSeparator(sep ui.Element, part *editor.DiffSeparator, p palette) {
+	sep.Style(s.Padding(4)).Children(func() {
 		if part.Lines == 0 {
 			if part.Header != "" {
-				ui.Box(c).FillWidth().Padding(5, 10).Radius(6).Background(p.soft).Children(func() {
-					label(c, part.Header, 10, p.muted).Font("Consolas, monospace").SingleLine()
+				ui.Box().Style(s.Width(s.Fill), s.Padding(5, 10), s.Radius(6), s.Background(p.soft)).Children(func() {
+					label(part.Header, 10, p.muted).Style(s.Font("Consolas, monospace"), s.SingleLine(true))
 				})
 			}
 			return
 		}
-		ui.Row(c).FillWidth().Height(30).Gap(8).Padding(0, 8).AlignItems(ui.Center).Radius(6).Background(p.soft).Children(func() {
-			label(c, fmt.Sprintf("%d 行相同内容已折叠", part.Lines), 10, p.muted)
-			ui.Spacer(c)
+		ui.Row().Style(s.Width(s.Fill), s.Height(30), s.Gap(8), s.Padding(0, 8), s.Align(s.Center), s.Radius(6), s.Background(p.soft)).Children(func() {
+			label(fmt.Sprintf("%d 行相同内容已折叠", part.Lines), 10, p.muted)
+			ui.Spacer()
 			button := func(title string, expand func()) {
-				if ui.Button(c, title).Clicked() {
-					expand()
-				}
+				ui.Button(title).OnClick(expand)
 			}
 			if !part.First {
 				button("向上展开", part.ExpandUp)

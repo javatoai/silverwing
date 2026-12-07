@@ -2,6 +2,7 @@ package editor
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,21 +29,50 @@ func accessDiff() (old, nw string) {
 	return a.String(), b.String()
 }
 
+// accessAll returns the nodes assistive technology reads of the window,
+// in the order it reads them.
+func accessAll(tt *tester) []platform.AccessNode { return tt.Access().Nodes }
+
+// accessByRole returns the node of a role named name.
+func accessByRole(tt *tester, role ui.AccessRole, name string) (platform.AccessNode, bool) {
+	for _, a := range accessAll(tt) {
+		if a.Role == role && a.Label == name {
+			return a, true
+		}
+	}
+	return platform.AccessNode{}, false
+}
+
+// accessNamed returns the node named name.
+func accessNamed(tt *tester, name string) (platform.AccessNode, bool) {
+	for _, a := range accessAll(tt) {
+		if a.Label == name {
+			return a, true
+		}
+	}
+	return platform.AccessNode{}, false
+}
+
+// rectOf is a box of the access tree in DIPs.
+func rectOf(r platform.RectF) ui.Rect {
+	return ui.Rect{X: float32(r.X), Y: float32(r.Y), W: float32(r.W), H: float32(r.H)}
+}
+
 // accessLine is a line of a diff as assistive technology reads it.
 type accessLine struct {
-	role       ui.Role
+	role       ui.AccessRole
 	text, line string
 }
 
 // sideLines returns the lines inside the text field named side, in the
 // order screen readers read them, and their boxes.
-func sideLines(tt *ui.Tester, side string) ([]accessLine, []ui.Rect) {
+func sideLines(tt *tester, side string) ([]accessLine, []ui.Rect) {
 	var lines []accessLine
 	var boxes []ui.Rect
 	in := false
-	for _, a := range tt.AccessAll() {
+	for _, a := range accessAll(tt) {
 		if a.Role == ui.RoleTextField {
-			in = a.Name == side
+			in = a.Label == side
 			continue
 		}
 		if !in {
@@ -51,8 +81,8 @@ func sideLines(tt *ui.Tester, side string) ([]accessLine, []ui.Rect) {
 		switch a.Role {
 		case ui.RoleText, ui.RoleInsertion, ui.RoleDeletion:
 			if strings.HasPrefix(a.Description, "Line ") || strings.HasPrefix(a.Description, "Old line ") {
-				lines = append(lines, accessLine{a.Role, a.Name, a.Description})
-				boxes = append(boxes, a.Bounds)
+				lines = append(lines, accessLine{a.Role, a.Label, a.Description})
+				boxes = append(boxes, rectOf(a.Bounds))
 				continue
 			}
 		}
@@ -84,7 +114,7 @@ func hasLines(got, want []accessLine) bool {
 func TestDiffAccessSplitLines(t *testing.T) {
 	old, nw := accessDiff()
 	d := &DiffState{Old: NewBuffer(old), New: NewBuffer(nw)}
-	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 900, 600)
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 900, 600)
 	tt.Frame()
 	oldLines, oldBoxes := sideLines(tt, "Old text")
 	newLines, newBoxes := sideLines(tt, "New text")
@@ -133,7 +163,7 @@ func TestDiffAccessSplitLines(t *testing.T) {
 func TestDiffAccessUnifiedLines(t *testing.T) {
 	old, nw := accessDiff()
 	d := &DiffState{Old: NewBuffer(old), New: NewBuffer(nw), Layout: DiffUnified}
-	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 900, 600)
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 900, 600)
 	tt.Frame()
 	lines, _ := sideLines(tt, "New text")
 	for _, want := range [][]accessLine{
@@ -153,7 +183,7 @@ func TestDiffAccessSeparators(t *testing.T) {
 	old, nw := accessDiff()
 	for _, layout := range []DiffLayout{DiffSplit, DiffUnified} {
 		d := &DiffState{Old: NewBuffer(old), New: NewBuffer(nw), Layout: layout}
-		tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 900, 600)
+		tt := newTester(func() { DiffView(d).Style(fillStyle) }, 900, 600)
 		tt.Frame()
 		for name, want := range map[string]string{
 			"17 unmodified lines": "Lines 1 to 17",
@@ -161,7 +191,7 @@ func TestDiffAccessSeparators(t *testing.T) {
 			"3 unmodified lines":  "Old lines 35 to 37, new lines 36 to 38",
 			"16 unmodified lines": "Lines 45 to 60",
 		} {
-			a, ok := tt.AccessByRole(ui.RoleGroup, name)
+			a, ok := accessByRole(tt, ui.RoleGroup, name)
 			if !ok || a.Description != want {
 				t.Errorf("layout %d: the separator %q is described %q (%v), want %q", layout, name, a.Description, ok, want)
 			}
@@ -178,7 +208,7 @@ func TestDiffAccessPatchNumbers(t *testing.T) {
 	for _, layout := range []DiffLayout{DiffSplit, DiffUnified} {
 		d := &DiffState{Layout: layout}
 		d.SetPatch(files[0])
-		tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 900, 400)
+		tt := newTester(func() { DiffView(d).Style(fillStyle) }, 900, 400)
 		tt.Frame()
 		lines, _ := sideLines(tt, "New text")
 		want := []accessLine{{ui.RoleText, "a", "Line 21"}, {ui.RoleInsertion, "B", "Line 22"}, {ui.RoleText, "c", "Line 23"}}
@@ -188,6 +218,28 @@ func TestDiffAccessPatchNumbers(t *testing.T) {
 		if !hasLines(lines, want) {
 			t.Errorf("layout %d reads %v, want %v", layout, lines, want)
 		}
+	}
+}
+
+// Deleted lines standing on collapsed lines, as a unified view shows them
+// without context lines, are read as deleted.
+func TestDiffAccessDeletedOnCollapsedLines(t *testing.T) {
+	var a []string
+	for i := range 40 {
+		a = append(a, fmt.Sprintf("line %d", i))
+	}
+	b := slices.Delete(slices.Clone(a), 20, 21)
+	d := &DiffState{Old: NewBuffer(strings.Join(a, "\n") + "\n"), New: NewBuffer(strings.Join(b, "\n") + "\n"), Layout: DiffUnified, ContextLines: -1}
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 800, 400)
+	tt.Frame()
+	var read []string
+	for _, n := range accessAll(tt) {
+		if n.Role == ui.RoleDeletion {
+			read = append(read, n.Label)
+		}
+	}
+	if !slices.Equal(read, []string{"line 20"}) {
+		t.Errorf("deleted lines read: %q, want line 20", read)
 	}
 }
 
@@ -206,14 +258,14 @@ func TestDiffAccessLinesInView(t *testing.T) {
 		// compared off the main thread there, and reads no line until
 		// that ends.
 		d.Hunks()
-		tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 900, 400)
+		tt := newTester(func() { DiffView(d).Style(fillStyle) }, 900, 400)
 		tt.Frame()
 		count := func() (int, string) {
 			deleted, first := 0, ""
-			for _, a := range tt.AccessAll() {
+			for _, a := range accessAll(tt) {
 				if a.Role == ui.RoleDeletion {
 					if deleted == 0 {
-						first = a.Name
+						first = a.Label
 					}
 					deleted++
 				}
@@ -246,7 +298,7 @@ func TestEditorLineBoxes(t *testing.T) {
 		fmt.Fprintf(&sb, "line %d\n", i)
 	}
 	st := &State{Buffer: NewBuffer(sb.String())}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill() }, 600, 400)
+	tt := newTester(func() { View(st).Style(fillStyle) }, 600, 400)
 	tt.Frame()
 	st.SetScrollY(100 * float64(st.ed.view.lineHeight))
 	tt.Frame()
@@ -286,7 +338,7 @@ func TestDiffLineBoxes(t *testing.T) {
 	old, nw := accessDiff()
 	for _, layout := range []DiffLayout{DiffSplit, DiffUnified} {
 		d := &DiffState{Old: NewBuffer(old), New: NewBuffer(nw), Layout: layout}
-		tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 900, 600)
+		tt := newTester(func() { DiffView(d).Style(fillStyle) }, 900, 600)
 		tt.Frame()
 		sides := []struct {
 			name, line, text string
@@ -298,13 +350,13 @@ func TestDiffLineBoxes(t *testing.T) {
 				ed               *editor
 			}{"Old text", "Line 21", "line 20", &d.eds[0]})
 		}
-		sep, ok := tt.AccessByRole(ui.RoleGroup, "17 unmodified lines")
+		sep, ok := accessByRole(tt, ui.RoleGroup, "17 unmodified lines")
 		if !ok {
 			t.Fatal("no separator of lines 1 to 17")
 		}
 		for _, side := range sides {
-			field, _ := tt.Access(side.name)
-			n := platform.AccessNode{Bounds: platform.RectF{X: float64(field.Bounds.X), Y: float64(field.Bounds.Y), W: float64(field.Bounds.W), H: float64(field.Bounds.H)}}
+			field, _ := accessNamed(tt, side.name)
+			n := platform.AccessNode{Bounds: field.Bounds}
 			side.ed.accessibility(&n)
 			if len(n.LineBoxes) == 0 || len(n.LineBoxes) > 40 {
 				t.Fatalf("layout %d, %s: %d line boxes", layout, side.name, len(n.LineBoxes))
@@ -325,7 +377,7 @@ func TestDiffLineBoxes(t *testing.T) {
 			// Line 6, collapsed, where the separator is.
 			start, count, _ = platform.LineUnits(n.Value, 5)
 			got = platform.RangeBounds(&n, start, count)
-			if float32(got.Y) != sep.Bounds.Y || float32(got.H) != sep.Bounds.H {
+			if got.Y != sep.Bounds.Y || got.H != sep.Bounds.H {
 				t.Errorf("layout %d, %s: line 6, collapsed, is at %v, its separator at %v", layout, side.name, got, sep.Bounds)
 			}
 			if got == n.Bounds {

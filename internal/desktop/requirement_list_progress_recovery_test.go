@@ -7,6 +7,7 @@ import (
 
 	"silverwing-go/internal/application"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -27,9 +28,9 @@ func TestRequirementListProgressInitialFailurePanelRetry(t *testing.T) {
 	s.page, s.backend = "requirements", &estimateBadgeBackend{}
 	s.requirementUnit.state.requirementsRequested, s.requirementUnit.state.requirementsLoadError = true, "读取 Sprint 目录超时"
 	probe := holdRequirementProgressIdentityProbe(t, s)
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			s.requirementFailurePanel(c, setTheme(c, false), []string{s.requirementUnit.state.requirementsLoadError}, true)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			s.requirementFailurePanel(setTheme(false), []string{s.requirementUnit.state.requirementsLoadError}, true)
 		})
 	}, 640, 360)
 	if err := tester.Click("重试需求查询"); err != nil {
@@ -86,11 +87,11 @@ func TestRequirementListProgressCatalogueFailureRetryEntrances(t *testing.T) {
 					len(s.requirementUnit.state.requirements) != 0 || s.requirementUnit.state.requirementListJobs.current != nil {
 					t.Fatal("progress changed the existing missing-Sprint selection/list policy or automatically queried another Sprint")
 				}
-				tester := ui.NewTester(func(c *ui.Context) {
-					ui.Column(c).Fill().Children(func() {
-						s.requirementFailurePanel(c, setTheme(c, false), []string{s.requirementUnit.state.requirementsLoadError}, true)
+				tester := ui.NewTester(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+						s.requirementFailurePanel(setTheme(false), []string{s.requirementUnit.state.requirementsLoadError}, true)
 					})
-					s.renderRequirementListProgressDialog(c, setTheme(c, false))
+					s.renderRequirementListProgressDialog(setTheme(false))
 				}, 800, 640)
 				_, dialogVisible := tester.Find("需求刷新进度弹窗")
 				if dialogVisible != entrance.visible {
@@ -209,9 +210,9 @@ func TestRequirementListProgressIncompleteEstimatesKeepsAppliedList(t *testing.T
 				p.steps["estimates"].Completed != 0 || len(p.failures) != 1 || p.failures[0] != warning {
 				t.Fatalf("incomplete metadata was reported as full success or list application failure: %+v", p)
 			}
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill()
-				s.renderRequirementListProgressDialog(c, setTheme(c, false))
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
+				s.renderRequirementListProgressDialog(setTheme(false))
 			}, 800, 640)
 			_, shown := tester.Find("需求刷新进度弹窗")
 			if shown != visible || visible && !tester.HasText(warning) {

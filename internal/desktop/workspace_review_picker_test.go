@@ -25,7 +25,7 @@ func TestWorkspaceReviewPickerStaysOpenAndRestoresFocus(t *testing.T) {
 		page:          "tasks",
 	}
 	t.Cleanup(func() { s.cancelWorkspaceReviewDebounce(state) })
-	tester := ui.NewTester(func(c *ui.Context) { s.renderWorkspaceReviewPage(c, setTheme(c, false)) }, 1100, 760)
+	tester := ui.NewTester(func() { s.renderWorkspaceReviewPage(setTheme(false)) }, 1100, 760)
 	click := func(label string) {
 		t.Helper()
 		if err := tester.Click(label); err != nil {
@@ -61,7 +61,7 @@ func TestWorkspaceReviewPickerStaysOpenAndRestoresFocus(t *testing.T) {
 		t.Fatal("Escape closed the review or did not restore picker trigger focus")
 	}
 	click("提交范围：提交 b")
-	tester.ClickAt(1080, 730)
+	tester.ClickAt(ui.Point{X: 1080, Y: 730})
 	if state.CommitPickerOpen || !state.Open {
 		t.Fatal("outside click did not close only the picker")
 	}

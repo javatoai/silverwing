@@ -1,21 +1,39 @@
 package desktop
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
-type palette struct{ bg, surface, side, soft, line, text, muted, blue, selected, green, greenBg, amber, amberBg, danger, purple, purpleBg ui.Color }
+type palette struct{ bg, surface, side, soft, line, text, muted, blue, selected, green, greenBg, amber, amberBg, danger, purple, purpleBg s.Color }
 
 func colors(dark bool) palette {
 	if dark {
 		return palette{
-			ui.Hex("#0C111B"), ui.Hex("#121925"), ui.Hex("#151E2B"), ui.Hex("#1A2433"), ui.Hex("#263244"), ui.Hex("#E6E1E5"), ui.Hex("#CAC4D0"), ui.Hex("#60A5FA"), ui.Hex("#1E3A8A"), ui.Hex("#86EFAC"), ui.Hex("#163C30"), ui.Hex("#FCD28A"), ui.Hex("#403426"), ui.Hex("#F87171"), ui.Hex("#D0BCFF"), ui.Hex("#302447"),
+			s.Hex("#0C111B"), s.Hex("#121925"), s.Hex("#151E2B"), s.Hex("#1A2433"), s.Hex("#263244"), s.Hex("#E6E1E5"), s.Hex("#CAC4D0"), s.Hex("#60A5FA"), s.Hex("#1E3A8A"), s.Hex("#86EFAC"), s.Hex("#163C30"), s.Hex("#FCD28A"), s.Hex("#403426"), s.Hex("#F87171"), s.Hex("#D0BCFF"), s.Hex("#302447"),
 		}
 	}
 	return palette{
-		ui.Hex("#F4F7FB"), ui.Hex("#FCFDFF"), ui.Hex("#F7F9FC"), ui.Hex("#F0F3F8"), ui.Hex("#E5EAF1"), ui.Hex("#1D1B20"), ui.Hex("#49454F"), ui.Hex("#356AE6"), ui.Hex("#E8EEFF"), ui.Hex("#24744D"), ui.Hex("#ECF7F0"), ui.Hex("#926116"), ui.Hex("#FFF5E2"), ui.Hex("#DC2626"), ui.Hex("#5D469F"), ui.Hex("#F0EBFA"),
+		s.Hex("#F4F7FB"), s.Hex("#FCFDFF"), s.Hex("#F7F9FC"), s.Hex("#F0F3F8"), s.Hex("#E5EAF1"), s.Hex("#1D1B20"), s.Hex("#49454F"), s.Hex("#356AE6"), s.Hex("#E8EEFF"), s.Hex("#24744D"), s.Hex("#ECF7F0"), s.Hex("#926116"), s.Hex("#FFF5E2"), s.Hex("#DC2626"), s.Hex("#5D469F"), s.Hex("#F0EBFA"),
 	}
 }
 
-func setTheme(c *ui.Context, dark bool) palette {
+var desktopPalette = func() palette {
+	light, dark := colors(false), colors(true)
+	return palette{
+		bg: s.LightDark(light.bg, dark.bg), surface: s.LightDark(light.surface, dark.surface),
+		side: s.LightDark(light.side, dark.side), soft: s.LightDark(light.soft, dark.soft),
+		line: s.LightDark(light.line, dark.line), text: s.LightDark(light.text, dark.text),
+		muted: s.LightDark(light.muted, dark.muted), blue: s.LightDark(light.blue, dark.blue),
+		selected: s.LightDark(light.selected, dark.selected),
+		green:    s.LightDark(light.green, dark.green), greenBg: s.LightDark(light.greenBg, dark.greenBg),
+		amber: s.LightDark(light.amber, dark.amber), amberBg: s.LightDark(light.amberBg, dark.amberBg),
+		danger: s.LightDark(light.danger, dark.danger),
+		purple: s.LightDark(light.purple, dark.purple), purpleBg: s.LightDark(light.purpleBg, dark.purpleBg),
+	}
+}()
+
+func nativeDesktopTheme(dark bool) *ui.Theme {
 	p := colors(dark)
 	t := ui.LightTheme()
 	if dark {
@@ -24,11 +42,15 @@ func setTheme(c *ui.Context, dark bool) palette {
 	t.Background, t.Surface, t.SurfaceHover, t.SurfacePressed = p.bg, p.surface, p.soft, p.selected
 	t.Text, t.TextMuted, t.Border = p.text, p.muted, p.line
 	t.Danger = p.danger
-	t.Accent, t.AccentHover, t.AccentPressed = p.blue, ui.Hex("#285CD3"), ui.Hex("#2454C6")
-	t.AccentText = ui.Hex("#FFFFFF")
+	t.Accent, t.AccentHover, t.AccentPressed = p.blue, s.Hex("#285CD3"), s.Hex("#2454C6")
+	t.AccentText = s.Hex("#FFFFFF")
 	t.FontSize, t.Radius, t.Spacing = 14, 8, 4
-	c.SetTheme(t)
-	return p
+	return t
+}
+
+func setTheme(dark bool) palette {
+	ui.Current().SetTheme(nativeDesktopTheme(dark))
+	return colors(dark)
 }
 
 // A single line-icon vocabulary; every icon inherits the current text color.
@@ -102,52 +124,50 @@ var icons = func() map[string]*ui.SVG {
 	return m
 }()
 
-func icon(c *ui.Context, name string, size float32, color ui.Color) {
-	ui.Icon(c, icons[name]).Width(size).Height(size).Shrink(0).TextColor(color)
+func icon(name string, size float32, color s.Color) {
+	ui.Icon(icons[name]).Style(s.Width(size), s.Height(size), s.NoShrink(true), s.TextColor(color))
 }
 
-func label(c *ui.Context, text string, size float32, color ui.Color) ui.Element {
-	return ui.Text(c, text).FontSize(size).TextColor(color)
+func label(text string, size float32, color s.Color) ui.Element {
+	return ui.Text(text).Style(s.FontSize(size), s.TextColor(color))
 }
 
-func action(c *ui.Context, key, name, text string, p palette, primary bool) bool {
-	return actionButton(c, key, name, text, p, primary).Clicked()
+func action(key, name, text string, p palette, primary bool) ui.Element {
+	return actionButton(key, name, text, p, primary)
 }
 
-func actionButton(c *ui.Context, key, name, text string, p palette, primary bool) ui.Element {
+func actionButton(key, name, text string, p palette, primary bool) ui.Element {
 	accessibleName := text
 	if accessibleName == "" {
 		accessibleName = map[string]string{"moon": "切换深色主题", "sun": "切换浅色主题", "refresh": "刷新", "more": "任务操作", "copy": "复制", "plus": "添加"}[name]
 	}
-	b := ui.ButtonBase(c.Key(key)).Row().Gap(7).Height(34).Padding(0, 16).Radius(20).AlignItems(ui.Center).TextColor(p.text).Label(accessibleName)
+	bg, hover, fg := p.surface, p.soft, p.text
+	if primary {
+		bg, hover, fg = s.Hex("#356AE6"), s.Hex("#2454C6"), s.Hex("#FFFFFF")
+	}
+	b := ui.ButtonBase().Key(key).Label(accessibleName).Style(
+		s.Direction(s.Horizontal), s.Gap(7), s.Height(34), s.Padding(0, 16),
+		s.Radius(20), s.Align(s.Center), s.TextColor(fg),
+		s.Background(bg), s.Hover(s.Background(hover)),
+	)
 	if text == "" {
 		b.Tooltip(accessibleName)
 	}
-	bg, fg := p.surface, p.text
-	if primary {
-		bg, fg = ui.Hex("#356AE6"), ui.Hex("#FFFFFF")
-	} else {
-		b.Border(1, p.line)
+	if !primary {
+		b.Style(s.BorderWidth(1), s.BorderColor(p.line))
 	}
-	if b.Hovered() {
-		if primary {
-			bg = ui.Hex("#2454C6")
-		} else {
-			bg = p.soft
-		}
-	}
-	b.Background(bg).Children(func() {
+	b.Children(func() {
 		if name != "" {
-			icon(c, name, 17, fg)
+			icon(name, 17, fg)
 		}
 		if text != "" {
-			label(c, text, 13, fg).NoWrap()
+			label(text, 13, fg).Style(s.NoWrap(true))
 		}
 	})
 	return b
 }
 
-func pill(c *ui.Context, text string, p palette) {
+func pill(text string, p palette) {
 	bg, fg := p.soft, p.muted
 	switch text {
 	case "进行中":
@@ -157,5 +177,5 @@ func pill(c *ui.Context, text string, p palette) {
 	case "已完成", "干净", "已就绪", "已安装":
 		bg, fg = p.greenBg, p.green
 	}
-	ui.Box(c).Padding(3, 8).Radius(5).Background(bg).Children(func() { label(c, text, 11, fg).NoWrap() })
+	ui.Box().Style(s.Padding(3, 8), s.Radius(5), s.Background(bg)).Children(func() { label(text, 11, fg).Style(s.NoWrap(true)) })
 }

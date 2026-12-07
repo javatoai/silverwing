@@ -49,6 +49,9 @@ type surface struct {
 	// whose key ups an input method or Command may keep (key).
 	held platform.HeldKeys
 
+	// capture gives the content every key pressed first (CaptureKeys).
+	capture bool
+
 	// downX and downY place the last press, where a context menu opens.
 	downX, downY float64
 	clicks       platform.ClickCounter
@@ -106,6 +109,9 @@ type listener struct {
 }
 
 func (s *surface) send(ev platform.SurfaceEvent) bool {
+	// A finger's pointer events pan what scrolls under it and long-press
+	// in the content (Touch), as on phones.
+	ev.Touch = ev.Pointer == platform.PointerTouch
 	if !s.held.Track(ev) {
 		return false
 	}
@@ -225,45 +231,21 @@ func (s *surface) listen() {
 		}
 		x, y := s.point(e)
 		pointer, _ := device(e)
-		s.send(platform.SurfaceEvent{Kind: platform.PointerCancel, X: x, Y: y, Mods: s.mods(e), Pointer: pointer})
+		s.send(cancelEvent(pointer, x, y, s.mods(e)))
 	})
 	s.on(c, "pointerleave", true, func(e js.Value) {
 		if !primary(e) {
 			return
 		}
-		s.send(platform.SurfaceEvent{Kind: platform.PointerLeave})
+		pointer, _ := device(e)
+		s.send(platform.SurfaceEvent{Kind: platform.PointerLeave, Pointer: pointer})
 	})
 	// iOS sends a tap's mouse events even though its pointerdown was
 	// canceled: the mousedown would move the focus to the canvas, and the
 	// touch keyboard would hide as soon as it showed.
 	s.on(c, "mousedown", false, func(e js.Value) { e.Call("preventDefault") })
 	s.on(c, "contextmenu", false, func(e js.Value) { e.Call("preventDefault") })
-	s.on(c, "wheel", false, func(e js.Value) {
-		e.Call("preventDefault")
-		x, y := s.point(e)
-		dx, dy := e.Get("deltaX").Float(), e.Get("deltaY").Float()
-		precise := true
-		switch e.Get("deltaMode").Int() {
-		case 1: // lines
-			dx, dy, precise = dx*lineHeight, dy*lineHeight, false
-		case 2: // pages
-			dx, dy, precise = dx*s.width, dy*s.height, false
-		default:
-			// A wheel's notches, which browsers give as pixels too.
-			if w := e.Get("wheelDeltaY"); w.Type() == js.TypeNumber && w.Int() != 0 && w.Int()%120 == 0 {
-				precise = false
-			}
-		}
-		if precise && e.Get("ctrlKey").Bool() {
-			// A touchpad's pinch, which Chrome and Firefox send as
-			// scrolling with Control held, as they do Control and two
-			// fingers: Chrome scrolls 100 pixels by the natural log of
-			// the scale.
-			s.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: x, Y: y, Scale: math.Exp(-dy / 100), Mods: s.mods(e)})
-			return
-		}
-		s.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: x, Y: y, DX: dx, DY: dy, Precise: precise, Mods: s.mods(e)})
-	})
+	s.on(c, "wheel", false, s.wheel)
 	// Safari sends pinches as gesture events instead, whose scale is from
 	// 1 as the pinch began; without preventDefault it zooms the page.
 	pinch := 1.0
@@ -430,6 +412,50 @@ func (s *surface) listen() {
 // lineHeight is how many DIPs a line of a wheel scrolls.
 const lineHeight = 16
 
+// wheel scrolls the content, or zooms it for a touchpad's pinch. A window
+// in the page's element #mygo leaves the page the wheel its content does
+// not take, which scrolls the page around it, as a scroll view at its end
+// lets the one around it scroll; with Control held, the browser would zoom
+// the page instead. A window filling the page keeps every wheel, which
+// would otherwise go back a page or bounce it.
+func (s *surface) wheel(e js.Value) {
+	x, y := s.point(e)
+	dx, dy := e.Get("deltaX").Float(), e.Get("deltaY").Float()
+	ctrl := e.Get("ctrlKey").Bool()
+	precise := true
+	switch e.Get("deltaMode").Int() {
+	case 1: // lines
+		dx, dy, precise = dx*lineHeight, dy*lineHeight, false
+	case 2: // pages
+		dx, dy, precise = dx*s.width, dy*s.height, false
+	default:
+		// A wheel's notches, which browsers give as pixels too.
+		if w := e.Get("wheelDeltaY"); w.Type() == js.TypeNumber && w.Int() != 0 && w.Int()%120 == 0 {
+			precise = false
+		}
+	}
+	chain := s.w.embedded && !ctrl
+	if !chain {
+		e.Call("preventDefault")
+	} else if c := e.Get("cancelable"); c.Type() == js.TypeBoolean && !c.Bool() {
+		// The page scrolls with the rest of a gesture whose first wheel
+		// the content did not take: the browser no longer lets it be
+		// taken, and the content scrolling too would move both.
+		return
+	}
+	if precise && ctrl {
+		// A touchpad's pinch, which Chrome and Firefox send as
+		// scrolling with Control held, as they do Control and two
+		// fingers: Chrome scrolls 100 pixels by the natural log of
+		// the scale.
+		s.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: x, Y: y, Scale: math.Exp(-dy / 100), Mods: s.mods(e)})
+		return
+	}
+	if s.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: x, Y: y, DX: dx, DY: dy, Precise: precise, Mods: s.mods(e)}) && chain {
+		e.Call("preventDefault")
+	}
+}
+
 // copy has the content copy, or cut, its selection, and gives the browser
 // the text, which the clipboard event carries to the system's clipboard.
 func (s *surface) copy(e js.Value, cmd string) {
@@ -483,6 +509,17 @@ func (s *surface) touch(e js.Value, kind platform.SurfaceEventKind) {
 	_, pressure := device(e)
 	w, h := contact(e)
 	s.send(platform.SurfaceEvent{Kind: kind, ID: uint64(e.Get("pointerId").Int()), X: x, Y: y, Mods: s.mods(e), Pressure: pressure, Width: w, Height: h})
+}
+
+// cancelEvent returns the event of a pointer the browser took (pointercancel)
+// at x, y: a finger lets go far outside what it pressed, as on phones, which
+// ends its pan, press and long press; a mouse's or a pen's buttons go up with
+// no release.
+func cancelEvent(pointer platform.PointerKind, x, y float64, mods platform.Modifiers) platform.SurfaceEvent {
+	if pointer == platform.PointerTouch {
+		return platform.SurfaceEvent{Kind: platform.PointerUp, X: -1e6, Y: -1e6, Mods: mods, Pointer: pointer, Canceled: true}
+	}
+	return platform.SurfaceEvent{Kind: platform.PointerCancel, X: x, Y: y, Mods: mods, Pointer: pointer}
 }
 
 // contact returns the size of a finger's contact of a pointer event, in
@@ -605,7 +642,7 @@ func (s *surface) key(e js.Value, down bool) {
 	}
 	k, physical, keyCode := keyOf(name, code), codeKey(code), platform.KeyCodeForDOM(code)
 	primary := mods&platform.ModCtrl != 0
-	if down && primary && mods&(platform.ModAlt|platform.ModShift) == 0 {
+	if down && primary && mods&(platform.ModAlt|platform.ModShift) == 0 && !s.capture {
 		switch k {
 		case platform.KeyV:
 			// The paste event brings the clipboard's text.
@@ -627,6 +664,10 @@ func (s *surface) key(e js.Value, down bool) {
 		return
 	}
 	switch {
+	case s.capture:
+		// What the browser keeps for itself (Cmd+W, Cmd+T, Ctrl+Tab)
+		// it does anyway.
+		e.Call("preventDefault")
 	case name == "F5" || name == "F11" || name == "F12":
 	case utf8.RuneCountInString(name) > 1 || primary:
 		e.Call("preventDefault")
@@ -715,7 +756,7 @@ func (s *surface) measure() bool {
 
 // pixels returns the size of frames, as package ui computes it.
 func (s *surface) pixels() (int, int) {
-	return int(math.Ceil(float64(float32(s.width) * float32(s.scale)))), int(math.Ceil(float64(float32(s.height) * float32(s.scale))))
+	return platform.FramePixels(float32(s.width), float32(s.height), float32(s.scale))
 }
 
 // drawFrame handles a frame of the browser's, when the content asked for
@@ -809,6 +850,12 @@ var cursors = [...]string{
 	platform.CursorNoDrop: "no-drop",
 }
 
+// CaptureKeys gives the content every key pressed first: copying and
+// pasting keys come as keys rather than the browser's clipboard events,
+// and the browser does nothing with the keys it lets a page keep (F5,
+// Ctrl+S, Ctrl+P).
+func (s *surface) CaptureKeys(on bool) { s.capture = on }
+
 func (s *surface) SetCursor(c platform.Cursor) {
 	name := "default"
 	if int(c) < len(cursors) && cursors[c] != "" {
@@ -820,15 +867,14 @@ func (s *surface) SetCursor(c platform.Cursor) {
 // SetTextInput moves the textarea to the caret, where input methods show
 // their candidates, and lets touch devices show their keyboard while an
 // element takes text: browsers show it, or hide it, as the inputmode of
-// the focused textarea changes. Keys of a hardware keyboard come either
-// way.
+// the focused textarea changes, in the layout of the input's keyboard.
+// Keys of a hardware keyboard come either way.
 func (s *surface) SetTextInput(t platform.TextInputState) {
-	if t.Active != s.text.Active {
-		mode := "none"
-		if t.Active {
-			mode = "text"
-		}
+	if mode := inputMode(t); mode != inputMode(s.text) {
 		s.input.Call("setAttribute", "inputmode", mode)
+	}
+	if ac := autocomplete(t); ac != autocomplete(s.text) {
+		s.input.Call("setAttribute", "autocomplete", ac)
 	}
 	s.text = t
 	st := s.input.Get("style")
@@ -840,6 +886,54 @@ func (s *surface) SetTextInput(t platform.TextInputState) {
 	st.Set("left", ftoa(t.Caret.X)+"px")
 	st.Set("top", ftoa(t.Caret.Y)+"px")
 	st.Set("height", ftoa(max(t.Caret.H, 1))+"px")
+}
+
+// inputMode returns the textarea's inputmode for t: none while nothing
+// takes text, which hides the on-screen keyboard.
+func inputMode(t platform.TextInputState) string {
+	if !t.Active {
+		return "none"
+	}
+	switch t.Traits.Keyboard {
+	case platform.KeyboardNumber:
+		return "numeric"
+	case platform.KeyboardDecimal:
+		return "decimal"
+	case platform.KeyboardPhone:
+		return "tel"
+	case platform.KeyboardEmail:
+		return "email"
+	case platform.KeyboardURL:
+		return "url"
+	case platform.KeyboardSearch:
+		return "search"
+	}
+	return "text"
+}
+
+// autocompletes are the textarea's autocomplete of each AutofillKind,
+// what the browser offers to fill in, as a code from a message.
+var autocompletes = [...]string{
+	platform.AutofillNone:        "off",
+	platform.AutofillUsername:    "username",
+	platform.AutofillPassword:    "current-password",
+	platform.AutofillNewPassword: "new-password",
+	platform.AutofillOneTimeCode: "one-time-code",
+	platform.AutofillEmail:       "email",
+	platform.AutofillName:        "name",
+	platform.AutofillPhone:       "tel",
+	platform.AutofillAddress:     "street-address",
+	platform.AutofillPostalCode:  "postal-code",
+	platform.AutofillCreditCard:  "cc-number",
+}
+
+// autocomplete returns the textarea's autocomplete for t: off while
+// nothing takes text.
+func autocomplete(t platform.TextInputState) string {
+	if k := int(t.Traits.Autofill); t.Active && k < len(autocompletes) {
+		return autocompletes[k]
+	}
+	return "off"
 }
 
 func (s *surface) UpdateAccessibility(*platform.AccessTree)  {}

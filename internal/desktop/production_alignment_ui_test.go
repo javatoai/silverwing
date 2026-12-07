@@ -54,6 +54,7 @@ func TestProductionInformationColumnsAndStatusAlignment(t *testing.T) {
 				captureProductionSummary(t, tester, fmt.Sprintf("alignment-conflict-%d-dark-%t", width, dark))
 				b.Intent, b.Phase = nil, "READY"
 				s.releaseUnit.state.production.batches[0] = b
+				s.publishProductionPresentation()
 				tester.Frame()
 				picker := productionAlignmentRect(t, tester, "待合并的单个远端分支")
 				card := productionAlignmentRect(t, tester, "合并分支卡片")
@@ -79,7 +80,7 @@ func TestProductionSyncAndRecordActionsStayAligned(t *testing.T) {
 				v.Preview.Target = b.Target
 				s.releaseUnit.state.production.batches[0] = b
 				tester := productionCardsTester(s, width, dark)
-				tester.SetSize(width, 1800)
+				tester.Resize(float32(width), float32(1800))
 				tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
 				card := productionAlignmentRect(t, tester, "构建生产 Tag卡片")
 				diff := productionAlignmentRect(t, tester, "查看主分支差异")
@@ -110,6 +111,7 @@ func TestProductionSyncAndRecordActionsStayAligned(t *testing.T) {
 				b.Target.ServiceName = "data-sync-service"
 				v.Preview.Target = b.Target
 				s.releaseUnit.state.production.batches[0] = b
+				s.publishProductionPresentation()
 				tester.Frame()
 				if width >= 960 {
 					var previous ui.Rect

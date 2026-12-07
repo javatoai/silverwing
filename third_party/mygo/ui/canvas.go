@@ -1,30 +1,24 @@
 package ui
 
-import (
-	"image"
-
-	"github.com/egoist/mygo/internal/scene"
-)
+import "github.com/egoist/mygo/internal/scene"
 
 // A Canvas is a bitmap that a painter draws, on the GPU where the window
 // draws there: render to texture, as SkSurface, LÖVE's Canvas and raylib's
 // RenderTexture2D. A view draws what seldom changes into one once, as a
 // chart's grid or a map's ground, and shows it every frame for the price
-// of an image; fades or tints a whole layer at once; or draws at a
-// resolution of its own and shows it scaled, as pixel art scales up
-// crisp (game.IntegerFit, in the game plugin).
+// of an image; a pass of shaders draws into one that the next reads
+// (ui/shader's Options.Images); or a drawing at a resolution of its own
+// shows scaled, as pixel art scales up crisp (Bitmap.Pixelated).
 //
 // It keeps what was last drawn into it until Draw draws it anew, and
-// shows anywhere a bitmap does, through Bitmap.
+// shows anywhere a bitmap does, through Bitmap: an Image element, or
+// Painter.Image and ImageRegion. Drawing it anew lays out and paints
+// nothing else.
 type Canvas struct {
 	img *scene.Image
 	bm  *Bitmap
-	// part is the bitmap of the canvas's top left corner that region
-	// returned last.
-	part *Bitmap
-	// cache tells, for the layer of an element kept by Cache, whether
-	// what it paints changed.
-	cache *layerCache
+	// own are the atlases of what Draw drew last (keep).
+	own *scene.Owned
 }
 
 // NewCanvas returns a canvas of w×h pixels, transparent until drawn.
@@ -42,72 +36,80 @@ func (cv *Canvas) Size() (w, h int) { return cv.img.W, cv.img.H }
 
 // Draw draws the canvas anew, cleared to transparent, with what fn paints
 // with cp in the canvas's pixels, during the frame p paints: a Draw
-// callback's painter. What fn paints is what any painter paints: shapes,
-// paths, text, images, parts of them, other canvases, under transforms and
-// clips. Drawn, the canvas shows it from this frame on.
-func (cv *Canvas) Draw(p *Painter, fn func(cp *Painter)) { cv.draw(p, 1, fn) }
-
-// draw is Draw with scale pixels a DIP, the units fn paints in.
-func (cv *Canvas) draw(p *Painter, scale float32, fn func(cp *Painter)) {
-	cv.drawPart(p, scale, cv.img.W, cv.img.H, fn)
-}
-
-// drawPart is draw into the canvas's top left w×h pixels, as an effect's
-// layer larger than its content: fn paints nothing beyond them, and
-// backdrops end at their edge (scene.Scene.Drawn), as in a canvas of that
-// size.
-func (cv *Canvas) drawPart(p *Painter, scale float32, w, h int, fn func(cp *Painter)) {
-	cv.paint(p, scale, w, h, fn)
-	cv.drawn(p)
-}
-
-// paint paints fn into the canvas's scene, as drawPart does, leaving the
-// canvas as it shows.
-func (cv *Canvas) paint(p *Painter, scale float32, w, h int, fn func(cp *Painter)) {
+// function's painter. What fn paints is what any painter paints: shapes,
+// paths, text, images, parts of them, other canvases, shaders, under
+// transforms and clips. Drawn, the canvas shows it from this frame on,
+// wherever it shows: the renderers draw again what shows it, though what
+// shows it paints nothing anew.
+func (cv *Canvas) Draw(p *Painter, fn func(cp *Painter)) {
 	s := cv.img.Scene
 	s.Reset(cv.img.W, cv.img.H, scene.Color{})
-	if w != cv.img.W || h != cv.img.H {
-		s.Drawn = image.Pt(w, h)
-	}
-	s.Scale = scale
-	parent := p.s
-	s.MaskAtlas, s.ColorAtlas, s.Text = parent.MaskAtlas, parent.ColorAtlas, parent.Text
-	part := Rect{W: float32(w) / scale, H: float32(h) / scale}
-	cp := &Painter{rt: p.rt, s: s, scale: scale, opacity: 1, clip: part, theme: p.theme}
-	if s.Drawn != (image.Point{}) {
-		cp.Clip(part, 0, func() { fn(cp) })
-	} else {
-		fn(cp)
-	}
-}
-
-// drawn has the canvas show what its scene holds from the frame p paints.
-func (cv *Canvas) drawn(p *Painter) {
+	s.Scale = 1
+	s.MaskAtlas, s.ColorAtlas, s.Text = p.s.MaskAtlas, p.s.ColorAtlas, p.s.Text
+	cp := &Painter{e: p.e, s: s, prev: s, scale: 1, opacity: 1, clip: Rect{W: float32(cv.img.W), H: float32(cv.img.H)}}
+	fn(cp)
+	cv.keep()
 	cv.img.Changed()
 	// The frame's renderer draws it, before the frame: canvases drawn in
 	// this one first, as they finish first.
-	top := &p.rt.scene
+	top := p.s
+	if p.e.painter.s != nil {
+		top = p.e.painter.s
+	}
 	top.Canvases = append(top.Canvases, cv.img)
 }
 
-// resize makes the canvas w×h pixels, transparent until drawn, keeping
-// its identity in renderers' texture caches: they replace its texture in
-// place, rather than keep the old one until the canvas is collected.
-func (cv *Canvas) resize(w, h int) {
-	cv.img.Resize(max(w, 1), max(h, 1))
-	cv.bm = &Bitmap{img: cv.img, w: cv.img.W, h: cv.img.H}
-	cv.part = nil
+// keep has the canvas's scene keep the bitmaps of the glyphs and masks it
+// draws, in atlases of its own (scene.Scene.Own). A renderer draws a
+// canvas from its scene whenever it has not its texture: one made anew,
+// as after the GPU went away, one that freed its textures while the
+// window was idle, another window's, or the one a capture draws in
+// memory. That may be long after Draw, when the atlases every window
+// shares hold other glyphs where the canvas's were, and other masks.
+func (cv *Canvas) keep() {
+	if cv.own == nil {
+		cv.own = &scene.Owned{}
+	}
+	cv.img.Scene.Own(cv.own)
 }
 
-// region returns the canvas's top left w×h pixels as a bitmap of that
-// size, sharing the canvas's texture: what reads it, as an effect's
-// shader, finds it transparent beyond them.
-func (cv *Canvas) region(w, h int) *Bitmap {
-	if w == cv.img.W && h == cv.img.H {
-		return cv.bm
+// Accelerated reports whether the frame draws on a GPU: a drawing that
+// only a GPU draws fast enough, as shaders over the whole window every
+// frame, draws something plainer where it does not. A frame that drew
+// otherwise than it was told, as the GPU went away or came back, paints
+// again. A Tester's frames draw on the CPU.
+func (p *Painter) Accelerated() bool {
+	a, ok := p.e.host.(interface{ accelerated() bool })
+	return ok && a.accelerated()
+}
+
+// accelerated reports whether the frame draws on a GPU (Painter.
+// Accelerated). The first frame makes its GPU renderer as it paints
+// rather than as it presents, to tell.
+func (h *windowHost) accelerated() bool {
+	if h.framing && !h.gpuTried && !h.waitGPU() {
+		h.makeGPU()
 	}
-	if p := cv.part; p == nil || p.w != w || p.h != h {
-		cv.part = &Bitmap{img: cv.img, w: w, h: h}
+	if !h.rechecking {
+		h.rechecking = true
+		h.e.framed = append(h.e.framed, h.recheck)
 	}
-	return cv.part
+	h.told, h.toldAsked = h.gpu != nil && !software(h.gpu), true
+	return h.told
+}
+
+// recheck paints the window again when the frame presented draws on a GPU
+// and accelerated told its painters otherwise, or the other way round: the
+// GPU went away or came back as it presented.
+func (h *windowHost) recheck() {
+	if h.toldAsked && h.told != (h.gpu != nil && !software(h.gpu)) {
+		h.e.markAll(dirtyPaint)
+	}
+	h.toldAsked = false
+}
+
+// software reports whether a renderer draws on the CPU, as Direct3D's WARP.
+func software(r gpuRenderer) bool {
+	s, ok := r.(interface{ Software() bool })
+	return ok && s.Software()
 }

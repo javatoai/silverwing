@@ -18,6 +18,7 @@ func TestIndependentCloneCreationUsesOnlySelectedRemoteBranch(t *testing.T) {
 	clone := form.moduleData["service"]["worker"]
 	clone.TargetBranch, clone.LastTargetBranch, clone.TargetEdited = "feature/old-worktree", "feature/old-worktree", true
 	form.draft.Branch, form.lastBranch = "", ""
+	tester.Publish()
 	tester.Frame()
 	if tester.HasText("任务分支输入") || tester.HasText("模块目标分支 · service:worker") || !tester.HasText("克隆分支选择器") {
 		t.Fatal("clone-only form should render just the remote branch selector")
@@ -25,7 +26,7 @@ func TestIndependentCloneCreationUsesOnlySelectedRemoteBranch(t *testing.T) {
 	if err := tester.Click("克隆分支选择器"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.Click("origin/develop"); err != nil {
+	if err := tester.Click("develop"); err != nil {
 		t.Fatal(err)
 	}
 	if message := s.taskCreationValidationError(); message != "" {
@@ -63,21 +64,24 @@ func TestIndependentCloneAppendUsesOnlySelectedRemoteBranch(t *testing.T) {
 			picker.remotes, picker.remotesLoaded = []string{"origin"}, true
 			picker.branches["origin"] = []string{"origin/main", "origin/develop"}
 			picker.branchesLoaded["origin"], picker.branchesLoadedAt["origin"] = true, time.Now()
+			s.refreshDesktop()
 			tester.Frame()
-			if !tester.HasText("请输入目标分支") {
-				t.Fatal("a Worktree appended to a task without a branch preset needs a per-module target input")
+			const targetInput = "请输入目标分支"
+			if _, found := tester.Find(targetInput); !found {
+				t.Fatalf("a Worktree appended to a task without a branch preset needs a per-module target input: %v", tester.Texts())
 			}
 			draft.TargetBranch, draft.LastTargetBranch, draft.TargetEdited = "feature/preserved", "feature/preserved", true
 			if err := tester.Click("独立克隆"); err != nil {
 				t.Fatal(err)
 			}
-			if !tester.HasText("克隆分支选择器") || tester.HasText("请输入目标分支") {
+			_, targetVisible := tester.Find(targetInput)
+			if !tester.HasText("克隆分支选择器") || targetVisible {
 				t.Fatal("append form still renders a second branch input for clone")
 			}
 			if err := tester.Click("克隆分支选择器"); err != nil {
 				t.Fatal(err)
 			}
-			if err := tester.Click("origin/develop"); err != nil {
+			if err := tester.Click("develop"); err != nil {
 				t.Fatal(err)
 			}
 			payload, _, err := s.taskAppendRequest()
@@ -96,7 +100,8 @@ func TestIndependentCloneAppendUsesOnlySelectedRemoteBranch(t *testing.T) {
 			if err := tester.Click("Worktree"); err != nil {
 				t.Fatal(err)
 			}
-			if draft.TargetBranch != "feature/preserved" || !tester.HasText("请输入目标分支") {
+			_, targetVisible = tester.Find(targetInput)
+			if draft.TargetBranch != "feature/preserved" || !targetVisible {
 				t.Fatal("strategy switch lost the Worktree target draft")
 			}
 		})

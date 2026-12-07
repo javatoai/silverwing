@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -45,10 +46,10 @@ func (s *app) pickNativePath(title, start string, directory bool, filters []mygo
 	}
 	s.settingsUnit.state.settingsPickerBusy = true
 	win := s.win
-	win.Invalidate()
+	s.refreshDesktop()
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: title, DefaultPath: start, Directory: directory, Filters: filters})
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			s.settingsUnit.state.settingsPickerBusy = false
 			if err != nil {
 				s.lastError = err.Error()
@@ -67,10 +68,10 @@ func (s *app) chooseSavePath(title, start string, filters []mygo.FileFilter, sel
 	}
 	s.settingsUnit.state.settingsPickerBusy = true
 	win := s.win
-	win.Invalidate()
+	s.refreshDesktop()
 	go func() {
 		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: win, Title: title, DefaultPath: start, Filters: filters})
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			s.settingsUnit.state.settingsPickerBusy = false
 			if err != nil {
 				s.lastError = err.Error()
@@ -94,105 +95,147 @@ func (s *app) confirmNative(title, message, detail string, confirmed func()) {
 	})
 }
 
-func (s *app) settingsImportDialog(c *ui.Context, p palette) {
+func (s *app) settingsImportDialog(p palette) {
+	c := ui.Current()
 	state := s.settingsUnit.state.settingsConfigRecovery
 	if state == nil || state.preview == nil || !state.previewOpen {
 		return
 	}
-	ui.DialogBase(c.Key("settings-import-preview"), &state.previewOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.34))
-		w, h := c.Size()
-		panel.Width(min(720, w-80)).Height(min(640, h-32)).Padding(20).Gap(12).Background(p.surface).Border(1, p.line).Radius(16)
+	open := ui.NewSignal(state.previewOpen)
+	ui.Watch(open.Get, func(visible, _ bool) {
+		if !visible && state.previewOpen {
+			state.previewOpen = false
+			s.refreshDesktop()
+		}
+	})
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.34)))
+		size := c.Size()
+		panel.Key("settings-import-preview").Style(
+			style.Width(func() style.Length { return style.Length(min(720, max(1, size.Get().Width-80))) }),
+			style.Height(func() style.Length { return style.Length(min(640, max(1, size.Get().Height-32))) }),
+			style.Padding(20), style.Gap(12), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(16))
 		panel.Children(func() {
-			label(c, "配置恢复预览", 17, p.text).FontWeight(600).Shrink(0)
-			label(c, state.preview.Path, 10, p.muted).SingleLine().Shrink(0)
-			ui.Scroll(c).Grow(1).MinHeight(0).Padding(12).Background(p.soft).Radius(8).Children(func() {
-				label(c, state.previewText, 11, p.text).LineHeight(1.45).Wrap().Selectable()
+			label("配置恢复预览", 17, p.text).Style(style.FontWeight(600), style.NoShrink(true))
+			label(state.preview.Path, 10, p.muted).Style(style.SingleLine(true), style.NoShrink(true))
+			ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(12), style.Background(p.soft), style.Radius(8)).Children(func() {
+				label(state.previewText, 11, p.text).Style(style.LineHeight(1.45), style.Wrap(true)).Selectable()
 			})
-			ui.Row(c).FillWidth().Gap(8).Shrink(0).Wrap().Justify(ui.End).Children(func() {
-				if action(c, "settings-import-cancel", "close", "取消", p, false) {
-					state.previewOpen = false
-				}
-				if action(c, "settings-import-apply", "arrow", "确认恢复", p, true) {
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.NoShrink(true), style.Wrap(true), style.Justify(style.End)).Children(func() {
+				actionButton("settings-import-cancel", "close", "取消", p, false).OnClick(func() { open.Set(false) })
+				actionButton("settings-import-apply", "arrow", "确认恢复", p, true).OnClick(func() {
 					s.confirmSettingsConfigImport()
-				}
+				})
 			})
 		})
 	})
+
 }
 
-func (s *app) settingsSkillPreviewDialog(c *ui.Context, p palette) {
+func (s *app) settingsSkillPreviewDialog(p palette) {
+	c := ui.Current()
 	if !s.settingsUnit.state.settingsSkillPreviewOpen {
 		return
 	}
-	state := s.settingsUnit.state.settingsExtensionRequests
-	markdownPreview := state != nil && state.previewMarkdown != nil
-	ui.DialogBase(c.Key("settings-skill-preview"), &s.settingsUnit.state.settingsSkillPreviewOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.34))
-		w, h := c.Size()
-		panel.Width(min(900, w-80)).Height(min(760, h-32)).Padding(20).Gap(12).Background(p.surface).Border(1, p.line).Radius(16)
+	previewReader := func() *markdownEditorState {
+		s.observeSettingsView()
+		if state := s.settingsUnit.state.settingsExtensionRequests; state != nil {
+			return state.previewMarkdown
+		}
+		return nil
+	}
+	open := ui.NewSignal(s.settingsUnit.state.settingsSkillPreviewOpen)
+	ui.Watch(open.Get, func(visible, _ bool) {
+		if !visible && s.settingsUnit.state.settingsSkillPreviewOpen {
+			s.settingsUnit.state.settingsSkillPreviewOpen = false
+			s.refreshDesktop()
+		}
+	})
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.34)))
+		size := c.Size()
+		panel.Key("settings-skill-preview").Style(
+			style.Width(func() style.Length { return style.Length(min(900, max(1, size.Get().Width-80))) }),
+			style.Height(func() style.Length { return style.Length(min(760, max(1, size.Get().Height-32))) }),
+			style.Padding(20), style.Gap(12), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(16))
 		panel.Children(func() {
-			ui.Row(c).Gap(8).Children(func() {
-				label(c, firstNonEmpty(s.settingsUnit.state.settingsSkillPreviewName, "Skill 预览"), 16, p.text).FontWeight(600).Grow(1)
-				if markdownPreview {
-					s.renderReadonlyMarkdownReaderActions(c, p, state.previewMarkdown, func(menu *overflowMenuBuilder) {
-						if menu.Item("copy-preview", "复制预览内容").Icon("copy").Chosen() {
-							s.copyTextToClipboard(c.Services(), s.settingsUnit.state.settingsSkillPreviewText, "预览内容已复制")
-						}
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				ui.Text(func() string {
+					s.observeSettingsView()
+					return firstNonEmpty(s.settingsUnit.state.settingsSkillPreviewName, "Skill 预览")
+				}).Style(style.FontSize(16), style.TextColor(p.text), style.FontWeight(600), style.Grow(1))
+				ui.DynamicOn(previewReader, func(markdownPreview *markdownEditorState) {
+					state := s.settingsUnit.state.settingsExtensionRequests
+					if markdownPreview != nil {
+						s.renderReadonlyMarkdownReaderActions(p, markdownPreview, func(menu *overflowMenuBuilder) {
+							menu.Item("copy-preview", "复制预览内容").Icon("copy").OnChoose(func() {
+								s.copyTextToClipboard(c, s.settingsUnit.state.settingsSkillPreviewText, "预览内容已复制")
+							})
+							if copyAction, ok := s.settingsExtensionPreviewFileAction(); ok {
+								menu.Item("copy-preview-path", "复制文件路径").Icon("file").OnChoose(func() {
+									s.copyTextToClipboard(c, state.previewPath, "文件路径已复制")
+								})
+								menu.Item("copy-preview-file", "复制文件引用").Icon("copy").OnChoose(func() {
+									s.dispatch(copyAction)
+								})
+							}
+						})
+					} else {
+						iconButton("settings-skill-preview-copy", "copy", "复制预览内容", p).OnClick(func() {
+							s.copyTextToClipboard(c, s.settingsUnit.state.settingsSkillPreviewText, "预览内容已复制")
+						})
 						if copyAction, ok := s.settingsExtensionPreviewFileAction(); ok {
-							if menu.Item("copy-preview-path", "复制文件路径").Icon("file").Chosen() {
-								s.copyTextToClipboard(c.Services(), state.previewPath, "文件路径已复制")
-							}
-							if menu.Item("copy-preview-file", "复制文件引用").Icon("copy").Chosen() {
+							iconButton("settings-skill-preview-copy-path", "file", "复制文件路径", p).OnClick(func() {
+								s.copyTextToClipboard(c, state.previewPath, "文件路径已复制")
+							})
+							iconButton("settings-skill-preview-copy-file", "copy", "复制文件引用", p).OnClick(func() {
 								s.dispatch(copyAction)
-							}
-						}
-					})
-				} else {
-					if iconButton(c, "settings-skill-preview-copy", "copy", "复制预览内容", p).Clicked() {
-						s.copyTextToClipboard(c.Services(), s.settingsUnit.state.settingsSkillPreviewText, "预览内容已复制")
-					}
-					if copyAction, ok := s.settingsExtensionPreviewFileAction(); ok {
-						if iconButton(c, "settings-skill-preview-copy-path", "file", "复制文件路径", p).Clicked() {
-							s.copyTextToClipboard(c.Services(), state.previewPath, "文件路径已复制")
-						}
-						if iconButton(c, "settings-skill-preview-copy-file", "copy", "复制文件引用", p).Clicked() {
-							s.dispatch(copyAction)
+							})
 						}
 					}
-				}
-				if action(c, "settings-skill-preview-close", "close", "关闭", p, false) {
-					s.settingsUnit.state.settingsSkillPreviewOpen = false
-				}
+				})
+				actionButton("settings-skill-preview-close", "close", "关闭", p, false).OnClick(func() { open.Set(false) })
 			})
-			ui.Column(c).Grow(1).MinHeight(260).Padding(14).Background(p.soft).Border(1, p.line).Radius(10).Children(func() {
-				state := s.settingsUnit.state.settingsExtensionRequests
-				if state != nil && state.previewLoading {
-					label(c, "正在读取预览…", 12, p.muted)
-				} else if state != nil && state.previewError != "" {
-					label(c, "预览读取失败："+state.previewError, 12, p.danger).Wrap().Selectable()
-					if retry, ok := s.settingsExtensionPreviewRetryAction(); ok {
-						if action(c, "settings-skill-preview-retry", "refresh", "重新读取", p, false) {
-							s.dispatch(retry)
-						}
-					}
-				} else if state != nil && state.previewMarkdown != nil {
-					s.renderReadonlyMarkdownReaderContent(c, p, state.previewMarkdown)
-				} else if s.settingsUnit.state.settingsSkillPreviewText == "" {
-					label(c, "没有可显示的预览内容。", 12, p.muted)
-				} else {
-					ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
-						label(c, s.settingsUnit.state.settingsSkillPreviewText, 12, p.text).LineHeight(1.55).Selectable()
-					})
+			ui.Column().Style(style.Grow(1), style.MinHeight(260), style.Padding(14), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(10)).Children(func() {
+				type previewState struct {
+					editor    *markdownEditorState
+					loading   bool
+					err, text string
 				}
+				ui.DynamicOn(func() previewState {
+					v := previewState{editor: previewReader(), text: s.settingsUnit.state.settingsSkillPreviewText}
+					if state := s.settingsUnit.state.settingsExtensionRequests; state != nil {
+						v.loading, v.err = state.previewLoading, state.previewError
+					}
+					return v
+				}, func(view previewState) {
+					switch {
+					case view.loading:
+						label("正在读取预览…", 12, p.muted)
+					case view.err != "":
+						label("预览读取失败："+view.err, 12, p.danger).Style(style.Wrap(true)).Selectable()
+						if retry, ok := s.settingsExtensionPreviewRetryAction(); ok {
+							actionButton("settings-skill-preview-retry", "refresh", "重新读取", p, false).OnClick(func() { s.dispatch(retry) })
+						}
+					case view.editor != nil:
+						s.renderReadonlyMarkdownReaderContent(p, view.editor)
+					case view.text == "":
+						label("没有可显示的预览内容。", 12, p.muted)
+					default:
+						ui.ScrollView().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+							label(view.text, 12, p.text).Style(style.LineHeight(1.55)).Selectable()
+						})
+					}
+				})
 			})
 		})
 	})
+
 }
 
-func settingsOutputPanel(c *ui.Context, p palette, value string) {
-	ui.Scroll(c).FillWidth().Height(110).Padding(11).Background(p.soft).Border(1, p.line).Radius(8).Children(func() {
-		label(c, value, 10, p.text).Font("Consolas").LineHeight(1.45).Selectable()
+func settingsOutputPanel(p palette, value string) {
+	ui.ScrollView().Style(style.Width(style.Fill), style.Height(110), style.Padding(11), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8)).Children(func() {
+		label(value, 10, p.text).Style(style.Font("Consolas"), style.LineHeight(1.45)).Selectable()
 	})
 }
 

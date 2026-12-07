@@ -2,6 +2,7 @@ package markdownui
 
 import (
 	"context"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"strings"
 	"testing"
@@ -20,7 +21,12 @@ func TestDailyClipboardContextURLAndPlainPaste(t *testing.T) {
 		options := EditorOptions{ReadClipboard: func(context.Context) (ClipboardContent, error) {
 			return ClipboardContent{Text: "plain", HTML: "<strong>bold</strong>"}, nil
 		}}
-		v := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { MarkdownEditor(c, s, options).Fill() }) }, 900, 600)
+		if kind == "url" {
+			options.ReadClipboard = nil
+		}
+		v := ui.NewTester(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { MarkdownEditor(s, options).Style(style.Width(style.Fill), style.Height(style.Fill)) })
+		}, 900, 600)
 		at := strings.Index(source, "text")
 		if kind == "code" || kind == "table" {
 			at = strings.Index(source, "x")
@@ -29,7 +35,6 @@ func TestDailyClipboardContextURLAndPlainPaste(t *testing.T) {
 		if kind == "url" {
 			at = strings.Index(source, "text")
 			end = at + 4
-			options.ReadClipboard = nil
 		}
 		s.native.SetSelection(at, end)
 		s.native.Focus()

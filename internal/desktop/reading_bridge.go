@@ -58,6 +58,7 @@ type readingScrollBinding struct {
 	requirementLink string
 	id              string
 	state           *ui.ScrollState
+	nativePosition  *ui.Signal[float32]
 	initialY        float32
 }
 
@@ -110,14 +111,11 @@ func (s *app) initializeReadingSessionAt(home, statePath string, restoreLastTask
 			if !session.userInteracted {
 				s.restoreReadingScrollPointers()
 			}
-			if !win.IsDestroyed() {
-				win.Invalidate()
-			}
 		}
 		if win.IsDestroyed() {
 			return
 		}
-		win.Update(apply)
+		s.postDesktop(win, apply)
 	}()
 }
 
@@ -197,7 +195,7 @@ func (s *app) observeReadingSession() {
 	s.completePendingReadingMaterials()
 	if !session.loaded {
 		for _, binding := range session.scrollStates {
-			if binding.state != nil && readingScrollCoordinate(binding.id, binding.state) != binding.initialY {
+			if binding.state != nil && binding.coordinate() != binding.initialY {
 				session.userInteracted = true
 				break
 			}
@@ -275,7 +273,7 @@ func (s *app) captureReadingSnapshot(session *desktopReadingSession) ReadingSnap
 				if binding.state == nil || binding.taskPath != normalizedReadingPath(current.path) || binding.root != normalizedReadingRoot(current.materialsPath) || binding.requirementLink != "" {
 					continue
 				}
-				scroll := int(math.Round(float64(readingScrollCoordinate(binding.id, binding.state))))
+				scroll := int(math.Round(float64(binding.coordinate())))
 				if binding.id == "directory" {
 					material.DirectoryPosition.SetScrollPosition(binding.id, scroll)
 					continue
@@ -296,7 +294,7 @@ func (s *app) captureReadingSnapshot(session *desktopReadingSession) ReadingSnap
 		position := readingRequirementFor(session, current.path, link, true)
 		for _, binding := range session.scrollStates {
 			if binding.state != nil && binding.taskPath == normalizedReadingPath(current.path) && binding.requirementLink == link {
-				position.SetScrollPosition(binding.id, int(math.Round(float64(readingScrollCoordinate(binding.id, binding.state)))))
+				position.SetScrollPosition(binding.id, int(math.Round(float64(binding.coordinate()))))
 			}
 		}
 	}
@@ -561,30 +559,38 @@ func (s *app) scheduleReadingErrorCheck(session *desktopReadingSession) {
 		if win.IsDestroyed() {
 			return
 		}
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			if s.readingSession != session || session.closed {
 				return
 			}
 			session.errorTimer = nil
 			if err := session.store.LastError(); err != nil {
 				s.lastError = "保存阅读状态失败：" + err.Error()
-				win.Invalidate()
 			}
 		})
 	})
 }
 
-// readingScrollState supplies MyGO's native TrackScroll state. The caller must
-// attach it to the actual ui.Scroll; merely observing this pointer cannot track
-// the viewport.
+// readingScrollState supplies the state of a MyGo TrackScroll container.
 func (s *app) readingScrollState(id string) *ui.ScrollState {
+	return s.readingScrollBindingFor(id, false).state
+}
+
+// nativeReadingScroll supplies the reading coordinate of an editor with its own
+// viewport. The reading snapshot uses the same position when a file alternates
+// between native editor and ordinary scroll container.
+func (s *app) nativeReadingScroll(id string) readingScrollBinding {
+	return s.readingScrollBindingFor(id, true)
+}
+
+func (s *app) readingScrollBindingFor(id string, native bool) readingScrollBinding {
 	session := s.readingSession
 	if session == nil || session.closed || strings.TrimSpace(id) == "" {
-		return nil
+		return readingScrollBinding{}
 	}
 	current := s.taskUnit.currentTask()
 	if current.path == "" {
-		return nil
+		return readingScrollBinding{}
 	}
 	taskPath := normalizedReadingPath(current.path)
 	root := normalizedReadingRoot(current.materialsPath)
@@ -596,20 +602,52 @@ func (s *app) readingScrollState(id string) *ui.ScrollState {
 	}
 	key := readingScrollBindingKey(binding)
 	if found, ok := session.scrollStates[key]; ok {
-		return found.state
-	}
-	state := &ui.ScrollState{}
-	if position, _ := readingPositionForBinding(session, binding, false); position.Mode != "" {
-		if readingScrollIsHorizontal(id) {
-			state.X = float32(position.Scrolls[id])
-		} else {
-			state.Y = float32(position.Scrolls[id])
+		if (found.nativePosition != nil) == native {
+			return found
 		}
+		position := found.coordinate()
+		if native {
+			found.nativePosition = ui.NewSignal(position)
+		} else {
+			found.nativePosition = nil
+			found.restore(position)
+		}
+		session.scrollStates[key] = found
+		return found
 	}
-	binding.state = state
-	binding.initialY = readingScrollCoordinate(id, state)
+	binding.state = ui.NewScrollState()
+	if position, _ := readingPositionForBinding(session, binding, false); position.Mode != "" {
+		binding.initialY = float32(position.Scrolls[id])
+	}
+	if native {
+		binding.nativePosition = ui.NewSignal(binding.initialY)
+	} else if binding.initialY != 0 {
+		binding.restore(binding.initialY)
+	}
 	session.scrollStates[key] = binding
-	return state
+	return binding
+}
+
+// watchReadingScroll observes a mounted TrackScroll container whose scrolling
+// is handled by the framework without an application event.
+func (s *app) watchReadingScroll(state *ui.ScrollState) {
+	session := s.readingSession
+	if state == nil || session == nil {
+		return
+	}
+	c := ui.Current()
+	var ready bool
+	ui.Watch(func() ui.Point { return ui.Point{X: state.X(), Y: state.Y()} }, func(_, _ ui.Point) {
+		if !ready {
+			ready = true
+			return
+		}
+		c.Post(func() {
+			if s.readingSession == session && !session.closed {
+				s.observeReadingSession()
+			}
+		})
+	})
 }
 
 func (s *app) readingMode() string {
@@ -855,11 +893,7 @@ func (s *app) restoreReadingScrollPointers() {
 		}
 		if position, _ := readingPositionForBinding(session, binding, false); position.Mode != "" {
 			if value, exists := position.Scrolls[binding.id]; exists {
-				if readingScrollIsHorizontal(binding.id) {
-					binding.state.X = float32(value)
-				} else {
-					binding.state.Y = float32(value)
-				}
+				binding.restore(float32(value))
 			}
 		}
 	}
@@ -991,14 +1025,46 @@ func readingScrollIsHorizontal(id string) bool {
 	return strings.HasSuffix(id, "-horizontal")
 }
 
-func readingScrollCoordinate(id string, state *ui.ScrollState) float32 {
-	if state == nil {
+func (b readingScrollBinding) coordinate() float32 {
+	if b.nativePosition != nil {
+		return b.nativePosition.Peek()
+	}
+	if b.state == nil {
 		return 0
 	}
-	if readingScrollIsHorizontal(id) {
-		return state.X
+	horizontal := readingScrollIsHorizontal(b.id)
+	if x, y, pending := b.state.PendingScroll(); pending {
+		value := y
+		if horizontal {
+			value = x
+		}
+		// ScrollTo(maxFloat32) means the end. Persist the measured position
+		// after the container consumes that request.
+		if value < math.MaxFloat32 {
+			return value
+		}
 	}
-	return state.Y
+	if horizontal {
+		return ui.Untrack(b.state.X)
+	}
+	return ui.Untrack(b.state.Y)
+}
+
+func (b readingScrollBinding) restore(value float32) {
+	if b.nativePosition != nil {
+		b.nativePosition.Set(value)
+		return
+	}
+	x, y, pending := b.state.PendingScroll()
+	if !pending {
+		x, y = ui.Untrack(b.state.X), ui.Untrack(b.state.Y)
+	}
+	if readingScrollIsHorizontal(b.id) {
+		x = value
+	} else {
+		y = value
+	}
+	b.state.ScrollTo(x, y)
 }
 
 func readingMaterialsKey(taskPath, root string) string {

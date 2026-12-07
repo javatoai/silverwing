@@ -70,7 +70,10 @@ func (edit *taskServiceConfigEditView) bindSource(data application.TaskServiceCo
 	edit.source, edit.file, edit.sourceToken = data.GenbuConfigSnapshot, data.File, data.SourceToken
 	edit.sourceBOM = bom
 	if keepDraft && edit.diff != nil {
-		edit.diff.Old = taskServiceConfigEditorBuffer(data.File, body)
+		// The mounted side holds this Buffer. Replacing its contents keeps the
+		// original and edited panes attached to the same native diff.
+		edit.diff.Old.Reset(body)
+		edit.diff.Refresh()
 	} else {
 		edit.diff = newTaskServiceConfigDiff(data.File, body, bom)
 		edit.draftBOM = bom
@@ -371,7 +374,7 @@ func (s *app) submitTaskServiceConfig(v *taskServicesView, dialog *taskServiceDi
 		// the outcome independently from the cancellable service reads.
 		result, err := backend.Dispatch(context.Background(), action)
 		if !win.IsDestroyed() {
-			win.Update(func() {
+			s.postDesktop(win, func() {
 				if !win.IsDestroyed() {
 					s.finishTaskServiceConfigSubmit(v, dialog, key, result, err, optionalCtx.Err() == nil)
 				}

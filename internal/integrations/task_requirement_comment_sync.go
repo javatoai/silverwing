@@ -372,7 +372,9 @@ func matchTaskRequirementComment(comments []domain.RequirementComment, authorKey
 		comment.Content = taskRequirementCommentText(comment.Content)
 		comparable[i] = comment
 	}
-	comment, reason := matchPublishedComment(draft, comparable)
+	// The create stamp and baseline IDs identify the attempt. Allow the server
+	// timestamp to fall one displayed second behind local write admission.
+	comment, reason := matchPublishedCommentWithEarlyTolerance(draft, comparable, time.Second)
 	if comment.ID == "" {
 		return "", errors.New(reason)
 	}

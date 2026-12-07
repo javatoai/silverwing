@@ -3,6 +3,7 @@
 package text
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"hash/maphash"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unicode/utf16"
 	"unsafe"
@@ -81,12 +83,14 @@ var (
 	iidIDWriteFont1         = guid{0xacd16696, 0x8c14, 0x4f5d, [8]byte{0x87, 0x7e, 0xfe, 0x3f, 0xc1, 0xd3, 0x27, 0x38}}
 	iidIDWriteFontFace2     = guid{0xd8b768ff, 0x64bc, 0x4e66, [8]byte{0x98, 0x2b, 0xec, 0x8e, 0x87, 0xf6, 0x93, 0xf7}}
 	iidIDWriteFontFace3     = guid{0xd37d7598, 0x09be, 0x4222, [8]byte{0xa2, 0x36, 0x20, 0x81, 0x34, 0x1c, 0xc1, 0xf2}}
+	iidIDWriteFontFace5     = guid{0x98eff3a5, 0xb667, 0x479a, [8]byte{0xb1, 0x45, 0xe2, 0xfa, 0x5b, 0x9f, 0xdc, 0x29}}
 	iidIDWriteFactory3      = guid{0x9a1b41c3, 0xd3bb, 0x466a, [8]byte{0x87, 0xfc, 0xfe, 0x67, 0x55, 0x6a, 0x3b, 0x65}}
 	iidIDWriteRendParams1   = guid{0x94413cf4, 0xa6fc, 0x4248, [8]byte{0x8b, 0x50, 0x66, 0x74, 0x34, 0x8f, 0xca, 0xd3}}
 	iidIDWritePixelSnapping = guid{0xeaf3a2da, 0xecf4, 0x4d24, [8]byte{0xb6, 0x44, 0xb3, 0x4f, 0x68, 0x42, 0x02, 0x4b}}
 	iidIDWriteTextRenderer  = guid{0xef8a8135, 0x5cc6, 0x45fe, [8]byte{0x88, 0x25, 0xc5, 0xa0, 0x72, 0x4e, 0xb8, 0x19}}
 	iidIDWriteTextLayout1   = guid{0x9064d822, 0x80a7, 0x465c, [8]byte{0xa9, 0x86, 0xdf, 0x65, 0xf7, 0x8b, 0x8f, 0xeb}}
 	iidIDWriteTextFormat1   = guid{0x5f174b49, 0x0d8b, 0x4cfb, [8]byte{0x8b, 0xca, 0xf1, 0xcc, 0xe9, 0xd0, 0x6c, 0x67}}
+	iidIDWriteTextLayout4   = guid{0x05a9bf42, 0x223f, 0x4441, [8]byte{0xb5, 0xfb, 0x82, 0x63, 0x68, 0x5f, 0x55, 0xe9}}
 )
 
 // Vtable indices, from the Windows SDK headers.
@@ -97,13 +101,14 @@ const (
 	comRelease        = 2
 
 	// IDWriteFactory
-	factoryGetSystemFontCollection = 3
-	factoryRegisterFontFileLoader  = 13
-	factoryCreateRenderingParams   = 10
-	factoryCreateTextFormat        = 15
-	factoryCreateTypography        = 16
-	factoryCreateTextLayout        = 18
-	factoryCreateGlyphRunAnalysis  = 23
+	factoryGetSystemFontCollection  = 3
+	factoryRegisterFontFileLoader   = 13
+	factoryUnregisterFontFileLoader = 14
+	factoryCreateRenderingParams    = 10
+	factoryCreateTextFormat         = 15
+	factoryCreateTypography         = 16
+	factoryCreateTextLayout         = 18
+	factoryCreateGlyphRunAnalysis   = 23
 	// IDWriteFactory2
 	factory2GetSystemFontFallback  = 26
 	factory2CreateFallbackBuilder  = 27
@@ -134,6 +139,7 @@ const (
 	// IDWriteFont1
 	font1IsMonospacedFont = 17
 	// IDWriteFontFace
+	faceGetSimulations        = 6
 	faceGetMetrics            = 8
 	faceGetDesignGlyphMetrics = 10
 	faceGetGlyphIndices       = 11
@@ -142,6 +148,14 @@ const (
 	face2GetRecommendedRenderingMode = 34
 	// IDWriteFontFace3
 	face3GetRecommendedRenderingMode = 44
+	// IDWriteFontFace5
+	face5GetFontAxisValueCount = 53
+	face5GetFontAxisValues     = 54
+	face5GetFontResource       = 56
+	// IDWriteFontResource
+	resourceGetFontAxisCount  = 5
+	resourceGetFontAxisRanges = 7
+	resourceCreateFontFace    = 13
 	// IDWriteRenderingParams, and IDWriteRenderingParams1
 	paramsGetGamma                      = 3
 	paramsGetEnhancedContrast           = 4
@@ -175,6 +189,7 @@ const (
 	layoutGetClusterMetrics    = 62
 	layoutHitTestTextPosition  = 65
 	layout1SetCharacterSpacing = 69
+	layout4SetFontAxisValues   = 84
 	typographyAddFontFeature   = 3
 	glyphsGetAlphaTextureBound = 3
 	glyphsCreateAlphaTexture   = 4
@@ -220,6 +235,7 @@ const (
 	renderingModeDownsampled      = 7 // DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC_DOWNSAMPLED
 	measuringModeNatural          = 0
 	gridFitModeDefault            = 0
+	gridFitModeDisabled           = 1
 	antialiasModeClearType        = 0
 	antialiasModeGrayscale        = 1
 	outlineThresholdAntialiased   = 0
@@ -399,17 +415,20 @@ type dwrite struct {
 	han     []uint16
 	hanRead bool
 
-	exists  map[string]bool // whether the system has a family
+	exists map[string]bool // whether the system has a family
+	// picks are the families of family lists (family), until the app
+	// registers a font.
+	picks   map[string]familyPick
 	formats map[formatKey]uintptr
 	// fallbacks are the font fallbacks of family lists, 0 for a list of
 	// one family.
 	fallbacks map[string]uintptr
-	faces     map[faceKey]uintptr
+	faces     map[faceKey]dwFace
 	// fonts are the Fonts of faces at sizes, which hold a reference to
 	// their face until they are unreachable (nativeFonts).
 	fonts map[fontKey]*Font
-	// numbers holds what text formats shape numbers into (shapeNumber).
-	numbers map[formatKey]*numberFont
+	// ascii holds what text formats shape short printable ASCII into.
+	ascii map[formatKey]*asciiFont
 	// wholes are the texts wrapping lately, shaped into one line, wrapFonts
 	// what wrapping them keeps for text formats (wrapWhole), textSeed seeds
 	// the hashes of their keys, and frame counts the frames.
@@ -485,6 +504,17 @@ type faceKey struct {
 	italic bool
 }
 
+// dwFace is the face of a family that a weight and style match.
+type dwFace struct {
+	face uintptr
+	// axis says the face is an instance of a variable font at the weight,
+	// on its weight axis, which none of the family's named instances has:
+	// DirectWrite matches weights against those (Segoe UI Variable's 500
+	// draws its Semibold, 600), so the text it draws takes the weight as
+	// the axis's value too (weightAxes, #2137).
+	axis bool
+}
+
 type fontKey struct {
 	face uintptr
 	size float32
@@ -500,11 +530,12 @@ func newDWrite() (*dwrite, error) {
 	}
 	e := &dwrite{
 		exists:    map[string]bool{},
+		picks:     map[string]familyPick{},
 		formats:   map[formatKey]uintptr{},
 		fallbacks: map[string]uintptr{},
-		faces:     map[faceKey]uintptr{},
+		faces:     map[faceKey]dwFace{},
 		fonts:     map[fontKey]*Font{},
-		numbers:   map[formatKey]*numberFont{},
+		ascii:     map[formatKey]*asciiFont{},
 		wholes:    map[wholeKey]*keptWhole{},
 		wrapFonts: map[formatKey]*wrapFont{},
 		textSeed:  maphash.MakeSeed(),
@@ -611,9 +642,27 @@ func (e *dwrite) hasSystem(family string) bool {
 	return ok
 }
 
+// familyPick is the family a list draws with, and whether it is the app's.
+type familyPick struct {
+	name   string
+	custom bool
+}
+
 // family returns the first family of a list the app or the system has,
 // and whether it is the app's.
 func (e *dwrite) family(list string) (string, bool) {
+	if p, ok := e.picks[list]; ok {
+		return p.name, p.custom
+	}
+	name, custom := e.pickFamily(list)
+	if len(e.picks) >= 256 {
+		clear(e.picks)
+	}
+	e.picks[list] = familyPick{name, custom}
+	return name, custom
+}
+
+func (e *dwrite) pickFamily(list string) (string, bool) {
 	for _, f := range familyList(list) {
 		if g := generic(f); g != "" {
 			for _, name := range dwGeneric[g] {
@@ -758,16 +807,92 @@ func (e *dwrite) fallback(list string) uintptr {
 
 func (e *dwrite) font(style Style) *Font {
 	family, custom := e.family(style.Family)
-	key := faceKey{family, custom, style.weight(), style.Italic}
-	face, ok := e.faces[key]
-	if !ok {
-		face = e.matchFace(e.collection(custom), family, key.weight, key.italic)
-		e.faces[key] = face
-	}
+	face := e.face(family, custom, style.weight(), style.Italic).face
 	if face == 0 {
 		return nil
 	}
 	return e.fontOf(face, style.FontSize(), false, false)
+}
+
+// face returns the face of a family that a weight and style match: the
+// face DirectWrite matches, or the instance of its variable font at the
+// weight, when its named instances lack the weight and its weight axis
+// has it.
+func (e *dwrite) face(family string, custom bool, weight int, italic bool) dwFace {
+	key := faceKey{family, custom, weight, italic}
+	f, ok := e.faces[key]
+	if !ok {
+		f.face = e.matchFace(e.collection(custom), family, weight, italic)
+		if inst := weightInstance(f.face, weight); inst != 0 {
+			release(f.face)
+			f = dwFace{inst, true}
+		}
+		e.faces[key] = f
+	}
+	return f
+}
+
+// axisValue is a DWRITE_FONT_AXIS_VALUE, and axisRange a
+// DWRITE_FONT_AXIS_RANGE.
+type axisValue struct {
+	tag   uint32
+	value float32
+}
+
+type axisRange struct {
+	tag      uint32
+	min, max float32
+}
+
+const tagWght = 'w' | 'g'<<8 | 'h'<<16 | 't'<<24
+
+func weightAxis(weight int) axisValue {
+	return axisValue{tagWght, float32(weight)}
+}
+
+// weightInstance returns the instance of a variable font face at a value
+// of its weight axis other than its own, with the face's values of the
+// other axes (Segoe UI Variable Display's optical size among them); 0
+// when the face is not variable (or Windows older than 10 1803), its
+// weight axis lacks the weight, or the face is of the weight.
+func weightInstance(face uintptr, weight int) uintptr {
+	if face == 0 {
+		return 0
+	}
+	f5 := queryInterface(face, &iidIDWriteFontFace5)
+	if f5 == 0 {
+		return 0
+	}
+	defer release(f5)
+	n := uint32(call(f5, face5GetFontAxisValueCount))
+	if n == 0 {
+		return 0
+	}
+	values := make([]axisValue, n)
+	if failed(call(f5, face5GetFontAxisValues, uintptr(unsafe.Pointer(&values[0])), uintptr(n))) {
+		return 0
+	}
+	var res uintptr
+	if failed(call(f5, face5GetFontResource, uintptr(unsafe.Pointer(&res)))) {
+		return 0
+	}
+	defer release(res)
+	ranges := make([]axisRange, call(res, resourceGetFontAxisCount))
+	if len(ranges) == 0 || failed(call(res, resourceGetFontAxisRanges, uintptr(unsafe.Pointer(&ranges[0])), uintptr(len(ranges)))) {
+		return 0
+	}
+	w := float32(weight)
+	r := slices.IndexFunc(ranges, func(r axisRange) bool { return r.tag == tagWght })
+	v := slices.IndexFunc(values, func(v axisValue) bool { return v.tag == tagWght })
+	if r < 0 || v < 0 || w < ranges[r].min || w > ranges[r].max || values[v].value == w {
+		return 0
+	}
+	values[v].value = w
+	var inst uintptr
+	if failed(call(res, resourceCreateFontFace, call(face, faceGetSimulations), uintptr(unsafe.Pointer(&values[0])), uintptr(n), uintptr(unsafe.Pointer(&inst)))) {
+		return 0
+	}
+	return inst
 }
 
 // matchFace returns the face of a family that best matches a weight and
@@ -927,7 +1052,7 @@ func collect(run *dwGlyphRun, desc *dwGlyphRunDescription) {
 }
 
 func (e *dwrite) shape(text []rune, style Style, spans []Span, width float32, rtl, wholeWords bool) []shapedLine {
-	if lines := e.shapeNumber(text, style, spans, width, rtl); lines != nil {
+	if lines := e.shapeASCII(text, style, spans, width, rtl); lines != nil {
 		return lines
 	}
 	if wrapsFromWhole(text, style, spans, width, rtl, wholeWords) {
@@ -952,6 +1077,9 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	if width > 0 {
 		wrapAt = width + 1e-3
 	}
+	// The layout's inline objects, unpinned after it is released.
+	var objects layoutObjects
+	defer objects.unpin()
 	var layout uintptr
 	hr := method[func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr](e.factory, factoryCreateTextLayout)(
 		e.factory, &u16[0], uint32(len(u16)), format, wrapAt, maxLayoutHeight, &layout)
@@ -971,7 +1099,7 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		// Every stop at multiples of it, from the start of each line.
 		method[func(this uintptr, stop float32) uintptr](layout, formatSetIncrementalTab)(layout, style.tabStop)
 	}
-	e.typeset(layout, style, spans, text)
+	e.typeset(&objects, layout, style, spans, text)
 	if rtl {
 		// Trailing alignment keeps the lines at the left, as left-to-right
 		// lines are.
@@ -1036,7 +1164,7 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		}
 		lefts[li], lines[li].runs = ls, rs
 	}
-	if len(layoutObjects.objects) > 0 {
+	if len(objects.objects) > 0 {
 		units := make([]uint32, len(text)+1)
 		for i, r := range text {
 			units[i+1] = units[i] + 1
@@ -1221,8 +1349,9 @@ func distance(r dwRun, i uint32) uint32 {
 }
 
 // typeset applies a style's letter spacing and OpenType features to a text
-// layout of text, and the styles of its spans to their ranges.
-func (e *dwrite) typeset(layout uintptr, style Style, spans []Span, text []rune) {
+// layout of text, and the styles of its spans to their ranges, keeping its
+// inline objects in objects.
+func (e *dwrite) typeset(objects *layoutObjects, layout uintptr, style Style, spans []Span, text []rune) {
 	// The code unit of each rune, and a DWRITE_TEXT_RANGE of runes, passed
 	// in a register.
 	units := make([]uint32, len(text)+1)
@@ -1236,6 +1365,7 @@ func (e *dwrite) typeset(layout uintptr, style Style, spans []Span, text []rune)
 		return uintptr(units[from]) | uintptr(units[to]-units[from])<<32
 	}
 	all := textRange(0, len(text))
+	e.weightAxes(layout, style, spans, text, textRange)
 	e.spacing(layout, style.LetterSpacing, false, all)
 	e.typography(layout, style.Features, all)
 	from := 0
@@ -1258,6 +1388,9 @@ func (e *dwrite) typeset(layout uintptr, style Style, spans []Span, text []rune)
 		}
 		if sp.Italic {
 			call(layout, layoutSetFontStyle, fontStyleItalic, r)
+		} else if sp.Upright {
+			// Upright in an italic text: the format's style is italic.
+			call(layout, layoutSetFontStyle, fontStyleNormal, r)
 		}
 		if sp.Size > 0 {
 			method[func(this uintptr, size float32, r uintptr) uintptr](layout, layoutSetFontSize)(layout, sp.Size, r)
@@ -1285,7 +1418,81 @@ func (e *dwrite) typeset(layout uintptr, style Style, spans []Span, text []rune)
 			}
 		}
 	}
-	setObjects(layout, spans, units)
+	setObjects(objects, layout, spans, units)
+}
+
+// weightAxes gives the runes that a variable font draws at a weight none
+// of its named instances has (dwFace.axis) that weight as the value of
+// its weight axis, which DirectWrite instances the font at. Only those
+// runes: the axis's value takes part in matching too, and families
+// without the axis match a weight differently with it, the fallback's
+// among them (Yu Gothic UI's 650 would draw its Semilight, 350, rather
+// than its Bold).
+func (e *dwrite) weightAxes(layout uintptr, style Style, spans []Span, text []rune, textRange func(from, to int) uintptr) {
+	faceOf := func(list string, weight int, italic bool) dwFace {
+		family, custom := e.family(list)
+		return e.face(family, custom, weight, italic)
+	}
+	type segment struct {
+		from, to, weight int
+		face             dwFace
+	}
+	base := segment{weight: style.weight(), face: faceOf(style.Family, style.weight(), style.Italic)}
+	var segments []segment
+	add := func(sg segment) {
+		if sg.face.axis && sg.to > sg.from {
+			segments = append(segments, sg)
+		}
+	}
+	from := 0
+	for _, sp := range spans {
+		to := max(from, min(sp.End, len(text)))
+		sg := base
+		if sp.Family != "" || sp.Weight > 0 || sp.Italic || sp.Upright {
+			list := cmp.Or(sp.Family, style.Family)
+			if sp.Weight > 0 {
+				sg.weight = min(sp.Weight, 999)
+			}
+			sg.face = faceOf(list, sg.weight, sp.style(style).Italic)
+		}
+		sg.from, sg.to = from, to
+		add(sg)
+		from = to
+	}
+	base.from, base.to = from, len(text)
+	add(base)
+	if len(segments) == 0 {
+		return
+	}
+	l4 := queryInterface(layout, &iidIDWriteTextLayout4) // Windows 10 1803
+	if l4 == 0 {
+		return
+	}
+	defer release(l4)
+	for _, sg := range segments {
+		// The runes the face has a glyph for, which it draws.
+		runes := make([]uint32, sg.to-sg.from)
+		for i, r := range text[sg.from:sg.to] {
+			runes[i] = uint32(r)
+		}
+		glyphs := make([]uint16, len(runes))
+		if failed(call(sg.face.face, faceGetGlyphIndices, uintptr(unsafe.Pointer(&runes[0])), uintptr(len(runes)), uintptr(unsafe.Pointer(&glyphs[0])))) {
+			continue
+		}
+		v := weightAxis(sg.weight)
+		for i := 0; i < len(glyphs); {
+			if glyphs[i] == 0 {
+				i++
+				continue
+			}
+			j := i + 1
+			for j < len(glyphs) && glyphs[j] != 0 {
+				j++
+			}
+			call(l4, layout4SetFontAxisValues, uintptr(unsafe.Pointer(&v)), 1, textRange(sg.from+i, sg.from+j))
+			i = j
+		}
+	}
 }
 
 // spacing adds letter spacing to a range of a text layout, or, set, makes
@@ -1522,6 +1729,23 @@ func eighths(v float32) float32 { return float32(math.Ceil(float64(v)*8-0.5)) / 
 func (e *dwrite) baseline(y float32) float32 { return float32(math.Round(float64(y))) }
 
 func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel bool) bitmap {
+	return e.hinted(f, id, scale, dx, subpixel, true)
+}
+
+// unhintedGlyph is glyph with outlines as they are, not fitted to the
+// pixel grid: natural symmetric rendering fits their heights to whole
+// pixels, so that glyphs a transform scales would grow by whole pixels
+// (#2708). Aliased glyphs stay fitted, as aliased text is. DirectWrite
+// still draws them at whole pixels per em for fonts that ask for it in
+// their head table, as Segoe UI does, so they grow with the scale in
+// steps of a pixel of em, not smoothly.
+func (e *dwrite) unhintedGlyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel bool) bitmap {
+	return e.hinted(f, id, scale, dx, subpixel, false)
+}
+
+// hinted is glyph, grid fitted as DirectWrite recommends if hint, else
+// not at all (with IDWriteFactory2, from Windows 8.1).
+func (e *dwrite) hinted(f *Font, id uint32, scale, dx float32, subpixel, hint bool) bitmap {
 	e.settings()
 	index := uint16(id)
 	var advance float32
@@ -1535,6 +1759,9 @@ func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel 
 		}
 	}
 	mode, gridFit := e.mode(f, scale)
+	if !hint && mode != renderingModeAliased {
+		gridFit = gridFitModeDisabled
+	}
 	subpixel = subpixel && e.clearType
 	a, r, ok := e.analyzeAs(&run, dx, 0, mode, gridFit, subpixel)
 	if !ok {
@@ -1856,9 +2083,11 @@ func (e *dwrite) register(data []byte, family string) error {
 		}
 		e.loader = loader
 	}
-	// Without an owner, the loader copies the data.
+	// With an owner, the loader keeps a pointer to the data rather than
+	// a copy of it (fontData).
+	owner := keepFontData(data)
 	var file uintptr
-	if hr := call(e.loader, loaderCreateInMemoryFontFileReference, e.factory, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), 0, uintptr(unsafe.Pointer(&file))); failed(hr) {
+	if hr := call(e.loader, loaderCreateInMemoryFontFileReference, e.factory, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), owner, uintptr(unsafe.Pointer(&file))); failed(hr) {
 		return fmt.Errorf("mygo: cannot add font (HRESULT %#08x)", uint32(hr))
 	}
 	set, err := e.fileSet(file)
@@ -1910,6 +2139,8 @@ func (e *dwrite) register(data []byte, family string) error {
 	for _, name := range names {
 		e.aliases[strings.ToLower(name)] = name
 	}
+	// Lists may draw with the app's fonts now.
+	clear(e.picks)
 	if family != "" {
 		e.aliases[strings.ToLower(family)] = alias
 		// Listed under the name the app gave it, which is the one it uses.
@@ -1929,6 +2160,66 @@ func (e *dwrite) register(data []byte, family string) error {
 		}
 	}
 	return nil
+}
+
+// fontData keeps the data of the fonts engines register for the process,
+// as the app's fonts last, for their in-memory loaders to read in place:
+// without an owner, a loader copies the data, and each engine has a
+// loader of its own, as each Tester's has, so a font took its size again
+// in every Tester (#1902). The data stays where it is, pinned, and owner
+// is the IUnknown each loader holds while it reads it: a COM object of Go
+// whose methods are created once (callbacks are never freed), which counts
+// its references but never lets go of the data.
+var fontData struct {
+	mu     sync.Mutex
+	pinner runtime.Pinner
+	pinned map[*byte]bool
+	vtbl   [3]uintptr
+	owner  fontOwner
+}
+
+type fontOwner struct {
+	vtbl *[3]uintptr
+	refs atomic.Int64
+}
+
+// keepFontData pins data for the process and returns the owner of it to
+// give DirectWrite.
+func keepFontData(data []byte) uintptr {
+	fontData.mu.Lock()
+	defer fontData.mu.Unlock()
+	if fontData.pinned == nil {
+		fontData.pinned = map[*byte]bool{}
+		fontData.vtbl = [3]uintptr{
+			syscall.NewCallback(fontOwnerQueryInterface),
+			syscall.NewCallback(fontOwnerAddRef),
+			syscall.NewCallback(fontOwnerRelease),
+		}
+		fontData.owner.vtbl = &fontData.vtbl
+	}
+	if p := &data[0]; !fontData.pinned[p] {
+		fontData.pinner.Pin(p)
+		fontData.pinned[p] = true
+	}
+	return uintptr(unsafe.Pointer(&fontData.owner))
+}
+
+func fontOwnerQueryInterface(this, iid, out uintptr) uintptr {
+	if *(*guid)(ptr(iid)) == iidIUnknown {
+		fontOwnerAddRef(this)
+		*(*uintptr)(ptr(out)) = this
+		return 0
+	}
+	*(*uintptr)(ptr(out)) = 0
+	return errNoInterface
+}
+
+func fontOwnerAddRef(this uintptr) uintptr {
+	return uintptr(uint32((*fontOwner)(ptr(this)).refs.Add(1)))
+}
+
+func fontOwnerRelease(this uintptr) uintptr {
+	return uintptr(uint32((*fontOwner)(ptr(this)).refs.Add(-1)))
 }
 
 // newCollection returns a font collection of the app's fonts.
@@ -2192,7 +2483,7 @@ func (e *dwrite) fontCount() int { return len(e.fonts) }
 // refers to them (releaseFonts).
 func (e *dwrite) forgetFonts() {
 	clear(e.fonts)
-	clear(e.numbers)
+	clear(e.ascii)
 	clear(e.wholes)
 	clear(e.wrapFonts)
 	e.dropScratch()
@@ -2200,3 +2491,44 @@ func (e *dwrite) forgetFonts() {
 
 // releaseFonts releases the faces of the Fonts nothing refers to.
 func (e *dwrite) releaseFonts() { e.releaseDead(release) }
+
+// close releases what the engine holds of DirectWrite once its System is
+// unreachable (engineCloser): its text formats, font fallbacks, faces and
+// rendering parameters, the app's fonts it registered with their
+// collection and loader, which it unregisters, the system's collection
+// and its references to the factory, which DirectWrite shares.
+func (e *dwrite) close() {
+	e.forgetFonts()
+	e.closeFonts(release)
+	for _, f := range e.formats {
+		release(f)
+	}
+	clear(e.formats)
+	for _, fb := range e.fallbacks {
+		release(fb)
+	}
+	clear(e.fallbacks)
+	for _, face := range e.faces {
+		release(face.face)
+	}
+	clear(e.faces)
+	release(e.params)
+	release(e.custom)
+	for _, f := range e.app {
+		release(f.file)
+		for _, g := range f.given {
+			release(g.ref)
+		}
+	}
+	e.app = nil
+	if e.loader != 0 {
+		call(e.factory, factoryUnregisterFontFileLoader, e.loader)
+		release(e.loader)
+	}
+	release(e.system)
+	for _, f := range []uintptr{e.factory5, e.factory3, e.factory2, e.factory} {
+		release(f)
+	}
+	e.params, e.custom, e.loader, e.system = 0, 0, 0, 0
+	e.factory, e.factory2, e.factory3, e.factory5 = 0, 0, 0, 0
+}

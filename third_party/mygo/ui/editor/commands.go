@@ -137,7 +137,7 @@ func (ed *editor) run(cmd Command) bool {
 			ed.selRedo = append(ed.selRedo, slices.Clone(ed.sels))
 			ed.sels = mergeSels(ed.clampSels(ed.selUndo[n-1]))
 			ed.selUndo = ed.selUndo[:n-1]
-			ed.reveal = revealFit
+			ed.reveal, ed.keepScrollX = revealFit, false
 			return true
 		}
 		return false
@@ -146,7 +146,7 @@ func (ed *editor) run(cmd Command) bool {
 			ed.selUndo = append(ed.selUndo, slices.Clone(ed.sels))
 			ed.sels = mergeSels(ed.clampSels(ed.selRedo[n-1]))
 			ed.selRedo = ed.selRedo[:n-1]
-			ed.reveal = revealFit
+			ed.reveal, ed.keepScrollX = revealFit, false
 			return true
 		}
 		return false
@@ -196,7 +196,7 @@ func (ed *editor) run(cmd Command) bool {
 		ed.copy(cmd == Cut)
 		return true
 	case Paste:
-		ed.paste(ed.services.ReadClipboard())
+		ed.paste(ed.readClipboard(), true)
 		return true
 	case Backspace:
 		return ed.backspace()
@@ -235,7 +235,7 @@ func (ed *editor) run(cmd Command) bool {
 			cut = append(cut, ed.clipboardSlice(s.head, end))
 		}
 		if !ed.writeClipboard(strings.Join(cut, "\n")) {
-			return true
+			return false
 		}
 		return ed.deleteMove(func(s sel) int {
 			end := r.LineEnd(r.LineOf(s.head))
@@ -249,6 +249,9 @@ func (ed *editor) run(cmd Command) bool {
 	case Newline:
 		if ed.completing() {
 			return ed.acceptCompletion()
+		}
+		if ed.markdownNewline() {
+			return true
 		}
 		return ed.newline()
 	case NewlineAbove, NewlineBelow:
@@ -360,7 +363,7 @@ func (ed *editor) run(cmd Command) bool {
 		return true
 	case ScrollCursorCenter:
 		if cr, ok := ed.caretRect(ed.primary().head); ok {
-			ed.setScroll(float64(cr.Y) - float64(ed.viewH-ed.view.lineHeight)/2)
+			ed.setScroll(float64(cr.Y) - float64(ed.viewH-min(cr.H, ed.viewH))/2)
 		}
 		return true
 	case ScrollLineUp, ScrollLineDown:
@@ -516,18 +519,47 @@ func (ed *editor) overFolds(off, to int) int {
 	r := &ed.view.text
 	hidden := ed.hiddenSpans()
 	if rl := ed.view.replacedLines(); len(rl) > 0 {
-		hidden = mergeSpans(append(hidden, rl...))
+		// hiddenSpans is read-only. Merge in the separate scratch buffer,
+		// as hiddenLines does, without adding a diff's collapsed lines.
+		ed.hiddenScratch = append(ed.hiddenScratch[:0], hidden...)
+		hidden = mergeSpans(append(ed.hiddenScratch, rl...))
+		ed.hiddenScratch = hidden
 	}
 	h := heights{hidden: hidden}
 	line := r.LineOf(to)
 	if !h.isHidden(line) {
 		return to
 	}
+	// A block standing in for lines is a place to stop, at the start of
+	// its replacement, as what any replacement shows is.
+	if rep, ok := ed.standIn(line); ok {
+		if to > off && off >= rep.Start {
+			return rep.End
+		}
+		return rep.Start
+	}
 	for _, sp := range h.hidden {
 		if line < sp.from || line > sp.to {
 			continue
 		}
-		if (to > off || sp.from == 0) && sp.to+1 < r.LineCount() {
+		// A block standing in further on is the next place to stop.
+		ahead := lineSpan{line + 1, sp.to}
+		if to < off {
+			ahead = lineSpan{sp.from, line - 1}
+		}
+		if rep, ok := ed.standInWithin(ahead, to > off); ok {
+			return rep.Start
+		}
+		// A hidden prefix has no caret at zero. Keep a stand-in already
+		// reached; otherwise stop at the first shown source position.
+		if to < off && sp.from == 0 {
+			if r.LineOf(off) <= sp.to {
+				return off
+			}
+			// The replacement can end within the first shown line.
+			return ed.overReplacements(0, r.LineStart(sp.to+1))
+		}
+		if to > off && sp.to+1 < r.LineCount() {
 			return r.LineStart(sp.to + 1)
 		}
 		return r.LineEnd(max(sp.from-1, 0))

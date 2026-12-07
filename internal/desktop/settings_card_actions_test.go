@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,10 +16,10 @@ func TestSettingsCardActionsStayBesideTitles(t *testing.T) {
 				s.navigateSettingsPage("task-creation", "")
 				state := s.ensureSettingsExtensionRequests()
 				state.workspaceToolsScope = s.settingsExtensionCurrentScope()
-				taskPage := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Column(c).Fill().Gap(12).Children(func() { s.settingsTaskCreation(c, p) })
-				}, width, 760)
+				taskPage := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(12)).Children(func() { s.settingsTaskCreation(p) })
+				}, float32(width), 760)
 				refresh := assertSettingsCardActionBesideTitle(t, taskPage, "任务打开工具", "重新检查工具")
 				codex := assertSettingsCardActionBesideTitle(t, taskPage, "AI 命名", "配置 Codex CLI")
 				status, statusFound := taskPage.Find("Codex CLI")
@@ -41,10 +42,10 @@ func TestSettingsCardActionsStayBesideTitles(t *testing.T) {
 				}
 
 				s.navigateSettingsPage("git", "")
-				gitPage := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Column(c).Fill().Gap(12).Children(func() { s.settingsGit(c, p) })
-				}, width, 760)
+				gitPage := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(12)).Children(func() { s.settingsGit(p) })
+				}, float32(width), 760)
 				git := assertSettingsCardActionBesideTitle(t, gitPage, "Git 命令配置", "配置 Git")
 				if git.X+git.W != codex.X+codex.W || git.X+git.W >= float32(width) {
 					t.Fatalf("Git command action does not align with the card's right edge: %+v", git)

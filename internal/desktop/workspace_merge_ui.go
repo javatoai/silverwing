@@ -10,6 +10,7 @@ import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -27,7 +28,8 @@ var workspaceMergeToken atomic.Uint64
 
 func (s *app) workspaceMainBranchMergeActionLabel(t task, w application.Workspace) string {
 	if source, ok := s.workspaceMainBranch(t, w); ok {
-		return "合并远程主分支：" + source.DisplayRef + " → " + w.Record.Branch
+		remote := s.workspaceSoleRemote(w)
+		return "合并远程主分支：" + displayGitBranch(source.DisplayRef, remote) + " → " + displayGitBranch(w.Record.Branch, remote)
 	}
 	return "合并远程主分支（未配置主分支）"
 }
@@ -130,15 +132,28 @@ func (s *app) dismissWorkspaceMergeResult(t task, w application.Workspace) {
 	state := s.workspaceMergeStateFor(t, w)
 	if state != nil && !state.running {
 		s.workspaceUnit.state.workspaceMerge = nil
+		s.refreshDesktop()
 	}
 }
 
-func (s *app) renderWorkspaceMergePanel(c *ui.Context, p palette, t task, w application.Workspace) {
-	state := s.workspaceMergeStateFor(t, w)
-	if state == nil || state.running || state.result == nil {
-		return
-	}
-	result := state.result
+func (s *app) renderWorkspaceMergePanel(p palette, t task, w application.Workspace) {
+	ui.DynamicOn(func() *workspace.WorkspaceMainBranchMergeResult {
+		if s.shell != nil {
+			s.shell.changes.Get()
+		}
+		if state := s.workspaceMergeStateFor(t, w); state != nil && !state.running {
+			return state.result
+		}
+		return nil
+	}, func(result *workspace.WorkspaceMainBranchMergeResult) {
+		if result != nil {
+			s.renderWorkspaceMergeResult(p, t, w, result)
+		}
+	})
+}
+
+func (s *app) renderWorkspaceMergeResult(p palette, t task, w application.Workspace, result *workspace.WorkspaceMainBranchMergeResult) {
+	c := ui.Current()
 	conflict := result.Outcome == workspace.MainBranchConflict
 	failure := result.Outcome == workspace.MainBranchFailed
 	color := p.blue
@@ -147,25 +162,25 @@ func (s *app) renderWorkspaceMergePanel(c *ui.Context, p palette, t task, w appl
 	}
 	direction := result.SourceRef + " → " + result.TargetBranch
 
-	ui.Row(c).FillWidth().Padding(10, 12).Gap(8).AlignItems(ui.Start).Background(p.soft).Border(1, p.line).Radius(10).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			label(c, result.Message, 12, color).FillWidth().Wrap().Selectable()
-			label(c, "合并方向："+direction, 10, p.muted).FillWidth().Wrap().Selectable()
+	ui.Row().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(8), style.Align(style.Start), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(10)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+			label(result.Message, 12, color).Style(style.Width(style.Fill), style.Wrap(true)).Selectable()
+			label("合并方向："+direction, 10, p.muted).Style(style.Width(style.Fill), style.Wrap(true)).Selectable()
 			if conflict {
-				label(c, "冲突文件："+strings.Join(result.ConflictFiles, "、"), 11, color).FillWidth().Wrap().Selectable()
-				label(c, "请在当前工作区解决冲突并完成合并，或自行中止后再试。", 11, p.text).FillWidth().Wrap()
+				label("冲突文件："+strings.Join(result.ConflictFiles, "、"), 11, color).Style(style.Width(style.Fill), style.Wrap(true)).Selectable()
+				label("请在当前工作区解决冲突并完成合并，或自行中止后再试。", 11, p.text).Style(style.Width(style.Fill), style.Wrap(true))
 			}
 		})
 		copyLabel := "复制合并结果"
 		if conflict {
 			copyLabel = "复制冲突信息"
 		}
-		if iconButton(c, "workspace-merge-copy-"+workspaceMergePanelKey(t, w), "copy", copyLabel, p).Clicked() {
-			s.copyTextToClipboard(c.Services(), workspaceMergeCopyText(*result), "合并信息已复制")
-		}
-		if iconButton(c, "workspace-merge-close-"+workspaceMergePanelKey(t, w), "close", "关闭合并结果", p).Clicked() {
+		iconButton("workspace-merge-copy-"+workspaceMergePanelKey(t, w), "copy", copyLabel, p).OnClick(func() {
+			s.copyTextToClipboard(c, workspaceMergeCopyText(*result), "合并信息已复制")
+		})
+		iconButton("workspace-merge-close-"+workspaceMergePanelKey(t, w), "close", "关闭合并结果", p).OnClick(func() {
 			s.dismissWorkspaceMergeResult(t, w)
-		}
+		})
 	})
 }
 

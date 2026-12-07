@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 func TestParseGhosttyTheme(t *testing.T) {
@@ -27,16 +27,16 @@ font-family = "Iosevka"
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string][2]ui.Color{
-		"palette 0":     {th.Palette[0], ui.Hex("#112233")},
-		"palette 1":     {th.Palette[1], ui.RGB(0xaa, 0xbb, 0xcc)},
-		"palette 2":     {th.Palette[2], ui.Hex("#445566")},
-		"background":    {th.Background, ui.Hex("#fdf6e3")},
-		"foreground":    {th.Foreground, ui.Hex("#657b83")},
+	want := map[string][2]style.Color{
+		"palette 0":     {th.Palette[0], style.Hex("#112233")},
+		"palette 1":     {th.Palette[1], style.RGB(0xaa, 0xbb, 0xcc)},
+		"palette 2":     {th.Palette[2], style.Hex("#445566")},
+		"background":    {th.Background, style.Hex("#fdf6e3")},
+		"foreground":    {th.Foreground, style.Hex("#657b83")},
 		"cursor":        {th.Cursor, {}},
-		"cursor text":   {th.CursorText, ui.Hex("#002b36")},
-		"selection":     {th.Selection, ui.Hex("#eee8d5")},
-		"selected text": {th.SelectionText, ui.Hex("#586e75")},
+		"cursor text":   {th.CursorText, style.Hex("#002b36")},
+		"selection":     {th.Selection, style.Hex("#eee8d5")},
+		"selected text": {th.SelectionText, style.Hex("#586e75")},
 		// What the theme leaves out comes from the light theme, as its
 		// background is light.
 		"palette 3": {th.Palette[3], LightTheme().Palette[3]},
@@ -67,8 +67,8 @@ func TestGhosttyTheme(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mocha.Background != ui.Hex("#1e1e2e") || mocha.Foreground != ui.Hex("#cdd6f4") || mocha.Palette[1] != ui.Hex("#f38ba8") ||
-		mocha.Cursor != ui.Hex("#f5e0dc") || mocha.SelectionText != ui.Hex("#1e1e2e") || !mocha.dark() {
+	if mocha.Background != style.Hex("#1e1e2e") || mocha.Foreground != style.Hex("#cdd6f4") || mocha.Palette[1] != style.Hex("#f38ba8") ||
+		mocha.Cursor != style.Hex("#f5e0dc") || mocha.SelectionText != style.Hex("#1e1e2e") || !mocha.dark() {
 		t.Errorf("Catppuccin Mocha is %+v", mocha)
 	}
 	if th, err := GhosttyTheme("catppuccin mocha"); err != nil || *th != *mocha {
@@ -90,7 +90,7 @@ func TestGhosttyTheme(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "Dracula"), []byte("background = #010203\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "Broken"), []byte("background = nope\n"), 0o644)
 	for name, bg := range map[string]string{"Mine": "#102030", "Dracula": "#010203", filepath.Join(dir, "Mine"): "#102030"} {
-		if th, err := GhosttyTheme(name); err != nil || th.Background != ui.Hex(bg) {
+		if th, err := GhosttyTheme(name); err != nil || th.Background != style.Hex(bg) {
 			t.Errorf("%s: %+v, %v", name, th, err)
 		}
 	}
@@ -103,5 +103,29 @@ func TestGhosttyTheme(t *testing.T) {
 	}
 	if n := len(names); n != len(ghosttyThemes)+2 {
 		t.Errorf("%d names, want %d", n, len(ghosttyThemes)+2)
+	}
+}
+
+func TestGhosttyThemesDirs(t *testing.T) {
+	env := func(vars map[string]string) func(string) string {
+		return func(k string) string { return vars[k] }
+	}
+	home := filepath.Join("h", "me")
+	for _, c := range []struct {
+		goos string
+		vars map[string]string
+		home string
+		want []string
+	}{
+		{"darwin", nil, home, []string{filepath.Join(home, ".config", "ghostty", "themes")}},
+		{"linux", map[string]string{"XDG_CONFIG_HOME": "x"}, home, []string{filepath.Join("x", "ghostty", "themes")}},
+		{"linux", map[string]string{"LOCALAPPDATA": "l"}, home, []string{filepath.Join(home, ".config", "ghostty", "themes")}},
+		{"windows", map[string]string{"LOCALAPPDATA": "l"}, home, []string{filepath.Join("l", "ghostty", "themes"), filepath.Join(home, ".config", "ghostty", "themes")}},
+		{"windows", map[string]string{"LOCALAPPDATA": "l", "XDG_CONFIG_HOME": "x"}, home, []string{filepath.Join("x", "ghostty", "themes")}},
+		{"windows", nil, "", nil},
+	} {
+		if got := ghosttyThemesDirsOn(c.goos, env(c.vars), c.home); !slices.Equal(got, c.want) {
+			t.Errorf("%s %v %q: %q, want %q", c.goos, c.vars, c.home, got, c.want)
+		}
 	}
 }

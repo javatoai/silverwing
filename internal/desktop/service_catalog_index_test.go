@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 )
@@ -169,7 +170,9 @@ func TestServiceVirtualListFixedViewportBuildsBoundedRows(t *testing.T) {
 	for _, n := range []int{10, 1000, 5000} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			s := serviceListPerformanceFixture(t.TempDir(), n)
-			tester := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { s.serviceList(c, setTheme(c, false)) }) }, 800, 400)
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.serviceList(setTheme(false)) })
+			}, 800, 400)
 			rows := 0
 			for _, text := range tester.Texts() {
 				if strings.HasPrefix(text, "Row service-") {
@@ -187,6 +190,31 @@ func TestServiceVirtualListFixedViewportBuildsBoundedRows(t *testing.T) {
 				t.Fatal("visible row window scaled with total count")
 			}
 		})
+	}
+}
+
+func TestServiceCatalogKeepsScrollAcrossPageRemount(t *testing.T) {
+	s := serviceListPerformanceFixture(t.TempDir(), 120)
+	visible := ui.NewSignal(true)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.Show(visible, func() { s.serviceList(p) })
+		})
+	}, 820, 420)
+	tester.Scroll(ui.Point{X: 100, Y: 150}, 0, 900)
+	browsing := &s.workspaceUnit.state.serviceList
+	first, _ := browsing.list.Visible()
+	if first < 1 || browsing.scroll.Y() == 0 {
+		t.Fatal("fixture did not scroll away from the top")
+	}
+	visible.Set(false)
+	tester.Frame()
+	visible.Set(true)
+	tester.Frame()
+	got, _ := browsing.list.Visible()
+	if got != first {
+		t.Fatalf("remount moved the first visible row from %d to %d", first, got)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -13,8 +14,8 @@ func TestPublicCodeCardClickLanguageAndUndoShareHostDraftBuffer(t *testing.T) {
 	t.Cleanup(state.Close)
 	buffer := state.native.Buffer()
 	var drafts []Snapshot
-	view := ui.NewTester(func(c *ui.Context) {
-		MarkdownEditor(c, state, EditorOptions{OnChange: func(snapshot Snapshot) { drafts = append(drafts, snapshot) }}).Fill()
+	view := ui.NewTester(func() {
+		MarkdownEditor(state, EditorOptions{OnChange: func(snapshot Snapshot) { drafts = append(drafts, snapshot) }}).Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 700, 500)
 	if err := view.Click("SELECT 1;"); err != nil {
 		t.Fatal(err)
@@ -74,8 +75,8 @@ func TestPublicCodeCardIMEReadOnlyPreviewAndClose(t *testing.T) {
 	t.Cleanup(state.Close)
 	readOnly := false
 	changes, composing := 0, false
-	view := ui.NewTester(func(c *ui.Context) {
-		MarkdownEditor(c, state, EditorOptions{ReadOnly: readOnly, OnChange: func(Snapshot) { changes++ }, OnCompositionChanged: func(active bool) { composing = active }}).Fill()
+	view := ui.NewTester(func() {
+		MarkdownEditor(state, EditorOptions{ReadOnly: readOnly, OnChange: func(Snapshot) { changes++ }, OnCompositionChanged: func(active bool) { composing = active }}).Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 700, 500)
 	native := state.native
 	normalized := native.Buffer().String()

@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"html"
 	"slices"
 	"strings"
 	"unicode"
@@ -17,13 +18,61 @@ import (
 // selection's ends, with the syntax of emphasis, code and links cut by
 // them completed.
 
-func (st *viewState) elem(id uint64) (elemInfo, bool) {
-	for _, e := range st.elems {
-		if e.id == id {
-			return e, true
-		}
+// elemNote is what a view notes of a text it made, for copying: the row
+// of the block it shows, and, for a code block's, the chunk of its lines
+// it shows; line is -1 for the text of a paragraph, a heading or a cell,
+// 0 for an HTML or math block's.
+type elemNote struct {
+	el    ui.Element
+	row   *blockRow
+	chunk *codeChunk
+	line  int
+	first *pieceRow
+}
+
+// elemInfo is where a text of the view is among its blocks: the block it
+// shows, and the first of its lines that it shows, -1 for the text of a
+// paragraph, a heading or a cell.
+type elemInfo struct {
+	row         *blockRow
+	block, line int
+	runeOffset  int
+}
+
+// note notes el, a text of block row r (of chunk of its code), for
+// copying, until it goes.
+func (st *viewState) note(el ui.Element, r *blockRow, chunk *codeChunk, line int) {
+	id := el.ID()
+	if st.elems == nil {
+		st.elems = map[uint64]elemNote{}
 	}
-	return elemInfo{}, false
+	st.elems[id] = elemNote{el: el, row: r, chunk: chunk, line: line}
+	ui.OnCleanup(func() { delete(st.elems, id) })
+}
+
+// elem returns where the text of element id is among the view's blocks,
+// or false for a text the view did not make, or whose block it no longer
+// shows.
+func (st *viewState) elem(id uint64) (elemInfo, bool) {
+	n, ok := st.elems[id]
+	if !ok || n.row.pass != st.pass {
+		return elemInfo{}, false
+	}
+	inf := elemInfo{row: n.row, block: n.row.i, line: n.line}
+	if n.first != nil {
+		inf.runeOffset = n.first.runes
+	}
+	if n.chunk != nil {
+		k := -1
+		if n.row.code != nil {
+			k = slices.Index(n.row.code.chunks, n.chunk)
+		}
+		if k < 0 {
+			return elemInfo{}, false
+		}
+		inf.line = k * chunkLines
+	}
+	return inf, true
 }
 
 // copyText returns the text of the selected parts.
@@ -31,7 +80,7 @@ func (st *viewState) copyText(parts []ui.SelectedText) string {
 	var b strings.Builder
 	var prev elemInfo
 	for k, p := range parts {
-		inf, ok := st.elem(p.ID)
+		inf, ok := st.elem(p.Element.ID())
 		if k > 0 {
 			if ok {
 				b.WriteString(st.separator(prev, inf))
@@ -54,13 +103,13 @@ func (st *viewState) copyText(parts []ui.SelectedText) string {
 // without links' icons, which have no source, or their joiners.
 func (st *viewState) writeText(b *strings.Builder, inf elemInfo, p ui.SelectedText) {
 	text := runeSlice(p.Text, p.Start, p.End)
-	if inf.line != -1 || inf.block >= len(st.paras) || !st.paras[inf.block].ok || len(st.paras[inf.block].p.objects) == 0 {
+	if inf.line != -1 || inf.row == nil || len(inf.row.para.objects) == 0 {
 		b.WriteString(text)
 		return
 	}
-	objects := st.paras[inf.block].p.objects
+	objects := inf.row.para.objects
 	src := st.doc.Source()
-	r := p.Start
+	r := p.Start + inf.runeOffset
 	for _, c := range text {
 		if c == linkIconJoiner {
 			if k, found := slices.BinarySearchFunc(objects, r-1, func(o mathObject, r int) int { return o.rune - r }); found && objects[k].src == objects[k].end {
@@ -82,13 +131,50 @@ func (st *viewState) writeText(b *strings.Builder, inf elemInfo, p ui.SelectedTe
 // text, as HTML and as Markdown.
 func (st *viewState) copyData(parts []ui.SelectedText) transfer.Data {
 	md := st.copyMarkdown(parts)
-	d := parser.New(st.doc.Extensions())
-	d.Set(md)
+	text := st.copyText(parts)
+	var body string
+	if owner, fm := st.inFrontmatter(parts); owner != nil {
+		// Metadata is not Markdown, which would read a comment as a
+		// heading and a dash as a list item: its lines are code.
+		body = `<pre><code class="language-` + html.EscapeString(owner.doc.Block(fm).Info()) + `">` + html.EscapeString(text) + "\n</code></pre>\n"
+	} else {
+		// A selection is not a document: lines of it that look like the
+		// fences of front matter, as code of YAML selected in part, are
+		// not any.
+		d := parser.New(st.doc.Extensions() &^ parser.ExtFrontmatter)
+		d.Set(md)
+		body = d.HTML()
+	}
 	return transfer.New(transfer.NewItem(
-		transfer.Bytes(transfer.Text, []byte(st.copyText(parts))),
-		transfer.Bytes(transfer.HTML, []byte(`<meta charset="utf-8">`+d.HTML())),
+		transfer.Bytes(transfer.Text, []byte(text)),
+		transfer.Bytes(transfer.HTML, []byte(`<meta charset="utf-8">`+body)),
 		transfer.Bytes(transfer.Markdown, []byte(md)),
 	))
+}
+
+// inFrontmatter returns the view and block of front matter that all the
+// selected parts are in, those of views sharing this one's selection
+// included.
+func (st *viewState) inFrontmatter(parts []ui.SelectedText) (*viewState, int) {
+	var view *viewState
+	fm := 0
+	for _, p := range parts {
+		owner := st
+		inf, ok := owner.elem(p.Element.ID())
+		for !ok {
+			next, _, found := owner.owner(p.Element.ID())
+			if !found || next == owner {
+				return nil, 0
+			}
+			owner = next
+			inf, ok = owner.elem(p.Element.ID())
+		}
+		if owner.doc.Block(inf.block).Kind != parser.Frontmatter || view != nil && (view != owner || fm != inf.block) {
+			return nil, 0
+		}
+		view, fm = owner, inf.block
+	}
+	return view, fm
 }
 
 // markdownData returns Markdown as Copy as Markdown puts it on the
@@ -125,9 +211,6 @@ func runeSlice(s string, from, to int) string {
 func (st *viewState) separator(a, b elemInfo) string {
 	d := st.doc
 	if a.block == b.block {
-		if a.line < 0 && b.line < 0 {
-			return ""
-		}
 		return "\n"
 	}
 	ab, bb := d.Block(a.block), d.Block(b.block)
@@ -166,7 +249,6 @@ func (st *viewState) within(i, anc int) bool {
 // srcAt returns the source offset of rune r of an element's text, for
 // the end of a selection when end.
 func (st *viewState) srcAt(inf elemInfo, r int, end bool) int {
-	r += inf.runeOffset
 	d := st.doc
 	b := d.Block(inf.block)
 	switch b.Kind {
@@ -174,7 +256,7 @@ func (st *viewState) srcAt(inf elemInfo, r int, end bool) int {
 		if b.Alert != parser.NoAlert {
 			return alertTitleOffset(d.Source(), b, r)
 		}
-	case parser.CodeBlock, parser.HTMLBlock, parser.MathBlock:
+	case parser.CodeBlock, parser.HTMLBlock, parser.MathBlock, parser.Frontmatter:
 		// Lines from inf.line on, each followed by a newline.
 		n := d.LineCount(inf.block)
 		for k := max(inf.line, 0); k < n; k++ {
@@ -195,14 +277,13 @@ func (st *viewState) srcAt(inf elemInfo, r int, end bool) int {
 		}
 		return b.Start
 	}
-	if inf.block < len(st.paras) && st.paras[inf.block].ok {
-		return st.paras[inf.block].p.sourceAt(d.Source(), r, end)
+	if inf.row != nil && inf.row.built {
+		return inf.row.para.sourceAt(d.Source(), r+inf.runeOffset, end)
 	}
 	return b.Start
 }
 
-// The displayed alert title replaces its source marker. The quote may
-// start with blank lines or link definitions before the marker's line.
+// alertTitleOffset maps the displayed title to the original alert marker.
 func alertTitleOffset(src string, b *parser.Block, r int) int {
 	title := b.Alert.String()
 	marker := "[!" + title + "]"
@@ -228,11 +309,10 @@ func alertTitleOffset(src string, b *parser.Block, r int) int {
 // between this one's.
 func (st *viewState) copyMarkdown(parts []ui.SelectedText) string {
 	if len(parts) == 0 {
-		source := st.doc.Source()
-		if st.o.CopySource != nil {
-			return st.o.CopySource(0, len(source))
+		if st.o != nil && st.o.CopySource != nil {
+			return st.o.CopySource(0, len(st.doc.Source()))
 		}
-		return source
+		return st.doc.Source()
 	}
 	runs := st.runs(parts)
 	if len(runs) == 1 && runs[0].st == st {
@@ -268,7 +348,7 @@ type mdRun struct {
 func (st *viewState) runs(parts []ui.SelectedText) []mdRun {
 	var runs []mdRun
 	for k, p := range parts {
-		owner, at, ok := st.owner(p.ID)
+		owner, at, ok := st.owner(p.Element.ID())
 		if !ok {
 			continue
 		}
@@ -290,7 +370,7 @@ func (st *viewState) owner(id uint64) (*viewState, elemInfo, bool) {
 	}
 	for _, n := range st.nested {
 		if n.st.knows(id) {
-			return n.st, elemInfo{id: id, block: n.block, line: -1}, true
+			return n.st, elemInfo{row: n.row, block: n.row.i, line: -1}, true
 		}
 	}
 	return nil, elemInfo{}, false
@@ -308,17 +388,20 @@ func (st *viewState) knows(id uint64) bool {
 func (st *viewState) ownMarkdown(parts []ui.SelectedText) string {
 	d := st.doc
 	first, last := parts[0], parts[len(parts)-1]
-	fi, ok1 := st.elem(first.ID)
-	li, ok2 := st.elem(last.ID)
+	fi, ok1 := st.elem(first.Element.ID())
+	li, ok2 := st.elem(last.Element.ID())
 	if !ok1 || !ok2 {
 		return st.copyText(parts)
 	}
 	fb, lb := d.Block(fi.block), d.Block(li.block)
 	a := st.srcAt(fi, first.Start, false)
 	b := st.srcAt(li, last.End, true)
-	atStart := first.Start == 0 && fi.line <= 0
+	atStart := first.Start == 0 && fi.line <= 0 && fi.runeOffset == 0
 	atEnd := last.End >= utf8.RuneCountInString(last.Text)
-	if lb.Kind == parser.CodeBlock && atEnd {
+	if atEnd && li.line == -1 && li.row != nil && li.row.built {
+		atEnd = li.runeOffset+last.End >= li.row.para.runes
+	}
+	if (lb.Kind == parser.CodeBlock || lb.Kind == parser.Frontmatter) && atEnd {
 		// Only the last chunk of lines ends the block.
 		atEnd = li.line+chunkLines >= d.LineCount(li.block)
 	}
@@ -332,6 +415,7 @@ func (st *viewState) ownMarkdown(parts []ui.SelectedText) string {
 		if fi.block == fb.Parent+1 && li.block != fi.block {
 			a = lineStartOf(d.Source(), fb.Start)
 		}
+	case fb.Kind == parser.Frontmatter:
 	case fb.Kind == parser.CodeBlock:
 		if fb.Fenced && atEnd && fi.block == li.block {
 			a = lineStartOf(d.Source(), fb.Start)
@@ -342,12 +426,12 @@ func (st *viewState) ownMarkdown(parts []ui.SelectedText) string {
 	switch {
 	case !atEnd:
 	case lb.Alert != parser.NoAlert:
-		// The title's line is selected, through its closing bracket.
 		b = lineEndOf(d.Source(), b)
 	case lb.Kind == parser.TableCell:
 		if lb.Next == d.Block(lb.Parent).Next && li.block != fi.block {
 			b = lineEndOf(d.Source(), lb.End)
 		}
+	case lb.Kind == parser.Frontmatter:
 	case lb.Kind == parser.CodeBlock:
 		if lb.Fenced && !lb.Open && atStart && fi.block == li.block {
 			b = lb.End
@@ -358,13 +442,48 @@ func (st *viewState) ownMarkdown(parts []ui.SelectedText) string {
 	if b < a {
 		a, b = b, a
 	}
+	body := d.Source()[a:b]
+	if st.o != nil && st.o.CopySource != nil {
+		body = st.o.CopySource(a, b)
+	}
 	prefix := st.openAt(fi.block, a)
 	suffix := st.closeAt(li.block, b)
-	source := d.Source()[a:b]
-	if st.o.CopySource != nil {
-		source = st.o.CopySource(a, b)
+	// Emphasis's delimiters open and close nothing next to whitespace,
+	// as **bold **: what the selection has at its ends goes outside them.
+	var lead, trail string
+	if st.inEmphasis(fi.block, a) {
+		rest := strings.TrimLeftFunc(body, unicode.IsSpace)
+		lead, body = body[:len(body)-len(rest)], rest
 	}
-	return prefix + source + suffix
+	if st.inEmphasis(li.block, b) {
+		rest := strings.TrimRightFunc(body, unicode.IsSpace)
+		trail, body = body[len(rest):], rest
+	}
+	if body == "" {
+		return lead + trail
+	}
+	return lead + prefix + body + suffix + trail
+}
+
+// inEmphasis reports whether the innermost span of block i whose syntax
+// copying completes, that offset at falls inside, is emphasis, strong or
+// strikethrough.
+func (st *viewState) inEmphasis(i, at int) bool {
+	in := st.doc.Inlines(i)
+	inner := -1
+	for k := range in {
+		if n := &in[k]; n.Start < at && at < n.End && st.openSyntax(in, k) != "" {
+			inner = k
+		}
+	}
+	if inner == -1 {
+		return false
+	}
+	switch in[inner].Kind {
+	case parser.Emphasis, parser.Strong, parser.Strikethrough:
+		return true
+	}
+	return false
 }
 
 func lineEndOf(src string, off int) int {
@@ -457,10 +576,3 @@ func lineStartOf(src string, off int) int {
 	}
 	return off
 }
-
-// isEscapable reports whether a backslash escapes c: ASCII punctuation.
-func isEscapable(c byte) bool {
-	return c >= '!' && c <= '/' || c >= ':' && c <= '@' || c >= '[' && c <= '`' || c >= '{' && c <= '~'
-}
-
-func isAlnum(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }

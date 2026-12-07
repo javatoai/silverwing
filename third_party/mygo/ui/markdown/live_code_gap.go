@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
@@ -183,14 +184,14 @@ func (s *EditorState) codeGapAt(x, y float32) *editorCodeGap {
 		return nil
 	}
 	for _, gap := range s.codeGaps {
-		if gap.version == s.snapshot.Version() && gap.rect.Contains(x+s.rect.X, y+s.rect.Y) {
+		if gap.version == s.snapshot.Version() && gap.rect.Contains(ui.Point{X: x + s.rect.X, Y: y + s.rect.Y}) {
 			return gap
 		}
 	}
 	return nil
 }
 
-func (s *EditorState) codeGapBlock(c *ui.Context, gap *editorCodeGap) {
+func (s *EditorState) codeGapBlock(gap *editorCodeGap) {
 	s.codeGaps = append(s.codeGaps, gap)
 	th := &s.view.th
 	start, end := s.virtualOffset(gap.start, false), s.virtualOffset(gap.end, true)
@@ -221,15 +222,15 @@ func (s *EditorState) codeGapBlock(c *ui.Context, gap *editorCodeGap) {
 			label = "在图片后插入内容"
 		}
 	}
-	box := ui.Column(c).Key("code-gap-" + strconv.Itoa(gap.start)).AlignSelf(ui.Stretch).MinHeight(max(th.em(th.BlockSpacing), th.FontSize*th.LineHeight)).
+	box := ui.Column().Key("code-gap-"+strconv.Itoa(gap.start)).Style(style.AlignSelf(style.Stretch), style.MinHeight(max(th.em(th.BlockSpacing), th.FontSize*th.LineHeight))).
 		Role(ui.RoleGroup).Label(label)
 	block := &editorBlock{start: start, end: end, element: box}
 	s.blocks = append(s.blocks, block)
 	box.Draw(func(_ *ui.Painter, r ui.Rect) { gap.rect, block.rect = r, r })
 	box.Children(func() {
 		font := ui.Font{Family: th.Font, Size: th.FontSize}
-		spans := []ui.Span{{Text: text, Font: font.Family, Size: font.Size, Color: th.Text}}
-		el := ui.RichText(c, spans...).AlignSelf(ui.Stretch).FontSize(font.Size).LineHeight(th.LineHeight).MinHeight(font.Size * th.LineHeight)
+		spans := []ui.Span{{Text: text, Style: style.Of(style.Font(font.Family), style.FontSize(font.Size), style.TextColor(th.Text))}}
+		el := ui.Spans(spans).Style(style.AlignSelf(style.Stretch), style.FontSize(font.Size), style.LineHeight(th.LineHeight), style.MinHeight(font.Size*th.LineHeight))
 		s.observe(el, spans, boundaries, boundaries, font, th.LineHeight, false)
 	})
 }

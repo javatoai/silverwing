@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -61,17 +62,27 @@ func tagLayoutFixture(t *testing.T) *app {
 	return s
 }
 
+// Test fixtures changing controller fields directly publish their replacement
+// data without starting background observers for unrelated views.
+func publishTagTestState(s *app) {
+	shell := s.desktopState()
+	shell.route.Set(s.currentDesktopRoute())
+	shell.changes.Update(func(value uint64) uint64 { return value + 1 })
+}
+
 func tagLayoutTester(s *app, width int, dark bool) *ui.Tester {
 	s.dark = dark
-	return ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, dark)
-		ui.Column(c).Fill().Background(p.bg).Children(func() {
-			ui.Row(c).FillWidth().Height(51).AlignItems(ui.Center).Children(func() {
-				label(c, "Tag", 14, p.blue)
+	return ui.NewTester(func() {
+		p := setTheme(dark)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.bg)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Height(51), style.Align(style.Center)).Children(func() {
+				label("Tag", 14, p.blue)
 			})
-			s.renderTaskTagHistory(c, p, s.taskUnit.currentTask())
+			ui.DynamicOn(s.desktopState().route.Get, func(desktopRoute) {
+				s.renderTaskTagHistory(p, s.taskUnit.currentTask())
+			})
 		})
-	}, width, 780)
+	}, float32(width), 780)
 }
 
 func TestTagHistoryCompactLayout(t *testing.T) {
@@ -284,13 +295,13 @@ func TestTagHistoryCopiesCompleteFilteredBatchNotice(t *testing.T) {
 	}
 	backend := &tagLayoutCaptureBackend{actions: make(chan application.Action, 1)}
 	s.backend, s.backendGate = backend, make(chan struct{}, 1)
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
 		state := s.ensureTagHistoryView()
 		for _, group := range filterTagHistory(s.taskTagHistoryRecords(state.TaskID), "ios-transit-service", false) {
-			s.renderTagHistoryGroup(c.Key(group.Item.GroupID), p, state, group, false)
+			s.renderTagHistoryGroup(p, state, group, func() bool { return false })
 		}
-		s.renderOperationNotifications(c)
+		ui.Watch(s.desktopState().changes.Get, func(_, _ uint64) { s.renderOperationNotifications() })
 	}, 900, 600)
 	if !tester.HasText("ios-transit-service") || tester.HasText("android-transit-service") || tester.HasText("other-task-service") {
 		t.Fatal("fixture must show only the matching service in this task")
@@ -318,7 +329,7 @@ func TestTagHistoryActionsFollowLastBatch(t *testing.T) {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			s := tagLayoutFixture(t)
 			s.page, s.tab = "tasks", taskTagTab
-			tester := ui.NewTester(func(c *ui.Context) { s.taskWorkspaceDetail(c, setTheme(c, false)) }, width, 780)
+			tester := ui.NewTester(func() { s.taskWorkspaceDetail(setTheme(false)) }, float32(width), 780)
 			root := ui.Rect{W: float32(width), H: 780}
 			tabs := taskServicesBoundsWithin(t, tester, root, "任务内容页签")
 			first := taskServicesBoundsWithin(t, tester, root, "Tag 批次 · running")
@@ -387,7 +398,7 @@ func TestTagHistoryToolbarScrollsWithBatches(t *testing.T) {
 	if err := tester.Click("管理历史"); err == nil {
 		t.Fatal("Tag history toolbar is clickable above the end of the list")
 	}
-	tester.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, 10000)
+	tester.Scroll(ui.Point{X: list.X + list.W/2, Y: list.Y + list.H/2}, 0, 10000)
 	toolbar := taskServicesBoundsWithin(t, tester, list, "Tag 历史操作")
 	taskServicesBoundsWithin(t, tester, toolbar, "刷新")
 	finalBatch := taskServicesBoundsWithin(t, tester, list, "Tag 批次 · older-0")
@@ -620,13 +631,14 @@ func TestTagHistoryUnknownFailureAndTooltip(t *testing.T) {
 	record.State, record.Tag, record.Detail = "FAILED", "", "fixture: push rejected"
 	failure := "fixture: Genbu unavailable"
 	record.GenbuStatus.FailureReason = &failure
+	publishTagTestState(s)
 	tester.Frame()
 	if !tester.HasText("Tag 创建失败") || !tester.HasText(record.Detail) || tester.HasText(failure) || !tester.HasText("尚未生成 Tag") || tester.HasText("构建 未知") || tester.HasText("UAT 未知") {
 		t.Fatal("local failure was lost or a missing Tag displayed remote state")
 	}
 	branches := record.SourceBranch + " → " + record.TargetBranch
 	branchRect, _ := tester.Find("合并分支 · running")
-	tester.Move(branchRect.X+branchRect.W/2, branchRect.Y+branchRect.H/2)
+	tester.MoveTo(ui.Point{X: branchRect.X + branchRect.W/2, Y: branchRect.Y + branchRect.H/2})
 	tester.Advance(650 * time.Millisecond)
 	count := 0
 	for _, text := range tester.Texts() {
@@ -639,7 +651,8 @@ func TestTagHistoryUnknownFailureAndTooltip(t *testing.T) {
 	}
 	record.State, record.Tag = "SUCCESS", publishedTag
 	record.GenbuStatus = domain.GenbuTagProbeStatus{NotFound: true, Build: domain.GenbuSuccess, UAT: domain.GenbuSuccess}
-	tester.Move(0, 0)
+	tester.MoveTo(ui.Point{})
+	publishTagTestState(s)
 	tester.Frame()
 	if !tester.HasText("未找到该 Tag") || !tester.HasText("构建 未知") || tester.HasText("构建 成功") {
 		t.Fatal("not-found state showed stale success")

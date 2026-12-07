@@ -15,7 +15,7 @@ import (
 const taskCreationLeftTitle = "【合成需求】多仓库任务创建时完整显示需求名称，保留手工名称与分支，并验证中文长标题在窄栏中自然换行"
 const taskCreationLeftError = "AI 命名失败，可继续手工填写：示例命名服务暂不可用，请检查配置后重试；已经填写的任务名称和分支会保留。"
 
-func taskCreationLeftFixture(t *testing.T, width int, dark bool) (*app, *ui.Tester) {
+func taskCreationLeftFixture(t *testing.T, width int, dark bool) (*app, *taskCreationTestView) {
 	t.Helper()
 	s, tester := taskCreationCompactFixture(t, width, dark, 1)
 	form := s.taskUnit.state.taskCreation
@@ -24,10 +24,12 @@ func taskCreationLeftFixture(t *testing.T, width int, dark bool) (*app, *ui.Test
 	})
 	form.config.AIRequirementNamingEnabled = true
 	form.draft.MetadataHint = nil
+	tester.Publish()
 	tester.Frame()
 	// Metadata reads have no backend in this isolated UI fixture. The selected
 	// candidate remains the known title, while the input remains the URL.
 	form.draft.MetadataHint = nil
+	tester.Publish()
 	tester.Frame()
 	return s, tester
 }
@@ -39,6 +41,7 @@ func TestTaskCreationLeftLayout(t *testing.T) {
 				s, tester := taskCreationLeftFixture(t, width, dark)
 				form := s.taskUnit.state.taskCreation
 				form.aiError = taskCreationLeftError
+				tester.Publish()
 				tester.Frame()
 				left, _ := tester.Find("任务基本信息")
 				right, _ := tester.Find("任务服务与模块")
@@ -77,6 +80,7 @@ func TestTaskCreationLeftTitle(t *testing.T) {
 	link := form.draft.RequirementLink
 	form.requirements.inputIsQuery = true
 	form.requirements.query = "搜索合成需求"
+	tester.Publish()
 	tester.Frame()
 	if tester.HasText(taskCreationLeftTitle) {
 		t.Fatal("a search query must not display the previous selected title as its result")
@@ -85,12 +89,14 @@ func TestTaskCreationLeftTitle(t *testing.T) {
 	form.requirements.query = link
 	form.requirements.selectedTitle = ""
 	form.draft.RequirementTitle = nil
+	tester.Publish()
 	tester.Frame()
 	if tester.HasText(taskCreationLeftTitle) || tester.HasText("未读取到需求标题") {
 		t.Fatal("missing title fabricated a selected-name hint")
 	}
 	metadataTitle := "合成元数据返回的完整标题"
 	form.draft.RequirementTitle = &metadataTitle
+	tester.Publish()
 	tester.Frame()
 	if !tester.HasText(metadataTitle) || form.requirements.query != link {
 		t.Fatal("metadata title must appear below, without replacing, the URL")
@@ -113,7 +119,7 @@ func TestTaskCreationLeftGenerateInteraction(t *testing.T) {
 		return count
 	}
 	beforeTooltip := labelCount()
-	tester.Move(generate.X+generate.W/2, generate.Y+generate.H/2)
+	tester.MoveTo(ui.Point{X: generate.X + generate.W/2, Y: generate.Y + generate.H/2})
 	tester.Advance(650 * time.Millisecond)
 	if labelCount() <= beforeTooltip {
 		t.Fatal("hover must render the generation tooltip in addition to its accessible label")
@@ -133,6 +139,7 @@ func TestTaskCreationLeftGenerateInteraction(t *testing.T) {
 		t.Fatal("generation action is not keyboard operable")
 	}
 	form.aiError, form.aiPending = "", true
+	tester.Publish()
 	tester.Frame()
 	if err := tester.Click("生成任务名和分支"); err != nil {
 		t.Fatal(err)
@@ -141,13 +148,14 @@ func TestTaskCreationLeftGenerateInteraction(t *testing.T) {
 		t.Fatal("pending action was enabled or lost the generation feedback")
 	}
 	form.aiPending, form.aiEligible = false, false
+	tester.Publish()
 	tester.Frame()
 	if _, exists := tester.Find("生成任务名和分支"); exists {
 		t.Fatal("ineligible generation retained an empty icon/action slot")
 	}
 }
 
-func captureTaskCreationLeft(t *testing.T, tester *ui.Tester, name string) {
+func captureTaskCreationLeft(t *testing.T, tester *taskCreationTestView, name string) {
 	t.Helper()
 	dir := os.Getenv("SILVERWING_TASK_CREATE_LEFT_EVIDENCE_DIR")
 	if dir == "" {

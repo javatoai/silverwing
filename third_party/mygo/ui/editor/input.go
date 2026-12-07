@@ -3,8 +3,8 @@ package editor
 import (
 	"slices"
 	"time"
+	"unicode/utf8"
 
-	"github.com/egoist/mygo/internal/rope"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -18,11 +18,11 @@ type scrollbarDrag struct {
 const scrollbarWidth = 10
 
 // input takes the editor's input as it comes.
-func (ed *editor) input(ev ui.InputEvent) bool {
+func (ed *editor) input(ev InputEvent) bool {
 	// The key after the first of a chord is the chord's, as VS Code's
 	// keybindings resolve chords before an extension's type command.
 	// A key of no name, as the modifier the second key is held with, is not it.
-	chord := ed.chord != nil && ev.Kind == ui.InputKeyDown && ev.Key != ui.KeyUnknown
+	chord := ed.chord != nil && ev.Kind == InputKeyDown && ev.Key != ui.KeyUnknown
 	if !chord && ed.offer(ev) {
 		return true
 	}
@@ -34,7 +34,7 @@ func (ed *editor) input(ev ui.InputEvent) bool {
 // handling: what the app does with an event it leaves, as edit the
 // buffer, would happen twice. State's methods the app calls catch up
 // with the buffer themselves.
-func (ed *editor) offer(ev ui.InputEvent) bool {
+func (ed *editor) offer(ev InputEvent) bool {
 	return ed.o.onInput != nil && ed.o.onInput(ev)
 }
 
@@ -47,7 +47,6 @@ func (ed *editor) retry(fn func() bool) bool {
 	for {
 		ed.sync()
 		ed.stale = false
-		ed.inputRejected = false
 		ok := fn()
 		if !ed.stale {
 			return ok
@@ -55,29 +54,27 @@ func (ed *editor) retry(fn func() bool) bool {
 	}
 }
 
-func (ed *editor) dispatch(ev ui.InputEvent) bool {
+func (ed *editor) dispatch(ev InputEvent) bool {
 	ed.frameNow = ev.Time
 	switch ev.Kind {
-	case ui.InputKeyDown:
+	case InputKeyDown:
 		return ev.Key != ui.KeyUnknown && ed.key(ev)
-	case ui.InputCommand:
-		cmd := map[string]Command{"copy": Copy, "cut": Cut, "paste": Paste, "pasteAndMatchStyle": Paste, "selectAll": SelectAll,
-			"undo": Undo, "redo": Redo, "delete": Backspace}[ev.Text]
-		if cmd != NoCommand {
+	case InputCommand:
+		if cmd := editCommands[ev.Text]; cmd != NoCommand {
 			ed.run(cmd)
 			return true
 		}
 		return false
-	case ui.InputText:
+	case InputText:
 		if !ed.o.readOnly {
 			ed.insert(ev.Text)
 			return true
 		}
-	case ui.InputPointerDown:
+	case InputPointerDown:
 		return ed.pointerDown(ev)
-	case ui.InputPointerMove:
+	case InputPointerMove:
 		return ed.pointerMove(ev)
-	case ui.InputPointerUp:
+	case InputPointerUp:
 		if ed.gesture.active || ed.scrollbar.active {
 			ed.gesture.active = false
 			ed.scrollbar.active = false
@@ -85,14 +82,45 @@ func (ed *editor) dispatch(ev ui.InputEvent) bool {
 			return true
 		}
 		return false
-	case ui.InputScroll:
+	case InputScroll:
 		return ed.wheel(ev)
 	}
 	return false
 }
 
+// editCommands are the Edit menu's commands the editor takes, by the
+// names the menu bar gives them (platform.SurfaceCommand).
+var editCommands = map[string]Command{"copy": Copy, "cut": Cut, "paste": Paste, "pasteAndMatchStyle": Paste,
+	"selectAll": SelectAll, "undo": Undo, "redo": Redo, "delete": Backspace}
+
+// Command takes the Edit menu's commands while the editor has the focus
+// (ui.Element.TextInputClient): it reports whether the command acts now,
+// for the menu to enable its item, and does it when run is set, as an
+// InputCommand the app's OnInput hears first.
+func (ed *editor) Command(name string, run bool) bool {
+	cmd := editCommands[name]
+	if cmd == NoCommand {
+		return false
+	}
+	if run {
+		ed.followOptions()
+		defer ed.afterInput()
+		return ed.input(InputEvent{Kind: InputCommand, Text: name, Time: ed.now()})
+	}
+	switch cmd {
+	case Cut, Paste:
+		return !ed.o.readOnly
+	case Backspace:
+		return !ed.o.readOnly && slices.ContainsFunc(ed.sels, func(s sel) bool { return !s.empty() })
+	case Undo, Redo:
+		b := ed.buf()
+		return b != nil && !ed.o.readOnly && (cmd == Undo && b.CanUndo() || cmd == Redo && b.CanRedo())
+	}
+	return true // a caret alone copies its line
+}
+
 // key runs the command bound to a key.
-func (ed *editor) key(ev ui.InputEvent) bool {
+func (ed *editor) key(ev InputEvent) bool {
 	km := keymap{app: ed.o.bindings, def: defaultCodeBindings()}
 	mods := ev.Mods
 	chord := ed.chord
@@ -168,7 +196,7 @@ func (ed *editor) regionAt(x, y float32) region {
 	return regionText
 }
 
-func (ed *editor) pointerDown(ev ui.InputEvent) bool {
+func (ed *editor) pointerDown(ev InputEvent) bool {
 	ed.pointer, ed.pointerIn = ui.Point{X: ev.X, Y: ev.Y}, true
 	ed.region = ed.regionAt(ev.X, ev.Y)
 	ed.hover.close()
@@ -211,8 +239,9 @@ func (ed *editor) pointerDown(ev ui.InputEvent) bool {
 	ed.endGroup()
 	ed.wholeWord = false
 	ed.gesture = gesture{active: true, origin: ed.newSel(off, off)}
+	mc := ed.multiCursorMod()
 	switch {
-	case mods&ui.Alt != 0 && mods&ui.Shift != 0 && ev.Clicks == 1:
+	case mods&mc != 0 && mods&ui.Shift != 0 && ev.Clicks == 1:
 		ed.gesture.mode = 3
 		ed.gesture.colStart = ui.Point{X: cx, Y: float32(cy)}
 		ed.columnSelect(cx, cy)
@@ -222,10 +251,10 @@ func (ed *editor) pointerDown(ev ui.InputEvent) bool {
 		ed.setSels([]sel{ed.newSel(off, off)}, revealNone)
 		ed.o.onDefinition(off)
 		return true
-	case mods&ui.Alt != 0:
+	case mods&mc != 0:
 		ed.gesture.add = true
 		ed.gesture.others = slices.Clone(ed.sels)
-		// Alt-clicking a caret takes it away.
+		// Clicking a caret with the multi-cursor modifier takes it away.
 		if ev.Clicks == 1 && len(ed.sels) > 1 {
 			for i, s := range ed.sels {
 				if s.empty() && s.head == off {
@@ -269,6 +298,10 @@ func (ed *editor) textAt(x, y float32) int {
 		return -1
 	}
 	cx, cy := ed.toContent(x, y)
+	// An app's block is over no text.
+	if b, _, ok := ed.blockAt(cy); ok && b.kind == blockApp {
+		return -1
+	}
 	off := ed.offsetAt(cx, cy)
 	if cr, ok := ed.caretRect(off); !ok || float64(cy) > float64(cr.Y+cr.H) ||
 		off == ed.view.text.LineEnd(ed.view.text.LineOf(off)) && cx > cr.X+ed.view.charWidth/2 {
@@ -277,10 +310,24 @@ func (ed *editor) textAt(x, y float32) int {
 	return off
 }
 
+func (ed *editor) multiCursorMod() ui.Modifiers {
+	if ed.o.multiCursorModifier == ui.Cmd {
+		return ui.Cmd
+	}
+	return ui.Alt
+}
+
+func (ed *editor) definitionMod() ui.Modifiers {
+	if ed.o.multiCursorModifier == ui.Cmd {
+		return ui.Alt
+	}
+	return ui.Cmd
+}
+
 // clickGoesToDefinition reports whether a click with mods goes to the
 // definition of the word under it, which the press and the link both ask.
 func (ed *editor) clickGoesToDefinition(mods ui.Modifiers) bool {
-	return mods == ui.Cmd && ed.o.onDefinition != nil && !ed.o.noDefinitionClick
+	return mods == ed.definitionMod() && ed.o.onDefinition != nil && !ed.o.noDefinitionClick
 }
 
 // linkAt returns the word under the pointer that a click with mods would
@@ -371,19 +418,14 @@ func (ed *editor) columnSelect(x float32, y float64) {
 	}
 }
 
-func (ed *editor) pointerMove(ev ui.InputEvent) bool {
+func (ed *editor) pointerMove(ev InputEvent) bool {
 	ed.pointer, ed.pointerIn = ui.Point{X: ev.X, Y: ev.Y}, ev.X >= 0 && ev.Y >= 0 && ev.X < ed.r.W && ev.Y < ed.viewH
 	if ed.scrollbar.active {
 		ed.dragScrollbar(ev)
 		return true
 	}
 	if ed.gesture.active && ev.Button == 0 {
-		cx, cy := ed.toContent(ev.X, ev.Y)
-		if ed.gesture.mode == 3 {
-			ed.columnSelect(cx, cy)
-			return true
-		}
-		ed.extendGesture(ed.offsetAt(cx, cy))
+		ed.dragTo(ed.toContent(ev.X, ev.Y))
 		return true
 	}
 	// Hovering: the region, which the cursor shows, a line's gutter, and
@@ -437,8 +479,13 @@ func (ed *editor) pointerMove(ev ui.InputEvent) bool {
 	return changed
 }
 
-func (ed *editor) wheel(ev ui.InputEvent) bool {
+func (ed *editor) wheel(ev InputEvent) bool {
 	ed.hover.close()
+	// Shift turns the wheel sideways, as it does scroll containers, which
+	// do so only for the input their handlers leave.
+	if ev.Mods&ui.Shift != 0 && ev.DX == 0 {
+		ev.DX, ev.DY = ev.DY, 0
+	}
 	moved := false
 	if ev.DY != 0 && !ed.o.fitContent {
 		before := ed.scrollY
@@ -447,20 +494,20 @@ func (ed *editor) wheel(ev ui.InputEvent) bool {
 	}
 	if ev.DX != 0 && !ed.view.wrap {
 		before := ed.scrollX
-		ed.setScrollXShared(max(0, min(ed.scrollX+ev.DX, ed.maxScrollX())))
+		ed.scrollHorizontally(ed.scrollX + ev.DX)
 		moved = moved || ed.scrollX != before
 	}
 	if moved && ed.gesture.active {
-		cx, cy := ed.toContent(ed.pointer.X, ed.pointer.Y)
-		ed.extendGesture(ed.offsetAt(cx, cy))
+		ed.dragTo(ed.toContent(ed.pointer.X, ed.pointer.Y))
 	}
 	return moved
 }
 
 // trackWidth is the room the scroll bar's track takes at the right edge:
-// none when the editor fits its content or hides its bars. The old side
-// of a split diff keeps this room even though it has no vertical bar, so
-// the sides wrap their lines at the same width.
+// none when the editor fits its content, as it then never scrolls, or
+// hides its scroll bars (NoScrollbars). The old side of a split diff,
+// which draws no scroll bar of its own (noScrollbar), keeps the room all
+// the same, so that both sides wrap their lines at the same width.
 func (ed *editor) trackWidth() float32 {
 	if ed.o.fitContent || ed.o.hideScrollbars {
 		return 0
@@ -482,10 +529,11 @@ func (ed *editor) scrollbars() (vertical, horizontal bool) {
 		return false, false
 	}
 	vertical = !ed.o.noScrollbar && !ed.o.fitContent && ed.scrollMax() > 0
-	if shared := ed.o.sharedScroll; ed.o.minHorizontalExtent > 0 || shared != nil && shared.syncHorizontal {
-		return vertical, !ed.view.wrap && ed.maxScrollX() > 0
+	horizontal = ed.contentWidth() > ed.hTrack()
+	if ed.o.sharedHorizontal != nil || ed.o.minHorizontalExtent > 0 {
+		horizontal = ed.maxScrollX() > 0
 	}
-	return vertical, !ed.view.wrap && ed.view.maxLine > ed.hTrack()
+	return vertical, !ed.view.wrap && horizontal
 }
 
 // hTrack is the length of the horizontal scroll bar's track: the text's
@@ -494,19 +542,34 @@ func (ed *editor) hTrack() float32 {
 	return ed.r.W - ed.textX - ed.trackWidth()
 }
 
+// contentWidth is how wide the lines are that scroll sideways: the
+// widest the view knows, or as the last frame painted them, while an edit
+// since may have left the widest unmeasured until the next frame lays
+// out the lines in view, and brings the offset into their range.
+func (ed *editor) contentWidth() float32 {
+	return max(ed.paintedW, ed.view.measured.widest())
+}
+
+// maxScrollX is how far the content scrolls right.
 func (ed *editor) maxScrollX() float32 {
-	if shared := ed.o.sharedScroll; shared != nil && shared.syncHorizontal {
-		return shared.maxX()
+	if ed.view.wrap {
+		return 0
 	}
-	return max(ed.intrinsicMaxScrollX(), ed.o.minHorizontalExtent)
+	if shared := ed.o.sharedHorizontal; shared != nil {
+		return shared.horizontalExtent()
+	}
+	return max(ed.o.minHorizontalExtent, ed.intrinsicMaxScrollX())
 }
 
 func (ed *editor) intrinsicMaxScrollX() float32 {
-	return max(0, ed.view.maxLine+ed.view.charWidth*4-(ed.r.W-ed.textX))
+	if ed.view.wrap {
+		return 0
+	}
+	return max(0, ed.contentWidth()+ed.view.charWidth*4-(ed.r.W-ed.textX))
 }
 
 // scrollbarPress grabs a thumb, or jumps to where the track was pressed.
-func (ed *editor) scrollbarPress(ev ui.InputEvent, horizontal bool) bool {
+func (ed *editor) scrollbarPress(ev InputEvent, horizontal bool) bool {
 	t0, n := ed.bar(horizontal).Thumb()
 	pos := ev.Y
 	if horizontal {
@@ -522,10 +585,10 @@ func (ed *editor) scrollbarPress(ev ui.InputEvent, horizontal bool) bool {
 	return true
 }
 
-func (ed *editor) dragScrollbar(ev ui.InputEvent) {
+func (ed *editor) dragScrollbar(ev InputEvent) {
 	bar := ed.bar(ed.scrollbar.horizontal)
 	if ed.scrollbar.horizontal {
-		ed.setScrollXShared(bar.OffsetAt(ev.X - ed.scrollbar.grab))
+		ed.scrollHorizontally(bar.OffsetAt(ev.X - ed.scrollbar.grab))
 		return
 	}
 	ed.setScrollShared(float64(bar.OffsetAt(ev.Y - ed.scrollbar.grab)))
@@ -535,7 +598,7 @@ func (ed *editor) dragScrollbar(ev ui.InputEvent) {
 // among editors.
 func (ed *editor) setScrollShared(y float64) {
 	if s := ed.o.sharedScroll; s != nil {
-		s.set(y)
+		s.scroll(y)
 		return
 	}
 	ed.setScroll(y)
@@ -544,18 +607,21 @@ func (ed *editor) setScrollShared(y float64) {
 // bar returns a scroll bar, in the element's coordinates: the vertical
 // one along its right edge, the horizontal one under the text, at the
 // bottom of what shows (hbarY), short of the vertical one's track.
-func (ed *editor) bar(horizontal bool) ui.Scrollbar {
+func (ed *editor) bar(horizontal bool) scrollbar {
 	style := ed.barStyle
 	if horizontal {
-		width := max(0, ed.r.W-ed.textX)
-		return ui.Scrollbar{
+		view, content := ed.r.W-ed.textX, ed.contentWidth()+ed.view.charWidth*4
+		if ed.o.sharedHorizontal != nil || ed.o.minHorizontalExtent > 0 {
+			content = view + ed.maxScrollX()
+		}
+		return scrollbar{
 			Box:        ui.Rect{X: ed.textX, W: ed.hTrack(), H: ed.hbarY + style.TrackWidth},
 			Horizontal: true,
-			View:       width, Content: width + ed.maxScrollX(), Offset: ed.scrollX,
+			View:       view, Content: content, Offset: ed.scrollX,
 			Style: style,
 		}
 	}
-	return ui.Scrollbar{
+	return scrollbar{
 		Box:  ui.Rect{W: ed.r.W, H: ed.viewH},
 		View: ed.viewH, Content: float32(ed.scrollMax()) + ed.viewH, Offset: float32(ed.scrollY),
 		Style: style,
@@ -564,7 +630,7 @@ func (ed *editor) bar(horizontal bool) ui.Scrollbar {
 
 // gutterPress folds at a fold marker, selects lines at a number, or
 // calls OnGutterClick.
-func (ed *editor) gutterPress(ev ui.InputEvent) bool {
+func (ed *editor) gutterPress(ev InputEvent) bool {
 	_, cy := ed.toContent(ev.X, ev.Y)
 	line := ed.view.heights.lineAt(cy)
 	g := ed.view.heights.geometry(line)
@@ -683,17 +749,9 @@ func (ed *editor) MarkedRange() (ui.TextInputRange, bool) {
 // targets returns the ranges input replaces: those marked, else the
 // selections, or the one range the input method names.
 func (ed *editor) targets(r *ui.TextInputRange) []ui.TextInputRange {
-	if len(ed.markedSource) > 0 {
-		b := ed.buf()
-		b.mu.Lock()
-		same := b.original.Same(ed.markedOriginal)
-		b.mu.Unlock()
-		if !same {
-			// Another edit ended this source composition. Its old native
-			// range cannot safely identify the original bytes any more.
-			ed.UnmarkText()
-			r = nil
-		}
+	if b := ed.buf(); len(ed.markedSource) > 0 && (b == nil || b.Version() != ed.markedSourceVersion) {
+		ed.UnmarkText()
+		r = nil
 	}
 	t := &ed.view.text
 	if r != nil {
@@ -715,10 +773,12 @@ func (ed *editor) targets(r *ui.TextInputRange) []ui.TextInputRange {
 }
 
 func (ed *editor) ReplaceText(r *ui.TextInputRange, s string) {
+	ed.followOptions()
+	defer ed.afterInput()
 	// Text typed at the selection is input; committing a composition, or
 	// replacing other text, as the accents of press and hold replace the
 	// letter before the caret, is the input method's.
-	if !ed.markedActive && ed.atSelection(r) && ed.offer(ui.InputEvent{Kind: ui.InputText, Text: s}) {
+	if !ed.markedActive && ed.atSelection(r) && ed.offer(InputEvent{Kind: InputText, Text: s}) {
 		return
 	}
 	ed.retry(func() bool { ed.replaceText(r, s); return true })
@@ -758,6 +818,8 @@ func (ed *editor) replaceText(r *ui.TextInputRange, s string) {
 }
 
 func (ed *editor) SetMarkedText(r *ui.TextInputRange, s string, selected ui.TextInputRange) {
+	ed.followOptions()
+	defer ed.afterInput()
 	ed.retry(func() bool { ed.setMarkedText(r, s, selected); return true })
 }
 
@@ -770,20 +832,23 @@ func (ed *editor) setMarkedText(r *ui.TextInputRange, s string, selected ui.Text
 	sa, sz := utf16ByteOffset(s, selected.Start), utf16ByteOffset(s, selected.End)
 	b := ed.buf()
 	preserving := b != nil && b.preserveLineEndings
-	projectedLen := len(s)
 	if !preserving {
 		sa, sz = len(lf(s[:sa])), len(lf(s[:sz]))
-		projectedLen = len(lf(s))
+		s = lf(s)
 	}
 	ed.replaceRanges(ts, s, editCompose, sa, sz)
 	if ed.stale || ed.inputRejected {
 		return
 	}
-	ed.setComposing(s != "")
-	if preserving {
-		if s == "" {
-			ed.UnmarkText()
+	if s == "" {
+		if b != nil {
+			b.dropCompose(ed)
 		}
+		ed.UnmarkText()
+		return
+	}
+	ed.setComposing(true)
+	if preserving {
 		return
 	}
 	ed.marked = ed.marked[:0]
@@ -792,10 +857,10 @@ func (ed *editor) setMarkedText(r *ui.TextInputRange, s string, selected ui.Text
 	case len(ts) == 1 && len(ed.sels) > 1:
 		// The range named alone holds the composition.
 		p := ed.primary()
-		ed.marked = append(ed.marked, ui.TextInputRange{Start: p.start() - sa, End: p.start() - sa + projectedLen})
+		ed.marked = append(ed.marked, ui.TextInputRange{Start: p.start() - sa, End: p.start() - sa + len(s)})
 	default:
 		for _, sel := range ed.sels {
-			ed.marked = append(ed.marked, ui.TextInputRange{Start: sel.start() - sa, End: sel.start() - sa + projectedLen})
+			ed.marked = append(ed.marked, ui.TextInputRange{Start: sel.start() - sa, End: sel.start() - sa + len(s)})
 		}
 	}
 }
@@ -808,26 +873,25 @@ func utf16ByteOffset(s string, u int) int {
 // its displayed range. A marked LF can share a CRLF with an unmarked CR.
 func (ed *editor) replaceSourceRanges(ts []ui.TextInputRange, s string, kind editKind, sa, sz int) {
 	b := ed.buf()
-	b.mu.Lock()
-	text, original, version := b.text, b.original, b.version
-	b.mu.Unlock()
-	if version != ed.view.version {
+	snapshot := b.Snapshot()
+	if snapshot.version != ed.view.version {
 		ed.stale = true
 		return
 	}
-	reuse := ed.markedActive && original.Same(ed.markedOriginal) && slices.Equal(ts, ed.marked) && len(ts) == len(ed.markedSource)
+	reuse := ed.markedActive && snapshot.version == ed.markedSourceVersion && slices.Equal(ts, ed.marked) && len(ts) == len(ed.markedSource)
 	edits := make([]Edit, len(ts))
 	raw := make([]ui.TextInputRange, len(ts))
 	delta := 0
 	for i, t := range ts {
-		a, z := originalOffset(text, original, t.Start), originalOffset(text, original, t.End)
+		a, z := snapshot.sourceOffset(t.Start), snapshot.sourceOffset(t.End)
 		if reuse {
 			a, z = ed.markedSource[i].Start, ed.markedSource[i].End
 		}
-		start := originalProjectedOffset(text, original, a, biasLeft)
-		end := originalProjectedOffset(text, original, z, biasRight)
-		prefix := original.Slice(originalOffset(text, original, start), a)
-		suffix := original.Slice(z, originalOffset(text, original, end))
+		start := snapshot.displayOffset(a, biasLeft)
+		end := snapshot.displayOffset(z, biasRight)
+		piece := snapshot.OriginalSlice(start, end)
+		base := snapshot.sourceOffset(start)
+		prefix, suffix := piece[:a-base], piece[z-base:]
 		edits[i] = Edit{Start: start, End: end, Text: prefix + s + suffix}
 		raw[i] = ui.TextInputRange{Start: a + delta, End: a + delta + len(s)}
 		delta += len(s) - (z - a)
@@ -835,22 +899,22 @@ func (ed *editor) replaceSourceRanges(ts []ui.TextInputRange, s string, kind edi
 	sels := slices.Clone(ed.sels)
 	single, newest := len(ts) == 1 && len(sels) > 1, ed.primary().id
 	var marked []ui.TextInputRange
-	var resultOriginal rope.Text
-	ok := ed.applyText(edits, nil, kind, func(move func(int, bias) int, next, source rope.Text) []sel {
-		resultOriginal = source
+	var version uint64
+	ok := ed.applyText(edits, nil, kind, func(move func(int, bias) int, next Snapshot) []sel {
+		version = next.version
 		marked = make([]ui.TextInputRange, len(raw))
 		selection := func(i int, id int) sel {
 			r := raw[i]
 			marked[i] = ui.TextInputRange{
-				Start: originalProjectedOffset(next, source, r.Start, biasLeft),
-				End:   originalProjectedOffset(next, source, r.End, biasRight),
+				Start: next.displayOffset(r.Start, biasLeft),
+				End:   next.displayOffset(r.End, biasRight),
 			}
 			a, z := r.End, r.End
 			if sa >= 0 {
 				a, z = r.Start+sa, r.Start+sz
 			}
-			return sel{anchor: originalProjectedOffset(next, source, a, biasRight),
-				head: originalProjectedOffset(next, source, z, biasRight), goal: -1, id: id}
+			return sel{anchor: next.displayOffset(a, biasRight),
+				head: next.displayOffset(z, biasRight), goal: -1, id: id}
 		}
 		if single {
 			for i := range sels {
@@ -873,7 +937,7 @@ func (ed *editor) replaceSourceRanges(ts []ui.TextInputRange, s string, kind edi
 		return out
 	})
 	if ok {
-		ed.marked, ed.markedSource, ed.markedOriginal = marked, raw, resultOriginal
+		ed.marked, ed.markedSource, ed.markedSourceVersion = marked, raw, version
 	}
 }
 
@@ -884,7 +948,6 @@ func (ed *editor) replaceRanges(ts []ui.TextInputRange, s string, kind editKind,
 		ed.replaceSourceRanges(ts, s, kind, sa, sz)
 		return
 	}
-	textLen := len(lf(s))
 	edits := make([]Edit, len(ts))
 	for i, t := range ts {
 		edits[i] = Edit{Start: t.Start, End: t.End, Text: s}
@@ -904,7 +967,7 @@ func (ed *editor) replaceRanges(ts []ui.TextInputRange, s string, kind editKind,
 					continue
 				}
 				start := move(ts[0].Start, biasLeft)
-				sl.anchor, sl.head, sl.goal = start+textLen, start+textLen, -1
+				sl.anchor, sl.head, sl.goal = start+len(s), start+len(s), -1
 				if sa >= 0 {
 					sl.anchor, sl.head = start+sa, start+sz
 				}
@@ -915,12 +978,12 @@ func (ed *editor) replaceRanges(ts []ui.TextInputRange, s string, kind editKind,
 		delta := 0
 		for i, t := range ts {
 			start := t.Start + delta
-			delta += textLen - (t.End - t.Start)
+			delta += len(s) - (t.End - t.Start)
 			id := ed.nextID
 			if i < len(sels) {
 				id = sels[i].id
 			}
-			sel := sel{anchor: start + textLen, head: start + textLen, goal: -1, id: id}
+			sel := sel{anchor: start + len(s), head: start + len(s), goal: -1, id: id}
 			if sa >= 0 {
 				sel.anchor, sel.head = start+sa, start+sz
 			}
@@ -934,21 +997,31 @@ func (ed *editor) replaceRanges(ts []ui.TextInputRange, s string, kind editKind,
 }
 
 func (ed *editor) UnmarkText() {
-	ed.marked = nil
-	ed.markedSource, ed.markedOriginal = nil, rope.Text{}
+	ed.marked, ed.markedSource, ed.markedSourceVersion = nil, nil, 0
 	if b := ed.buf(); b != nil {
 		b.endGroup()
 	}
 	ed.setComposing(false)
 }
 
-func (ed *editor) setComposing(composing bool) {
-	if ed.markedActive != composing {
-		ed.markedActive = composing
-		if ed.o.onCompositionChanged != nil {
-			ed.o.onCompositionChanged(composing)
-		}
+func (ed *editor) setComposing(active bool) {
+	if active == ed.markedActive {
+		return
 	}
+	ed.markedActive = active
+	if ed.o.onCompositionChanged != nil {
+		ed.o.onCompositionChanged(active)
+	}
+}
+
+// SetTextSelection moves the selection, as an on-screen keyboard's cursor
+// does (ui.TextInputSelectionSetter): to one selection, leaving what was
+// composed in as it is.
+func (ed *editor) SetTextSelection(r ui.TextInputRange) {
+	ed.sync()
+	ed.UnmarkText()
+	t := &ed.view.text
+	ed.setSels([]sel{ed.newSel(t.FromUTF16(r.Start), t.FromUTF16(r.End))}, revealFit)
 }
 
 func (ed *editor) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {
@@ -990,12 +1063,26 @@ func (ed *editor) autoscroll() bool {
 	}
 	dy := past(ed.pointer.Y, 0, ed.viewH)
 	before := ed.scrollX
-	if !ed.view.wrap {
+	// As far as the time since the last step goes, in frames of 60 Hz:
+	// the speed is a frame's, however far apart the steps.
+	now := ed.now()
+	frames := float32(1)
+	if !ed.autoAt.IsZero() {
+		frames = max(0, min(float32(now.Sub(ed.autoAt).Seconds()*60), 60))
+	}
+	ed.autoAt = now
+	edgeSpeed := func(d float32) float32 { return edgeSpeed(d) * frames }
+	// A drag of the editor's owner (startDrag) scrolls only up and down.
+	if !ed.view.wrap && ed.gesture.drag == nil {
 		// The vertical scroll bar's column counts as past the right edge, so
 		// that an editor at the screen's edge still scrolls right.
 		if dx := past(ed.pointer.X, ed.textX, ed.r.W-ed.trackWidth()); dx != 0 {
 			x := ed.scrollX + edgeSpeed(dx)
-			ed.setScrollXShared(max(0, min(x, ed.maxScrollX())))
+			if s := ed.o.sharedScroll; s != nil {
+				s.setX(x)
+			} else {
+				ed.scrollX = max(0, min(x, ed.maxScrollX()))
+			}
 		}
 	}
 	if dy == 0 && ed.scrollX == before {
@@ -1004,13 +1091,30 @@ func (ed *editor) autoscroll() bool {
 	if dy != 0 {
 		ed.setScrollShared(ed.scrollY + float64(edgeSpeed(dy)))
 	}
-	cx, cy := ed.toContent(ed.pointer.X, ed.pointer.Y)
-	if ed.gesture.mode == 3 {
+	ed.dragTo(ed.toContent(ed.pointer.X, ed.pointer.Y))
+	return true
+}
+
+// startDrag has the drag a press begins, until its release, report the
+// points of the content it goes over to drag, in place of selecting
+// text: as the pointer moves, as the view scrolls under it with the wheel,
+// and as it scrolls the view, only up and down, held past its top or
+// bottom. A decor's blockInput calls it for a drag of its own.
+func (ed *editor) startDrag(drag func(cx float32, cy float64)) {
+	ed.gesture = gesture{active: true, drag: drag}
+}
+
+// dragTo extends the gesture to the point (cx, cy) of the content: the
+// owner's drag (startDrag), or the columns or text it selects.
+func (ed *editor) dragTo(cx float32, cy float64) {
+	switch {
+	case ed.gesture.drag != nil:
+		ed.gesture.drag(cx, cy)
+	case ed.gesture.mode == 3:
 		ed.columnSelect(cx, cy)
-	} else {
+	default:
 		ed.extendGesture(ed.offsetAt(cx, cy))
 	}
-	return true
 }
 
 // past returns how far v lies outside [lo, hi]: negative below lo,
@@ -1040,4 +1144,10 @@ func abs(f float32) float32 {
 		return -f
 	}
 	return f
+}
+
+// firstRune returns the first rune of s.
+func firstRune(s string) rune {
+	r, _ := utf8.DecodeRuneInString(s)
+	return r
 }

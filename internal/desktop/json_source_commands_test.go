@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -30,8 +31,8 @@ func checkJSONSourceCommands(ctx context.Context) (result jsonSourceCommandsResu
 		toolsUnit:    toolsController{state: toolsState{tools: state}},
 		page:         "tools",
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.renderDeveloperTools(c) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderDeveloperTools() })
 	}, 1100, 800)
 	check := func(name string, ok bool) error {
 		if err := ctx.Err(); err != nil {
@@ -54,6 +55,7 @@ func checkJSONSourceCommands(ctx context.Context) (result jsonSourceCommandsResu
 		}
 		state.jsonPending = false
 		state.validateJSON(state.jsonSource)
+		s.publishDeveloperToolChange()
 		tester.Frame()
 	}
 	fold := func(pointer string) error {
@@ -69,7 +71,7 @@ func checkJSONSourceCommands(ctx context.Context) (result jsonSourceCommandsResu
 				if y < bounds.Y || y >= bounds.Y+bounds.H {
 					return fmt.Errorf("fold %q is outside the production viewport", pointer)
 				}
-				tester.ClickAt(x, y)
+				tester.ClickAt(ui.Point{X: x, Y: y})
 				return nil
 			}
 		}
@@ -90,6 +92,7 @@ func checkJSONSourceCommands(ctx context.Context) (result jsonSourceCommandsResu
 	removed := replaceRuneRange(source, start, end, "")
 	selectNested := func() {
 		state.jsonEditor.setPendingSourceSelection(start, end)
+		s.publishDeveloperToolChange()
 		tester.Frame()
 	}
 	if err := fold("/nested"); err != nil {

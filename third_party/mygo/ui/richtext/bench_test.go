@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -42,9 +43,7 @@ func BenchmarkTypeFrame(b *testing.B) {
 	for _, n := range benchParagraphs {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
 			doc := NewDocument(longText(n))
-			tt := ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 1000, 800)
-			tt.Press(500, 400)
-			tt.Release(500, 400)
+			tt := benchTester(doc)
 			mid := doc.Text().Len() / 2
 			doc.SetSelection(mid, mid)
 			tt.Frame()
@@ -90,11 +89,11 @@ func BenchmarkFormat(b *testing.B) {
 // BenchmarkScrollFrame scrolls a long document by a wheel's step a frame.
 func BenchmarkScrollFrame(b *testing.B) {
 	doc := NewDocument(longText(100000))
-	tt := ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 1000, 800)
+	tt := benchTester(doc)
 	tt.Frame()
 	b.ReportAllocs()
 	for b.Loop() {
-		tt.Scroll(500, 400, 0, 120)
+		tt.Scroll(ui.Point{X: 500, Y: 400}, 0, 120)
 	}
 }
 
@@ -143,6 +142,46 @@ func BenchmarkRuns(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// tableText returns a table of n rows of three cells, or the same text as
+// plain paragraphs.
+func tableText(n int, table bool) Text {
+	head := ParagraphStyle{Row: HeaderRow, Columns: "r--"}
+	if !table {
+		head = ParagraphStyle{}
+	}
+	paras := []Paragraph{{Style: head, Runs: []Run{{Text: "Time\tTalk\tNotes"}}}}
+	for i := range n {
+		st := ParagraphStyle{Row: BodyRow, Columns: "r--"}
+		if !table {
+			st = ParagraphStyle{}
+		}
+		paras = append(paras, Paragraph{Style: st, Runs: []Run{{Text: fmt.Sprintf("%d:%02d\tTalk number %d\tNotes on the talk, long enough to wrap in its column of the table", 9+i/60%12, i%60, i)}}})
+	}
+	return TextOf(paras...)
+}
+
+// BenchmarkTypeInTable types a character in the middle of a table and
+// draws the frame that shows it, against the same text as paragraphs.
+func BenchmarkTypeInTable(b *testing.B) {
+	for _, n := range []int{20, 200, 2000} {
+		for _, table := range []bool{false, true} {
+			b.Run(fmt.Sprintf("rows=%d/table=%v", n, table), func(b *testing.B) {
+				doc := NewDocument(tableText(n, table))
+				tt := benchTester(doc)
+				// A row its table's columns are measured from (measuredRows),
+				// as typing grows its cell without end.
+				mid := doc.Text().paraStart(min(n/2, 10)) + 3
+				doc.SetSelection(mid, mid)
+				tt.Frame()
+				b.ReportAllocs()
+				for b.Loop() {
+					tt.Type("x")
+				}
+			})
+		}
 	}
 }
 
@@ -195,4 +234,53 @@ func BenchmarkReadsAs(bench *testing.B) {
 			bench.Fatal("Markdown does not read back")
 		}
 	}
+}
+
+// benchMarkdown returns a Markdown document of roughly n blocks: headings,
+// formatted paragraphs, lists, nested quotes, code blocks and tables.
+func benchMarkdown(n int) string {
+	var b strings.Builder
+	for i := range n {
+		switch i % 10 {
+		case 0:
+			fmt.Fprintf(&b, "## Section %d\n\n", i)
+		case 3:
+			fmt.Fprintf(&b, "- Item %d with **bold**, *italic*, `code` and [link](https://example.com/%d)\n\n", i, i)
+		case 5:
+			fmt.Fprintf(&b, "> > Quoted paragraph %d with ~~strike~~ and <u>underline</u>.\n\n", i)
+		case 7:
+			fmt.Fprintf(&b, "```go\nfunc f%d() int { return %d }\n```\n\n", i, i)
+		case 9:
+			fmt.Fprintf(&b, "| Col A | Col B |\n|---|---|\n| %d | **val %d** |\n\n", i, i)
+		default:
+			fmt.Fprintf(&b, "Paragraph %d has **bold words**, an *italic one*, `inline code` and [a link](https://example.com/%d) in a line long enough to wrap.\n\n", i, i)
+		}
+	}
+	return b.String()
+}
+
+// BenchmarkParseMarkdown parses Markdown documents of varying sizes into Text.
+func BenchmarkParseMarkdown(b *testing.B) {
+	for _, n := range []int{100, 1000, 10000} {
+		src := benchMarkdown(n)
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			b.SetBytes(int64(len(src)))
+			b.ReportAllocs()
+			for b.Loop() {
+				if ParseMarkdown(src).Len() == 0 {
+					b.Fatal("empty")
+				}
+			}
+		})
+	}
+}
+
+// benchTester shows an editor of doc in a window of 1000×800, with the
+// focus.
+func benchTester(doc *Document) *ui.Tester {
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { Editor(doc) })
+	}, 1000, 800)
+	tt.Focus("Rich text")
+	return tt
 }

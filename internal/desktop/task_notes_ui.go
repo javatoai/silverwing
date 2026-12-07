@@ -7,6 +7,7 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -49,11 +50,12 @@ func (s *app) ensureTaskNotesUI() *taskNotesUIState {
 	return s.taskUnit.state.taskNotesUI
 }
 
-func (s *app) renderTaskNotes(c *ui.Context, p palette) {
-	s.renderTaskLocalNote(c, p)
+func (s *app) renderTaskNotes(p palette) {
+	s.renderTaskLocalNote(p)
 }
 
-func (s *app) renderTaskNoteMenuItems(c *ui.Context, menu *overflowMenuBuilder, selected int) {
+func (s *app) renderTaskNoteMenuItems(menu *overflowMenuBuilder, selected int) {
+	c := ui.Current()
 	if selected < 0 || selected >= len(s.taskUnit.state.notePaths) {
 		return
 	}
@@ -65,23 +67,23 @@ func (s *app) renderTaskNoteMenuItems(c *ui.Context, menu *overflowMenuBuilder, 
 	} else if state.taskReadDeferred {
 		reloadLabel = "等待当前操作结束…"
 	}
-	if menu.Item("reload", reloadLabel).Icon("refresh").Disabled(s.busy || state.taskRequestPending || state.taskReadDeferred).Chosen() {
+	menu.Item("reload", reloadLabel).Icon("refresh").Disabled(s.busy || state.taskRequestPending || state.taskReadDeferred).OnChoose(func() {
 		s.requestTaskInstructionRead(false)
-	}
-	if menu.Item("reveal", "显示文件位置").Icon("folder").Disabled(path == "" || s.systemRevealBusy()).Chosen() {
+	})
+	menu.Item("reveal", "显示文件位置").Icon("folder").Disabled(path == "" || s.systemRevealBusy()).OnChoose(func() {
 		s.act("system.reveal", s.taskUnit.currentTask().id, "", "", path, "", nil)
-	}
-	if menu.Item("copy", "复制说明").Icon("copy").Disabled(path == "").Chosen() {
-		s.copyTextToClipboard(c.Services(), s.taskUnit.state.notes[selected], "已复制任务说明")
-	}
+	})
+	menu.Item("copy", "复制说明").Icon("copy").Disabled(path == "").OnChoose(func() {
+		s.copyTextToClipboard(c, s.taskUnit.state.notes[selected], "已复制任务说明")
+	})
 	menu.Separator()
-	menu.Item("read-only", "只读阅读").Disabled(true).Chosen()
+	menu.Item("read-only", "只读阅读").Disabled(true).OnChoose(nil)
 	if state.taskReadError != "" {
-		menu.Item("read-error", "读取失败："+state.taskReadError).Disabled(true).Chosen()
+		menu.Item("read-error", "读取失败："+state.taskReadError).Disabled(true).OnChoose(nil)
 	}
 }
 
-func (s *app) renderInstructionTextArea(c *ui.Context, p palette, key, kind string, tab int, content *string, height float32) {
+func (s *app) renderInstructionTextArea(p palette, key, kind string, tab int, content *string, height float32) {
 	state := s.ensureTaskNotesUI()
 	if state.activeKey != key {
 		if !s.leaveSettingsInstructionEditor() {
@@ -92,63 +94,64 @@ func (s *app) renderInstructionTextArea(c *ui.Context, p palette, key, kind stri
 	state.activeContent = *content
 	markdown := s.ensureInstructionMarkdownEditor(key, kind, tab, *content)
 	state.activeMarkdown = markdown
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
 	if markdown.readOnly {
-		reader := ui.Column(c).FillWidth().MinHeight(0)
+		reader := ui.Column().Style(style.Width(style.Fill), style.MinHeight(0))
 		if height > 0 {
-			reader = reader.Height(height)
+			reader.Style(style.Height(height))
 		} else {
-			reader = reader.Grow(1)
+			reader.Style(style.Grow(1))
 		}
 		reader.Children(func() {
 			if kind == "task" {
-				s.renderReadonlyMarkdownReaderWithMenu(c, p, markdown, func(menu *overflowMenuBuilder) {
-					s.renderTaskNoteMenuItems(c, menu, tab)
+				s.renderReadonlyMarkdownReaderWithMenu(p, markdown, func(menu *overflowMenuBuilder) {
+					s.renderTaskNoteMenuItems(menu, tab)
 				})
 			} else if kind == "settings" {
-				s.renderReadonlyMarkdownReaderContent(c, p, markdown)
+				s.renderReadonlyMarkdownReaderContent(p, markdown)
 			} else {
-				s.renderReadonlyMarkdownReader(c, p, markdown)
+				s.renderReadonlyMarkdownReader(p, markdown)
 			}
 		})
 		return
 	}
 	if kind == "settings" {
-		s.renderSettingsInstructionMarkdown(c, p, markdown, height)
-		return
+		s.renderSettingsInstructionMarkdown(p, markdown, height)
 	}
-	s.renderInstructionMarkdown(c, p, markdown, height)
-	s.commitMarkdownEditorSource(markdown, markdown.doc.Source())
 }
 
-func (s *app) renderInstructionSaveStatus(c *ui.Context, p palette, key string) {
-	if instructionMarkdownReadOnly(s, key) || s.materialsUnit.state.markdownAutosave == nil {
-		return
-	}
-	status := s.materialsUnit.state.markdownAutosave.Status(key)
-	if !status.Conflict && status.Error == "" {
-		return
-	}
-	labelText := markdownSaveLabel(status)
-	if labelText == "" {
-		labelText = "已自动保存"
-	}
-	color := p.muted
-	if status.Conflict || status.Error != "" {
-		color = p.amber
-	}
-	label(c, labelText, 10, color).Tooltip(labelText)
-	if status.Conflict {
-		if action(c, "instruction-accept-disk", "refresh", "接受外部版本", p, false) {
-			s.requestInstructionDiskVersion(key)
+type instructionSavePresentation struct {
+	conflict, retry bool
+	message         string
+}
+
+func (s *app) renderInstructionSaveStatus(p palette, key string) {
+	changed := s.desktopState().changes
+	ui.DynamicOn(func() instructionSavePresentation {
+		changed.Get()
+		if instructionMarkdownReadOnly(s, key) || s.materialsUnit.state.markdownAutosave == nil {
+			return instructionSavePresentation{}
 		}
-		if action(c, "instruction-overwrite", "save", "确认覆盖", p, false) {
-			s.overwriteMarkdownAfterConflict(key)
+		status := s.materialsUnit.state.markdownAutosave.Status(key)
+		if !status.Conflict && status.Error == "" {
+			return instructionSavePresentation{}
 		}
-	} else if status.Error != "" {
-		if action(c, "instruction-retry", "refresh", "重试保存", p, false) {
-			s.retryMarkdownAutosave(key)
+		return instructionSavePresentation{status.Conflict, status.Error != "", firstNonEmpty(markdownSaveLabel(status), "已自动保存")}
+	}, func(value instructionSavePresentation) {
+		if value.message == "" {
+			return
 		}
-	}
+		label(value.message, 10, p.amber).Tooltip(value.message)
+		if value.conflict {
+			action("instruction-accept-disk", "refresh", "接受外部版本", p, false).
+				OnClick(func() { s.requestInstructionDiskVersion(key); s.refreshDesktop() })
+			action("instruction-overwrite", "save", "确认覆盖", p, false).
+				OnClick(func() { s.overwriteMarkdownAfterConflict(key); s.refreshDesktop() })
+		} else if value.retry {
+			action("instruction-retry", "refresh", "重试保存", p, false).
+				OnClick(func() { s.retryMarkdownAutosave(key); s.refreshDesktop() })
+		}
+	})
 }
 
 func (s *app) requestTaskInstructionRead(acceptDisk bool) {
@@ -284,13 +287,14 @@ func (s *app) applyInstructionReadResult(action application.Action, result appli
 		}
 		return
 	}
+	if state.activeKey == key {
+		s.resetInstructionMarkdownEditor(state.activeMarkdown, content)
+		state.activeContent = content
+	}
 	if scope == "global" {
 		s.settingsUnit.state.settingsAgentContent = content
 		s.settingsUnit.state.settingsAgentPath = result.Path
 		s.settingsUnit.state.settingsAgentLoaded = true
-		if state.activeKey == key {
-			state.activeContent = content
-		}
 		state.settingsRequestPending = false
 		state.settingsReadDeferred = false
 		state.settingsReadError = ""
@@ -299,9 +303,6 @@ func (s *app) applyInstructionReadResult(action application.Action, result appli
 	index := s.noteIndexForAction(action)
 	s.taskUnit.state.notes[index], s.taskUnit.state.notePaths[index] = content, result.Path
 	s.taskUnit.state.noteHashes[index] = dataString(result.Data, "hash")
-	if state.activeKey == key {
-		state.activeContent = content
-	}
 	state.taskID, state.tab = taskID, index
 	state.taskRequestPending = false
 	state.taskReadDeferred = false

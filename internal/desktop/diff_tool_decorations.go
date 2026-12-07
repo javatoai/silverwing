@@ -225,9 +225,9 @@ func newDiffEditableDecorations(state *toolPageState, side int, buffer *editor.B
 		d.marks = append(d.marks, editor.GutterMark{Line: line})
 	}
 	sort.Slice(d.marks, func(i, j int) bool { return d.marks[i].Line < d.marks[j].Line })
-	d.language = &editor.Language{Name: "Compared text", Highlighter: func(snapshot editor.Snapshot, _ func()) editor.Highlighter {
+	d.language = &editor.Language{Name: "Compared text", Tokenizer: editor.HighlighterFunc(func(snapshot editor.Snapshot, _ func()) editor.Highlighter {
 		return &diffEditableHighlighter{valid: snapshot.Version() == d.version && snapshot.String() == native, lines: lines, text: texts, folds: folds}
-	}}
+	})}
 	return d
 }
 

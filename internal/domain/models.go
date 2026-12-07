@@ -120,6 +120,7 @@ type MeegleProjectConfig struct {
 	ProjectKey string `json:"project_key"`
 	SimpleName string `json:"simple_name"`
 }
+
 // CodexPluginMarketplaceSource preserves marketplace records from older profiles.
 type CodexPluginMarketplaceSource struct {
 	ID                   string  `json:"id"`
@@ -224,7 +225,13 @@ type SidebarVisibilitySettings struct {
 	Tools        bool `json:"tools"`
 	Production   bool `json:"production"`
 	Services     bool `json:"services"`
+	CodexDesktop bool `json:"codexDesktop"`
 }
+
+func defaultSidebarVisibilitySettings() SidebarVisibilitySettings {
+	return SidebarVisibilitySettings{Requirements: true, Tools: true, Production: true, Services: true, CodexDesktop: true}
+}
+
 type AppConfig struct {
 	SchemaVersion                          string                         `json:"schemaVersion"`
 	TaskRoot                               *string                        `json:"taskRoot"`
@@ -480,6 +487,7 @@ const (
 
 type GenbuTagProbeStatus struct {
 	Build                         GenbuStageStatus `json:"build"`
+	BuildStepTime                 string           `json:"buildStepTime,omitempty"`
 	UAT                           GenbuStageStatus `json:"uat"`
 	Production                    GenbuStageStatus `json:"production"`
 	NotFound                      bool             `json:"notFound"`
@@ -546,7 +554,7 @@ func DefaultCommandProxyTargets(endpoint *string) []CommandProxyTarget {
 
 func DefaultAppConfig() AppConfig {
 	endpoint := DefaultCommandProxyURL
-	return AppConfig{SchemaVersion: CurrentAppConfigSchemaVersion, DefaultBranchPrefix: "", Repositories: []RepositoryConfig{}, Services: []ServiceConfig{}, Groups: []GroupConfig{{ID: DefaultGroupID, Name: DefaultGroupName, TagEnabled: true, Services: []GroupServiceConfig{}}}, Theme: ThemeSystem, ToolVisibility: defaultToolVisibilitySettings(), SidebarVisibility: SidebarVisibilitySettings{Requirements: true, Tools: true, Production: true, Services: true}, TagEnabled: true, TagHistoryMaxGroups: DefaultTagHistoryMaxGroups, DevelopmentTools: []DevelopmentToolConfig{}, DefaultDevelopmentTool: DevelopmentToolIntelliJIdea, DefaultWorkspaceToolIDs: []string{"codex"}, CodexAutoSendFirstMessage: true, BlockedGitWriteBranches: []string{"master", "main"}, MeegleProjects: []MeegleProjectConfig{}, CommandProxyURL: &endpoint, CommandProxyTargets: DefaultCommandProxyTargets(&endpoint), CodexPluginMarketplaceSources: []CodexPluginMarketplaceSource{}, SkillSources: []SkillSource{}, AIRequirementNamingEnabled: true, AIRequirementNamingPrewarmEnabled: true, AIRequirementNamingModel: DefaultAIRequirementNamingModel}
+	return AppConfig{SchemaVersion: CurrentAppConfigSchemaVersion, DefaultBranchPrefix: "", Repositories: []RepositoryConfig{}, Services: []ServiceConfig{}, Groups: []GroupConfig{{ID: DefaultGroupID, Name: DefaultGroupName, TagEnabled: true, Services: []GroupServiceConfig{}}}, Theme: ThemeSystem, ToolVisibility: defaultToolVisibilitySettings(), SidebarVisibility: defaultSidebarVisibilitySettings(), TagEnabled: true, TagHistoryMaxGroups: DefaultTagHistoryMaxGroups, DevelopmentTools: []DevelopmentToolConfig{}, DefaultDevelopmentTool: DevelopmentToolIntelliJIdea, DefaultWorkspaceToolIDs: []string{"codex"}, CodexAutoSendFirstMessage: true, BlockedGitWriteBranches: []string{"master", "main"}, MeegleProjects: []MeegleProjectConfig{}, CommandProxyURL: &endpoint, CommandProxyTargets: DefaultCommandProxyTargets(&endpoint), CodexPluginMarketplaceSources: []CodexPluginMarketplaceSource{}, SkillSources: []SkillSource{}, AIRequirementNamingEnabled: true, AIRequirementNamingPrewarmEnabled: true, AIRequirementNamingModel: DefaultAIRequirementNamingModel}
 }
 
 const DefaultAIRequirementNamingModel = "gpt-6-luna"

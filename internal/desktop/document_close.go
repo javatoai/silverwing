@@ -54,7 +54,6 @@ func (s *app) handleDocumentClose(event *mygo.CloseEvent) {
 	}
 	state.preparing = true
 	window, owners := s.win, s.documentCloseOwners()
-	window.Invalidate()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -227,8 +226,6 @@ func (s *app) documentCloseFailures(failures []editor.FlushFailure) error {
 func (s *app) showDocumentCloseError(err error) {
 	if err != nil {
 		s.lastError = err.Error()
-	}
-	if s.win != nil && !s.win.IsDestroyed() {
-		s.win.Invalidate()
+		s.refreshDesktop()
 	}
 }

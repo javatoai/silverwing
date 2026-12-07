@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,17 +12,32 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/production"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func productionToastTester(s *app, shown *[]ui.Toast) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		setTheme(c, false)
-		s.renderOperationNotifications(c)
-		ui.ToastViewportBase(c, func(_ ui.Element, items []ui.Toast) {
-			*shown = append([]ui.Toast(nil), items...)
+	return ui.NewTesterWith(func() {
+		setTheme(false)
+		changed := s.productionPresentationState().changed
+		ui.Watch(changed.Get, func(uint64, uint64) { s.renderOperationNotifications() })
+		var current []*ui.Toast
+		record := func() {
+			*shown = (*shown)[:0]
+			for _, item := range current {
+				*shown = append(*shown, *item)
+			}
+		}
+		ui.ToastViewportBase(func(_ ui.Element) {}, func(parts ui.ToastParts) {
+			toast := parts.Toast
+			current = append(current, &toast)
+			record()
+			ui.OnCleanup(func() {
+				current = slices.DeleteFunc(current, func(item *ui.Toast) bool { return item == &toast })
+				record()
+			})
 		})
-	}, 640, 400)
+	}, 640, 400, ui.TesterOptions{Now: time.Now()})
 }
 
 func TestProductionProgressToastFollowsRequestLifetime(t *testing.T) {
@@ -53,6 +69,7 @@ func TestProductionProgressToastFollowsRequestLifetime(t *testing.T) {
 				t.Fatalf("progress stage duplicated or failed to replace the toast: %+v", shown)
 			}
 			s.page = "tasks"
+			s.publishProductionPresentation()
 			tester.Frame()
 			if len(shown) != 1 || !strings.Contains(shown[0].Title, "示例服务："+progress) || v.Generation != generation || len(base.calls) != 0 {
 				t.Fatal("navigation changed the request or lost its service identity")
@@ -147,6 +164,7 @@ func TestProductionProgressToastRejectsStaleContext(t *testing.T) {
 				s.releaseUnit.state.production.closed = true
 				s.releaseUnit.state.production.mu.Unlock()
 			}
+			s.publishProductionPresentation()
 			tester.Frame()
 			if len(shown) != 0 {
 				t.Fatal("out-of-context request left progress visible")
@@ -201,11 +219,11 @@ func TestProductionProgressToastLeavesPageGeometryAndFocusUnchanged(t *testing.T
 				s.releaseUnit.state.production.batches, v.BatchID, v.Version = nil, "", "release/2.3.99"
 				backend := &productionProgressBackend{productionTestBackend: base, contexts: make(chan context.Context, 1)}
 				s.backend = backend
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Row(c).Fill().AlignItems(ui.Stretch).Background(p.bg).Children(func() { s.renderProductionPage(c, p) })
-					s.renderOperationNotifications(c)
-				}, width, 900)
+				tester := ui.NewTesterWith(func() {
+					p := setTheme(dark)
+					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch), style.Background(p.bg)).Children(func() { s.renderProductionPage(p) })
+					ui.Watch(s.productionPresentationState().changed.Get, func(uint64, uint64) { s.renderOperationNotifications() })
+				}, float32(width), float32(900), ui.TesterOptions{Now: time.Now()})
 				tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
 				if err := tester.Click("release 分支名"); err != nil {
 					t.Fatal(err)
@@ -229,8 +247,7 @@ func TestProductionProgressToastLeavesPageGeometryAndFocusUnchanged(t *testing.T
 				tester.Frame()
 				// The native toast has a 200 ms entrance fade. Capture its settled
 				// appearance rather than the first nearly transparent frame.
-				time.Sleep(220 * time.Millisecond)
-				tester.Frame()
+				tester.Advance(220 * time.Millisecond)
 				for _, anchor := range anchors {
 					if got, _ := tester.Find(anchor); got != rects[anchor] {
 						t.Errorf("progress moved %s: before=%+v during=%+v", anchor, rects[anchor], got)
@@ -287,11 +304,11 @@ func TestProductionToastCancelIsKeyboardReachable(t *testing.T) {
 	s.productionInspect("")
 	ctx := <-backend.contexts
 	productionTestCall(t, base)
-	tester := ui.NewTester(func(c *ui.Context) {
-		setTheme(c, false)
-		ui.Button(c, "当前页面操作")
-		s.renderOperationNotifications(c)
-	}, 640, 400)
+	tester := ui.NewTesterWith(func() {
+		setTheme(false)
+		ui.Button("当前页面操作")
+		ui.Watch(s.productionPresentationState().changed.Get, func(uint64, uint64) { s.renderOperationNotifications() })
+	}, float32(640), float32(400), ui.TesterOptions{Now: time.Now()})
 	for i := 0; i < 8 && !tester.Focused("取消"); i++ {
 		tester.Key(0, ui.KeyTab)
 	}

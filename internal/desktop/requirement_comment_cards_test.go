@@ -35,10 +35,10 @@ func TestRequirementCommentCardsResponsiveLayoutAndContent(test *testing.T) {
 				reader := appState.requirementReader("", "https://project.feishu.cn/test/story/detail/123")
 				test.Cleanup(appState.requirementUnit.closeRequirementReaders)
 				appState.updateRequirementReaderComments(reader, application.RequirementComments{Comments: requirementCommentCardFixture()})
-				tester := ui.NewTester(func(context *ui.Context) {
-					theme := setTheme(context, dark)
-					appState.renderRequirementReadonlyMarkdownReader(context, theme, reader)
-				}, width, 1900)
+				tester := ui.NewTester(func() {
+					theme := setTheme(dark)
+					appState.renderRequirementReadonlyMarkdownReader(theme, reader)
+				}, float32(width), 1900)
 
 				comments := requirementCommentCardFixture()
 				keys := []string{"id:short", "id:url", "id:reply", "id:long", "id:attachment"}
@@ -128,9 +128,9 @@ func TestRequirementCommentCardsZoomAndLongMetadata(test *testing.T) {
 				appState.updateRequirementReaderComments(reader, application.RequirementComments{Comments: requirementCommentCardFixture()})
 				controller := appState.prepareRequirementMarkdownReader(reader)
 				controller.zoom = zoom
-				tester := ui.NewTester(func(context *ui.Context) {
-					theme := setTheme(context, dark)
-					appState.renderRequirementReadonlyMarkdownReader(context, theme, reader)
+				tester := ui.NewTester(func() {
+					theme := setTheme(dark)
+					appState.renderRequirementReadonlyMarkdownReader(theme, reader)
 				}, 360, 1900)
 				card, hasCard := tester.Find("评论卡片 id:long")
 				metadata, hasMetadata := tester.Find("评论元信息 id:long")
@@ -156,9 +156,9 @@ func TestRequirementCommentCardsEmptyState(test *testing.T) {
 	reader := appState.requirementReader("", "https://project.feishu.cn/test/story/detail/123")
 	test.Cleanup(appState.requirementUnit.closeRequirementReaders)
 	appState.updateRequirementReaderComments(reader, application.RequirementComments{})
-	tester := ui.NewTester(func(context *ui.Context) {
-		theme := setTheme(context, false)
-		appState.renderRequirementReadonlyMarkdownReader(context, theme, reader)
+	tester := ui.NewTester(func() {
+		theme := setTheme(false)
+		appState.renderRequirementReadonlyMarkdownReader(theme, reader)
 	}, 360, 480)
 	if !tester.HasText("暂无评论。") {
 		test.Fatal("empty comments state is missing")
@@ -213,10 +213,10 @@ func TestRequirementCommentCardStateReuseAndImageOwnership(test *testing.T) {
 		test.Fatal("resource from another comment was accepted for retry")
 	}
 
-	tester := ui.NewTester(func(context *ui.Context) {
-		theme := setTheme(context, false)
-		appState.renderRequirementReaderActions(context, theme, reader, nil)
-		appState.renderRequirementReadonlyMarkdownReader(context, theme, reader)
+	tester := ui.NewTester(func() {
+		theme := setTheme(false)
+		appState.renderRequirementReaderActions(theme, reader, nil)
+		appState.renderRequirementReadonlyMarkdownReader(theme, reader)
 	}, 480, 700)
 	if !tester.HasText("图片加载失败") {
 		test.Fatal("failed attachment state is missing from its comment card")
@@ -239,10 +239,10 @@ func TestRequirementCommentCardsKeepOriginalCopyAndSourceMode(test *testing.T) {
 		CachePath: filepath.Join(test.TempDir(), "comments.md"),
 	})
 	commentState := reader.commentMarkdown["id:source"]
-	tester := ui.NewTester(func(context *ui.Context) {
-		theme := setTheme(context, false)
-		appState.renderRequirementReaderActions(context, theme, reader, nil)
-		appState.renderRequirementReadonlyMarkdownReader(context, theme, reader)
+	tester := ui.NewTester(func() {
+		theme := setTheme(false)
+		appState.renderRequirementReaderActions(theme, reader, nil)
+		appState.renderRequirementReadonlyMarkdownReader(theme, reader)
 	}, 640, 700)
 	if err := tester.RightClick("保留 原文"); err != nil {
 		test.Fatal(err)

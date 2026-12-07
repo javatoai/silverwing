@@ -46,7 +46,7 @@ func TestPlatformSettingsLegacyLinksAndSearch(t *testing.T) {
 			t.Fatal("old route did not open the new service settings")
 		}
 	}
-	tester := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1150, 850)
+	tester := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1150, 850)
 	for _, label := range []string{"共用平台账号", "平台账号", "平台密码", "保存账号", "Genbu 连接", "Dragon 连接"} {
 		if _, ok := tester.Find(label); !ok {
 			t.Errorf("settings control %q missing", label)
@@ -87,7 +87,7 @@ func TestPlatformSettingsAlignsStatusAndSwitch(t *testing.T) {
 			if !s.navigateSettingsPage(platformConnectionsPage, "") {
 				t.Fatal("could not open platform connections")
 			}
-			tester := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, width, 850)
+			tester := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, float32(width), 850)
 			var previous ui.Rect
 			for _, row := range []struct{ name, status string }{{"Genbu", "登录成功"}, {"Dragon", "已停用"}} {
 				title, hasTitle := tester.Find(row.name + " 连接")
@@ -154,9 +154,9 @@ func TestPlatformPasswordPrefillsMaskedAndCanBeRevealed(t *testing.T) {
 		t.Fatal("applied a password from a different account revision")
 	}
 	s.applyPlatformPassword(state, state.value.Revision, platformPasswordFixture, nil)
-	tester := ui.NewTester(func(c *ui.Context) { s.settingsPlatformAccount(c, setTheme(c, false), state) }, 900, 300)
+	tester := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1150, 850)
 	tester.Frame()
-	if field, ok := tester.Access("平台密码"); !ok || !field.Password || field.Value != "" ||
+	if field, ok := tester.AccessByRole(ui.RoleTextField, "平台密码"); !ok || !field.Password || field.Value != "" ||
 		state.password != platformPasswordFixture || state.passwordEdited {
 		t.Fatal("saved password was not prefilled and masked")
 	}
@@ -166,7 +166,7 @@ func TestPlatformPasswordPrefillsMaskedAndCanBeRevealed(t *testing.T) {
 	if err := tester.Click("显示密码"); err != nil {
 		t.Fatal(err)
 	}
-	if field, ok := tester.Access("平台密码"); !ok || field.Password || field.Value != platformPasswordFixture {
+	if field, ok := tester.AccessByRole(ui.RoleTextField, "平台密码"); !ok || field.Password || field.Value != platformPasswordFixture {
 		t.Fatal("show password did not reveal the prefilled value")
 	}
 	if button, ok := tester.AccessByRole(ui.RoleButton, "隐藏密码"); !ok || button.Description != "隐藏密码" {
@@ -175,18 +175,26 @@ func TestPlatformPasswordPrefillsMaskedAndCanBeRevealed(t *testing.T) {
 	if err := tester.Click("隐藏密码"); err != nil {
 		t.Fatal(err)
 	}
-	if field, ok := tester.Access("平台密码"); !ok || !field.Password || field.Value != "" {
+	if field, ok := tester.AccessByRole(ui.RoleTextField, "平台密码"); !ok || !field.Password || field.Value != "" {
 		t.Fatal("hide password did not mask the value again")
 	}
 	if err := tester.Click("显示密码"); err != nil {
 		t.Fatal(err)
 	}
-	if !s.navigateSettingsPage("basic", "") || !s.navigateSettingsPage(platformConnectionsPage, "") {
-		t.Fatal("could not leave and return to platform settings")
+	if !s.navigateSettingsPage("basic", "") {
+		t.Fatal("could not leave platform settings")
+	}
+	tester.Frame()
+	if _, ok := tester.AccessByRole(ui.RoleTextField, "平台密码"); ok {
+		t.Fatal("the password field stayed mounted outside platform settings")
+	}
+	if !s.navigateSettingsPage(platformConnectionsPage, "") {
+		t.Fatal("could not return to platform settings")
 	}
 	s.applyPlatformPassword(state, state.value.Revision, platformPasswordFixture, nil)
+	s.publishSettingsView()
 	tester.Frame()
-	if field, ok := tester.Access("平台密码"); !ok || !field.Password || field.Value != "" || state.passwordVisible {
+	if field, ok := tester.AccessByRole(ui.RoleTextField, "平台密码"); !ok || !field.Password || field.Value != "" || state.passwordVisible {
 		t.Fatal("platform settings returned with the saved password exposed")
 	}
 	s.page, s.loading = "tasks", true

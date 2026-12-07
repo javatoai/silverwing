@@ -3,6 +3,7 @@ package desktop
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,16 +11,16 @@ import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 type workspaceReviewFocusReturn struct {
-	Handle        ui.Handle
+	Key           string
 	TaskID        string
 	TaskPath      string
 	TaskCreatedAt string
 	Page          string
-	deferOneFrame bool
 }
 
 func (s *app) workspaceReviewPageVisible() bool {
@@ -58,7 +59,7 @@ func (s *app) workspaceReviewTaskPath(taskID string) string {
 	return ""
 }
 
-func (s *app) restoreWorkspaceReviewFocus(c *ui.Context) {
+func (s *app) restoreWorkspaceReviewFocus(openerKey string, opener ui.Element) {
 	pending := s.workspaceUnit.state.workspaceReviewFocusReturn
 	if pending == nil {
 		return
@@ -71,15 +72,14 @@ func (s *app) restoreWorkspaceReviewFocus(c *ui.Context) {
 	if state := s.workspaceUnit.state.workspaceHistory; state != nil && state.Open {
 		return
 	}
-	if pending.deferOneFrame {
-		pending.deferOneFrame = false
-		return
+	if pending.Key == openerKey {
+		opener.AutoFocus()
+		s.workspaceUnit.state.workspaceReviewFocusReturn = nil
 	}
-	pending.Handle.Focus(c)
-	s.workspaceUnit.state.workspaceReviewFocusReturn = nil
 }
 
-func (s *app) renderWorkspaceReviewPage(c *ui.Context, p palette) {
+func (s *app) renderWorkspaceReviewPage(p palette) {
+	c := ui.Current()
 	state := s.workspaceUnit.state.workspaceHistory
 	if !s.workspaceReviewPageVisible() {
 		return
@@ -87,7 +87,6 @@ func (s *app) renderWorkspaceReviewPage(c *ui.Context, p palette) {
 	t := s.taskUnit.currentTask()
 	item, exists := workspaceReviewWorkspace(t, state)
 	if !exists {
-		s.dismissWorkspaceHistory()
 		return
 	}
 	serviceName, moduleName := s.workspaceNames(t.groupID, item)
@@ -95,181 +94,250 @@ func (s *app) renderWorkspaceReviewPage(c *ui.Context, p palette) {
 	if moduleName != "" && moduleName != serviceName {
 		title += " · " + moduleName
 	}
-	branch := firstNonEmpty(item.Branch, item.Record.Branch, "未知分支")
-	width, _ := c.Size()
+	branch := s.workspaceDisplayBranch(item, firstNonEmpty(item.Branch, item.Record.Branch, "未知分支"))
+	width := func() float32 { return c.Size().Get().Width }
 	key := workspaceReviewKey(state)
+	changes := state.historyChanges()
 
-	c.OnShortcut(0, ui.KeyEscape, func() {
+	ui.Shortcut(0, ui.KeyEscape, func() {
 		if s.overflowMenus != nil && s.overflowMenus.openKey != "" {
 			return
 		}
 		if state.CommitPickerOpen {
 			state.CommitPickerOpen = false
+			state.publishHistoryView()
 			return
 		}
 		if state.FileNavigation != nil && state.FileNavigation.Query != "" {
-			state.FileNavigation.Query = ""
+			state.FileNavigation.setQuery(state, "")
 			return
 		}
 		s.backWorkspaceReview(state)
 	})
 
-	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Padding(8).Gap(8).Children(func() {
-		ui.Row(c).FillWidth().Height(44).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			back := ui.ButtonBase(c.Key(key+"-back")).Row().Height(34).Padding(0, 10).Gap(6).Radius(9).Label("返回任务").Tooltip("返回任务列表").FocusRing(true)
-			if back.Hovered() {
-				back.Background(p.soft)
-			}
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Padding(8), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(44), style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+			back := ui.ButtonBase().Key(key+"-back").Style(
+				style.Direction(style.Horizontal), style.Height(34), style.Padding(0, 10), style.Gap(6), style.Radius(9),
+				style.Hover(style.Background(p.soft)),
+			).Label("返回任务").Tooltip("返回任务列表").FocusRing(true)
 			back.Children(func() {
-				icon(c, "chevron-left", 16, p.text)
-				label(c, "返回", 12, p.text).NoWrap()
+				icon("chevron-left", 16, p.text)
+				label("返回", 12, p.text).Style(style.NoWrap(true))
 			})
-			if back.Clicked() {
-				s.backWorkspaceReview(state)
-			}
-			ui.Box(c).Width(1).Height(22).Background(p.line)
-			workspaceReviewHeading(c, p, title, branch, branch)
-			ui.Row(c.Key(key + "-tools")).Shrink(0).MinWidth(0).Gap(6).AlignItems(ui.Center).Role(ui.RoleToolbar).Label("差异比较工具栏").Children(func() {
-				s.renderWorkspaceReviewComparisonControls(c, p, state, key, width)
-				if iconButtonRunning(c, key+"-refresh", "refresh", "刷新差异", p, state.FilesLoading || state.HistoryLoading || state.PreviewLoading, state.FilesLoading || state.HistoryLoading || state.PreviewLoading).Clicked() {
-					s.refreshWorkspaceReview(state)
-				}
-				s.overflowMenu(c, p, key+"-more", "更多审阅操作", false, func(menu *overflowMenuBuilder) {
-					if state.CompareMode == workspaceReviewMainline {
-						if menu.Item("include-working-tree", "包含本地未提交").Icon("check").Checked(state.IncludeWorkingTree).Chosen() {
-							s.saveWorkspaceReviewSelection(state)
-							state.IncludeWorkingTree = !state.IncludeWorkingTree
-							s.readWorkspaceReviewFiles(state)
-						}
-					}
-					if state.CompareMode == workspaceReviewCommits && len(state.CommitHashes) > 0 {
-						if menu.Item("simulate-on-mainline", "模拟应用到主分支").Icon("check").Checked(state.SimulateOnMainline).Chosen() {
-							s.saveWorkspaceReviewSelection(state)
-							state.SimulateOnMainline = !state.SimulateOnMainline
-							s.readWorkspaceReviewFiles(state)
-						}
-					}
-					menu.Separator()
-					if workspaceReviewFileViewMenuItem(menu, state) {
-						s.saveWorkspaceReviewSelection(state)
-					}
-					menu.Separator()
-					if menu.Item("open-folder", "打开工作区目录").Icon("folder").Chosen() {
-						s.act("system.open", t.id, item.ServiceID, item.ModuleID, item.Path, "", map[string]any{"desktopSystemOpenDirectory": true})
-					}
-					if menu.Item("terminal", "在终端中打开").Icon("terminal").Chosen() {
-						s.act("system.terminal", t.id, item.ServiceID, item.ModuleID, item.Path, "", nil)
-					}
+			back.OnClick(func() { s.backWorkspaceReview(state) })
+			ui.Box().Style(style.Width(1), style.Height(22), style.Background(p.line))
+			workspaceReviewHeading(p, title, branch, branch)
+			ui.Row().Key(key+"-tools").Style(style.NoShrink(true), style.MinWidth(0), style.Gap(6), style.Align(style.Center)).Role(ui.RoleToolbar).Label("差异比较工具栏").Children(func() {
+				s.renderWorkspaceReviewComparisonControls(p, state, key, width)
+				ui.DynamicOn(func() bool {
+					changes.Get()
+					return state.FilesLoading || state.HistoryLoading || state.PreviewLoading
+				}, func(loading bool) {
+					iconButtonRunning(key+"-refresh", "refresh", "刷新差异", p, loading, loading).
+						OnClick(func() { s.refreshWorkspaceReview(state) })
+				})
+				s.overflowMenu(p, key+"-more", "更多审阅操作", false, func(menu *overflowMenuBuilder) {
+					s.workspaceReviewMenu(menu, state, t, item)
 				})
 			})
 		})
-		if state.Error != "" {
-			ui.Row(c).FillWidth().Shrink(0).Gap(8).Padding(8, 10).Radius(8).Background(p.amberBg).AlignItems(ui.Center).Children(func() {
-				label(c, state.Error, 12, p.danger).Grow(1).MinWidth(0).Wrap()
-				disabled := state.FilesLoading || state.PreviewLoading || state.CompareMode == workspaceReviewCommits && len(state.CommitHashes) == 0
-				if action(c, key+"-comparison-retry", "refresh", "重试差异", p, disabled) {
-					s.retryWorkspaceReviewComparison(state)
-				}
+		ui.DynamicOn(func() string { changes.Get(); return state.Error }, func(problem string) {
+			if problem == "" {
+				return
+			}
+			ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(8), style.Padding(8, 10), style.Radius(8), style.Background(p.amberBg), style.Align(style.Center)).Children(func() {
+				label(problem, 12, p.danger).Style(style.Grow(1), style.MinWidth(0), style.Wrap(true))
+				action(key+"-comparison-retry", "refresh", "重试差异", p, false).Disabled(func() bool {
+					changes.Get()
+					return state.FilesLoading || state.PreviewLoading || state.CompareMode == workspaceReviewCommits && len(state.CommitHashes) == 0
+				}).OnClick(func() { s.retryWorkspaceReviewComparison(state) })
 			})
-		}
-		if state.CompareMode == workspaceReviewCommits && !state.CommitPickerOpen {
-			s.renderWorkspaceHistoryPageError(c, p, state, key)
-		}
-
-		s.renderWorkspaceReviewFiles(c, p, state, key, width-16)
+		})
+		ui.Show(func() bool {
+			changes.Get()
+			return state.CompareMode == workspaceReviewCommits && !state.CommitPickerOpen
+		}, func() { s.renderWorkspaceHistoryPageError(p, state, key) })
+		s.renderWorkspaceReviewFiles(p, state, key, width()-16)
 	})
 }
 
-func workspaceReviewHeading(c *ui.Context, p palette, title, subtitle, subtitleTooltip string) {
-	ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-		label(c, title, 14, p.text).FontWeight(600).SingleLine().Tooltip(title)
-		label(c, subtitle, 11, p.muted).SingleLine().Tooltip(subtitleTooltip)
+func (s *app) workspaceReviewMenu(menu *overflowMenuBuilder, state *workspaceHistoryState, t task, item application.Workspace) {
+	active := func() bool { return s.workspaceUnit.state.workspaceHistory == state && s.workspaceReviewPageVisible() }
+	if state.CompareMode == workspaceReviewMainline {
+		menu.Item("include-working-tree", "包含本地未提交").Icon("check").Checked(state.IncludeWorkingTree).OnChoose(func() {
+			if active() && state.CompareMode == workspaceReviewMainline {
+				s.saveWorkspaceReviewSelection(state)
+				state.IncludeWorkingTree = !state.IncludeWorkingTree
+				s.readWorkspaceReviewFiles(state)
+			}
+		})
+	}
+	if state.CompareMode == workspaceReviewCommits && len(state.CommitHashes) > 0 {
+		menu.Item("simulate-on-mainline", "模拟应用到主分支").Icon("check").Checked(state.SimulateOnMainline).OnChoose(func() {
+			if active() && state.CompareMode == workspaceReviewCommits && len(state.CommitHashes) > 0 {
+				s.saveWorkspaceReviewSelection(state)
+				state.SimulateOnMainline = !state.SimulateOnMainline
+				s.readWorkspaceReviewFiles(state)
+			}
+		})
+	}
+	menu.Separator()
+	workspaceReviewFileViewMenuItem(menu, state, func() { s.saveWorkspaceReviewSelection(state) })
+	menu.Separator()
+	menu.Item("open-folder", "打开工作区目录").Icon("folder").OnChoose(func() {
+		if active() {
+			s.act("system.open", t.id, item.ServiceID, item.ModuleID, item.Path, "", map[string]any{"desktopSystemOpenDirectory": true})
+		}
+	})
+	menu.Item("terminal", "在终端中打开").Icon("terminal").OnChoose(func() {
+		if active() {
+			s.act("system.terminal", t.id, item.ServiceID, item.ModuleID, item.Path, "", nil)
+		}
 	})
 }
 
-func workspaceReviewFileViewMenuItem(menu *overflowMenuBuilder, state *workspaceHistoryState) bool {
+func workspaceReviewHeading(p palette, title, subtitle, subtitleTooltip string) {
+	ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+		label(title, 14, p.text).Style(style.FontWeight(600), style.SingleLine(true)).Tooltip(title)
+		label(subtitle, 11, p.muted).Style(style.SingleLine(true)).Tooltip(subtitleTooltip)
+	})
+}
+
+func workspaceReviewFileViewMenuItem(menu *overflowMenuBuilder, state *workspaceHistoryState, after ...func()) {
 	view, key, title := "flat", "file-view-flat", "按相对路径平铺"
 	if state.FileView == "flat" {
 		view, key, title = "tree", "file-view-tree", "按目录树排列"
 	}
-	if !menu.Item(key, title).Icon("folder").Chosen() {
-		return false
-	}
-	state.FileView = view
-	return true
+	menu.Item(key, title).Icon("folder").OnChoose(func() {
+		state.FileView = view
+		for _, change := range after {
+			change()
+		}
+		state.publishHistoryView()
+	})
 }
 
-func (s *app) renderWorkspaceReviewFiles(c *ui.Context, p palette, state *workspaceHistoryState, key string, width float32) {
-	ui.Row(c.Key(key + "-file-review")).Grow(1).FillWidth().MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-		maxLeftWidth := max(float32(185), width-424)
-		leftWidth := state.LeftWidth
-		if leftWidth <= 0 {
-			leftWidth = 260
+func (s *app) renderWorkspaceReviewFiles(p palette, state *workspaceHistoryState, key string, width float32) {
+	changes := state.historyChanges()
+	row := ui.Row().Key(key+"-file-review").Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Align(style.Stretch))
+	rowSize := row.Size()
+	currentWidth := func() float32 {
+		if measured := rowSize.Get().Width; measured > 0 {
+			return measured
 		}
-		leftWidth = min(max(float32(185), leftWidth), maxLeftWidth)
+		return width
+	}
+	clamp := func(left float32) float32 { return min(max(185, left), max(185, currentWidth()-424)) }
+	leftWidth := func() float32 {
+		changes.Get()
 		if state.LeftCollapsed {
-			leftWidth = 38
+			return 38
 		}
-		ui.Column(c).Width(leftWidth).Shrink(0).MinWidth(0).MinHeight(0).Background(p.side).Border(1, p.line).Radius(12).Clip().Children(func() {
-			s.renderWorkspaceReviewFileList(c, p, state, key)
+		if state.LeftWidth <= 0 {
+			return clamp(260)
+		}
+		return clamp(state.LeftWidth)
+	}
+	row.Children(func() {
+		ui.Column().Style(style.Width(leftWidth), style.NoShrink(true), style.MinWidth(0), style.MinHeight(0), style.Background(p.side), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(12), style.Overflow(style.Clip)).Children(func() {
+			s.renderWorkspaceReviewFileList(p, state, key)
 		})
-		handle := ui.Box(c.Key(key + "-resize")).Width(8).FillHeight().Cursor(ui.CursorResizeEW).Focusable().Role(ui.RoleSplitter).Label("拖动调整文件列表宽度").Tooltip("拖动调整文件列表宽度")
-		dx, _, held := handle.Dragged()
-		if !state.LeftCollapsed && held {
-			state.LeftWidth = min(max(float32(185), leftWidth+dx), maxLeftWidth)
+		held := ui.NewSignal(false)
+		hovered := ui.NewSignal(false)
+		var pressX, pressWidth float32
+		resize := func(value float32) {
+			if !state.LeftCollapsed {
+				state.LeftWidth = clamp(value)
+				state.publishHistoryView()
+			}
 		}
-		divider := p.line
-		if held || handle.Hovered() {
-			divider = p.blue
-		}
-		handle.Center().Children(func() { ui.Box(c).Width(2).FillHeight().Margin(14, 0).Background(divider) })
-		ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Background(p.surface).Border(1, p.line).Radius(12).Clip().Padding(8).Gap(7).Children(func() {
-			s.renderWorkspaceReviewPreview(c, p, state, key)
+		handle := ui.Box().Key(key+"-resize").Style(style.Width(8), style.Height(style.Fill), style.Cursor(style.CursorResizeEW), style.Align(style.Center)).
+			Focusable().Role(ui.RoleSplitter).Label("拖动调整文件列表宽度").Tooltip("拖动调整文件列表宽度")
+		handle.OnHover(hovered.Set).OnPointer(func(event ui.PointerEvent) {
+			switch event.Kind {
+			case ui.PointerPress:
+				if !state.LeftCollapsed && event.Button == 0 {
+					pressX, pressWidth = event.Window.X, leftWidth()
+					held.Set(true)
+				}
+			case ui.PointerMove:
+				if held.Peek() {
+					resize(pressWidth + event.Window.X - pressX)
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				held.Set(false)
+			}
+		}).OnShortcut(0, ui.KeyLeft, func() { resize(leftWidth() - 12) }).
+			OnShortcut(0, ui.KeyRight, func() { resize(leftWidth() + 12) })
+		handle.Children(func() {
+			ui.Box().Style(style.Width(2), style.Height(style.Fill), style.Margin(14, 0), style.Background(p.line),
+				style.When(func() bool { return hovered.Get() || held.Get() }, style.Background(p.blue)))
+		})
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(12), style.Overflow(style.Clip), style.Padding(8), style.Gap(7)).Children(func() {
+			s.renderWorkspaceReviewPreview(p, state, key, func() float32 { return currentWidth() - leftWidth() - 8 - 18 })
 		})
 	})
 }
 
-func (s *app) renderWorkspaceReviewComparisonControls(c *ui.Context, p palette, state *workspaceHistoryState, key string, width float32) {
-	if width >= 1050 {
-		ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
-			workspaceReviewModeButton(c, key+"-mode-mainline", "整体差异", state.CompareMode == workspaceReviewMainline, p, func() {
-				s.setWorkspaceReviewMode(state, workspaceReviewMainline)
-			})
-			workspaceReviewModeButton(c, key+"-mode-uncommitted", "本地未提交", state.CompareMode == workspaceReviewUncommitted, p, func() {
-				s.setWorkspaceReviewMode(state, workspaceReviewUncommitted)
-			})
-			workspaceReviewModeButton(c, key+"-mode-commits", "提交范围", state.CompareMode == workspaceReviewCommits, p, func() {
-				s.setWorkspaceReviewMode(state, workspaceReviewCommits)
-			})
-		})
-	} else {
-		selected := "整体差异"
+func (s *app) renderWorkspaceReviewComparisonControls(p palette, state *workspaceHistoryState, key string, width func() float32) {
+	changes := state.historyChanges()
+	var compareOpener ui.Element
+	title := func() string {
+		changes.Get()
 		switch state.CompareMode {
 		case workspaceReviewUncommitted:
-			selected = "本地未提交"
+			return "本地未提交"
 		case workspaceReviewCommits:
-			selected = "提交范围"
-		}
-		if ui.Select(c.Key(key+"-compare-mode"), &selected, []string{"整体差异", "本地未提交", "提交范围"}).
-			Width(112).Height(32).FontSize(12).Label("比较模式").Tooltip("选择差异比较模式").Changed() {
-			mode := map[string]string{"整体差异": workspaceReviewMainline, "本地未提交": workspaceReviewUncommitted, "提交范围": workspaceReviewCommits}[selected]
-			s.setWorkspaceReviewMode(state, mode)
+			return "提交范围"
+		default:
+			return "整体差异"
 		}
 	}
-	if state.CompareMode == workspaceReviewCommits {
-		s.renderWorkspaceReviewCommitPicker(c, p, state, key)
+	ui.Show(func() bool { return width() >= 1050 }, func() {
+		ui.Row().Style(style.Gap(3), style.Align(style.Center)).Children(func() {
+			for _, mode := range []struct{ key, title, value string }{
+				{"mainline", "整体差异", workspaceReviewMainline},
+				{"uncommitted", "本地未提交", workspaceReviewUncommitted},
+				{"commits", "提交范围", workspaceReviewCommits},
+			} {
+				button := workspaceReviewModeChoice(key+"-mode-"+mode.key, mode.title, func() bool {
+					changes.Get()
+					return state.CompareMode == mode.value
+				}, p, func() { s.setWorkspaceReviewMode(state, mode.value) })
+				if mode.value == workspaceReviewCommits {
+					button.Ref(&compareOpener)
+				}
+			}
+		})
+	}, func() {
+		selection := ui.NewSignal(title())
+		ui.Watch(title, func(next, _ string) { selection.Set(next) })
+		ui.Select(selection, []string{"整体差异", "本地未提交", "提交范围"}).Key(key+"-compare-mode").Ref(&compareOpener).
+			Style(style.Width(112), style.Height(32), style.FontSize(12)).Label("比较模式").Tooltip("选择差异比较模式").
+			OnChange(func() {
+				mode := map[string]string{"整体差异": workspaceReviewMainline, "本地未提交": workspaceReviewUncommitted, "提交范围": workspaceReviewCommits}[selection.Peek()]
+				s.setWorkspaceReviewMode(state, mode)
+			})
+	})
+	ui.Show(func() bool { changes.Get(); return state.CompareMode == workspaceReviewCommits }, func() {
+		s.renderWorkspaceReviewCommitPicker(p, state, key, &compareOpener)
+	})
+	scopeWidth := func() float32 {
+		switch value := width(); {
+		case value < 800:
+			return 88
+		case value < 1050:
+			return 150
+		default:
+			return 200
+		}
 	}
-	scopeWidth := float32(200)
-	if width < 1050 {
-		scopeWidth = 150
-	}
-	if width < 800 {
-		scopeWidth = 88
-	}
-	summary, tooltip := workspaceReviewComparisonSummary(state)
-	ui.Box(c.Key(key + "-comparison-scope")).Width(scopeWidth).Height(32).MinWidth(0).
-		Label("比较范围").Description(tooltip).Tooltip(tooltip).Center().Children(func() {
-		label(c, summary, 11, p.muted).FillWidth().MinWidth(0).SingleLine().Tooltip(tooltip)
+	summary := func() string { changes.Get(); display, _ := workspaceReviewComparisonSummary(state); return display }
+	tooltip := func() string { changes.Get(); _, help := workspaceReviewComparisonSummary(state); return help }
+	ui.Box().Key(key+"-comparison-scope").Style(style.Width(scopeWidth), style.Height(32), style.MinWidth(0), style.Align(style.Center), style.Justify(style.Center)).
+		Label("比较范围").Description(tooltip).Tooltip(tooltip).Children(func() {
+		ui.Text(summary).Style(style.TextColor(p.muted), style.FontSize(11), style.Width(style.Fill), style.MinWidth(0), style.SingleLine(true)).Tooltip(tooltip)
 	})
 }
 
@@ -306,19 +374,19 @@ func (s *app) refreshWorkspaceReview(state *workspaceHistoryState) {
 	s.readWorkspaceReviewFiles(state)
 }
 
-func workspaceReviewModeButton(c *ui.Context, key, text string, selected bool, p palette, click func()) {
-	button := ui.ButtonBase(c.Key(key)).Row().Height(32).Padding(0, 11).Radius(8).Label(text).FocusRing(true)
-	fg := p.text
-	if selected {
-		button.Background(p.selected)
-		fg = p.blue
-	} else if button.Hovered() {
-		button.Background(p.soft)
-	}
-	button.Children(func() { label(c, text, 12, fg).NoWrap() })
-	if button.Clicked() {
-		click()
-	}
+func workspaceReviewModeButton(key, text string, selected bool, p palette, click func()) {
+	workspaceReviewModeChoice(key, text, func() bool { return selected }, p, click)
+}
+
+func workspaceReviewModeChoice(key, text string, selected func() bool, p palette, click func()) ui.Element {
+	button := ui.ButtonBase().Key(key).Style(
+		style.Direction(style.Horizontal), style.Height(32), style.Padding(0, 11), style.Radius(8),
+		style.Hover(style.Background(p.soft)), style.When(selected, style.Background(p.selected)),
+	).Label(text).FocusRing(true)
+	button.Children(func() {
+		label(text, 12, p.text).Style(style.NoWrap(true), style.When(selected, style.TextColor(p.blue)))
+	})
+	return button.OnClick(click)
 }
 
 const workspaceReviewCommitRowHeight float32 = 60
@@ -338,280 +406,359 @@ func workspaceReviewCommitPickerHeight(windowHeight float32, count int, hasError
 	return min(chrome+body, min(float32(510), max(float32(1), windowHeight-24)))
 }
 
-func (s *app) renderWorkspaceReviewCommitPicker(c *ui.Context, p palette, state *workspaceHistoryState, key string) {
-	labelText := "选择提交"
-	tooltip := "选择要比较的提交范围"
-	if len(state.CommitHashes) == 1 {
-		labelText = "提交 " + shortCommitID(state.CommitHashes[0])
-		tooltip = state.CommitHashes[0]
-	} else if len(state.CommitHashes) > 1 {
-		labelText = fmt.Sprintf("%s → %s · %d 次", shortCommitID(state.StartCommit), shortCommitID(state.EndCommit), len(state.CommitHashes))
-		tooltip = state.StartCommit + " → " + state.EndCommit
+func (s *app) renderWorkspaceReviewCommitPicker(p palette, state *workspaceHistoryState, key string, comparisonOpener *ui.Element) {
+	c := ui.Current()
+	changes := state.historyChanges()
+	open := ui.NewSignal(state.CommitPickerOpen)
+	setOpen := func(value bool) {
+		state.CommitPickerOpen = value
+		open.Set(value)
+		state.publishHistoryView()
 	}
-	width, height := c.Size()
-	triggerWidth := float32(190)
-	if width < 800 {
-		triggerWidth = 108
+	ui.Watch(func() bool { changes.Get(); return state.CommitPickerOpen }, func(value, _ bool) { open.Set(value) })
+
+	labelText := func() string {
+		changes.Get()
+		switch len(state.CommitHashes) {
+		case 0:
+			return "选择提交"
+		case 1:
+			return "提交 " + shortCommitID(state.CommitHashes[0])
+		default:
+			return fmt.Sprintf("%s → %s · %d 次", shortCommitID(state.StartCommit), shortCommitID(state.EndCommit), len(state.CommitHashes))
+		}
 	}
-	trigger := ui.ButtonBase(c.Key(key+"-range-picker")).Row().Height(32).Padding(0, 10).Gap(6).Radius(8).
-		MinWidth(0).MaxWidth(triggerWidth).Role(ui.RoleButton).Label("提交范围：" + labelText).Tooltip(tooltip).FocusRing(true)
-	if state.CommitPickerOpen || trigger.Focused() {
-		trigger.Background(p.selected)
-	} else if trigger.Hovered() {
-		trigger.Background(p.soft)
+	tooltip := func() string {
+		changes.Get()
+		switch len(state.CommitHashes) {
+		case 0:
+			return "选择要比较的提交范围"
+		case 1:
+			return state.CommitHashes[0]
+		default:
+			return state.StartCommit + " → " + state.EndCommit
+		}
 	}
+	triggerWidth := func() float32 {
+		if c.Size().Get().Width < 800 {
+			return 108
+		}
+		return 190
+	}
+	trigger := ui.ButtonBase().Key(key+"-range-picker").Style(
+		style.Direction(style.Horizontal), style.Height(32), style.Padding(0, 10), style.Gap(6), style.Radius(8),
+		style.MinWidth(0), style.MaxWidth(triggerWidth), style.Hover(style.Background(p.soft)),
+		style.Focused(style.Background(p.selected)), style.When(open, style.Background(p.selected)),
+	).Role(ui.RoleButton).Label(func() string { return "提交范围：" + labelText() }).Tooltip(tooltip).FocusRing(true)
 	trigger.Children(func() {
-		icon(c, "commit", 14, p.blue)
-		label(c, labelText, 11, p.text).MinWidth(0).SingleLine().Tooltip(tooltip)
-		icon(c, "chevron", 13, p.muted)
+		icon("commit", 14, p.blue)
+		ui.Text(labelText).Style(style.TextColor(p.text), style.FontSize(11), style.MinWidth(0), style.SingleLine(true)).Tooltip(tooltip)
+		icon("chevron", 13, p.muted)
 	})
-	if trigger.Clicked() {
-		state.CommitPickerOpen = !state.CommitPickerOpen
-	}
-	if !state.CommitPickerOpen {
-		return
-	}
-	maxWidth := max(float32(1), width-20)
-	panelWidth := min(float32(560), maxWidth)
-	panelHeight := workspaceReviewCommitPickerHeight(height, len(state.Commits), state.HistoryPageError != "")
-	ui.PopoverBase(c, trigger, &state.CommitPickerOpen, func(panel ui.Element) {
-		// The trigger is 32 DIP tall. Equal vertical anchors plus that height
-		// preserve below/above placement and let Popover clamp into a short
-		// window when neither side can fit the entire bounded panel.
-		panel.AttachTo(trigger, ui.AnchorTopLeft, ui.AnchorTopLeft).Margin(36, 0, 0, 0).
-			Width(panelWidth).MaxWidth(maxWidth).Height(panelHeight).
-			Padding(10).Background(p.surface).Border(1, p.line).Radius(12).Clip().Label("提交范围选择器").
-			Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.18)).Children(func() {
-			ui.Column(c).FillWidth().FillHeight().MinHeight(0).Gap(8).Children(func() {
-				ui.Row(c).FillWidth().Height(30).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-						label(c, "选择提交范围", 12, p.text).FontWeight(600)
-						label(c, "单选查看该次提交；选择两端会自动包含中间提交。", 10, p.muted).SingleLine()
-					})
-					if len(state.CommitHashes) > 0 {
-						label(c, fmt.Sprintf("%d 次", len(state.CommitHashes)), 10, p.blue).NoWrap()
-					}
+	focusPickerTrigger := false
+	trigger.OnClick(func() {
+		focusPickerTrigger = true
+		trigger.Focus()
+		setOpen(!open.Peek())
+	})
+	ui.Watch(open.Get, func(value, previous bool) {
+		if state.CommitPickerOpen != value {
+			state.CommitPickerOpen = value
+			state.publishHistoryView()
+		}
+		if previous && !value {
+			if !focusPickerTrigger && comparisonOpener.Valid() {
+				comparisonOpener.Focus()
+			} else {
+				trigger.Focus()
+			}
+			focusPickerTrigger = false
+		}
+	})
+	ui.PopoverBase(trigger, open, func(panel ui.Element) {
+		panel.Style(
+			style.Width(func() float32 { return min(560, max(1, c.Size().Get().Width-20)) }),
+			style.Height(func() float32 {
+				changes.Get()
+				return workspaceReviewCommitPickerHeight(c.Size().Get().Height, len(state.Commits), state.HistoryPageError != "")
+			}),
+			style.Padding(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(12),
+			style.Overflow(style.Clip), style.Shadow(style.BoxShadow{Y: 6, Blur: 20, Color: style.RGBA(0, 0, 0, 0.18)}),
+		).Label("提交范围选择器")
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0), style.Gap(8)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Height(30), style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+					label("选择提交范围", 12, p.text).Style(style.FontWeight(600))
+					label("单选查看该次提交；选择两端会自动包含中间提交。", 10, p.muted).Style(style.SingleLine(true))
 				})
-				ui.Divider(c)
-				s.renderWorkspaceHistoryPageError(c, p, state, key+"-commit-picker")
-				if state.HistoryLoading && len(state.Commits) == 0 {
-					ui.Column(c).Grow(1).FillWidth().Center().MinHeight(0).Clip().Children(func() { label(c, "正在读取提交…", 11, p.muted) })
-				} else if len(state.Commits) == 0 {
-					ui.Column(c).Grow(1).FillWidth().Center().MinHeight(0).Padding(0, 12).Clip().Children(func() {
-						text := "主分支之后没有可选提交。"
-						if state.HistoryPageError != "" {
-							text = "提交历史未完整读取。"
-						}
-						label(c, text, 11, p.muted).Wrap()
-					})
-				} else {
-					state.CommitPickerList.Key = func(index int) any { return state.Commits[index].FullHash }
-					list := ui.List(c.Key(key+"-commit-picker-list"), &state.CommitPickerList, len(state.Commits)).Grow(1).MinHeight(0).TrackScroll(&state.CommitPickerScroll).Padding(3).Gap(3)
-					list.FocusGroup(ui.Vertical).Role(ui.RoleMenu).Label("提交范围列表")
-					list.Rows(func(row ui.ListRow) {
-						s.renderWorkspaceReviewCommitOption(row.Context, p, state, key, state.Commits[row.Index])
-					})
-				}
-				ui.Divider(c)
-				ui.Row(c).FillWidth().Height(34).Shrink(0).Gap(7).AlignItems(ui.Center).Children(func() {
-					if state.HistorySummaries {
-						s.renderWorkspaceHistoryPagingControls(c, p, state, key+"-commit-picker")
-					} else {
-						ui.Spacer(c)
-					}
-					done := ui.ButtonBase(c.Key(key+"-commit-picker-done")).Height(30).Padding(0, 13).Radius(8).Label("完成").FocusRing(true)
-					if done.Hovered() {
-						done.Background(p.soft)
-					}
-					done.Children(func() { label(c, "完成", 11, p.blue).NoWrap() })
-					if done.Clicked() {
-						state.CommitPickerOpen = false
-					}
+				ui.Show(func() bool { changes.Get(); return len(state.CommitHashes) > 0 }, func() {
+					ui.Text(func() string { changes.Get(); return fmt.Sprintf("%d 次", len(state.CommitHashes)) }).
+						Style(style.TextColor(p.blue), style.FontSize(10), style.NoWrap(true))
 				})
 			})
+			ui.Divider()
+			s.renderWorkspaceHistoryPageError(p, state, key+"-commit-picker")
+			s.renderWorkspaceReviewCommitPickerList(p, state, key)
+			ui.Divider()
+			ui.Row().Style(style.Width(style.Fill), style.Height(34), style.NoShrink(true), style.Gap(7), style.Align(style.Center)).Children(func() {
+				ui.Show(func() bool { changes.Get(); return state.HistorySummaries }, func() {
+					s.renderWorkspaceHistoryPagingControls(p, state, key+"-commit-picker")
+				}, func() { ui.Spacer() })
+				done := ui.ButtonBase().Key(key+"-commit-picker-done").Style(
+					style.Height(30), style.Padding(0, 13), style.Radius(8), style.Hover(style.Background(p.soft)),
+				).Label("完成").FocusRing(true)
+				done.Children(func() { label("完成", 11, p.blue).Style(style.NoWrap(true)) })
+				done.OnClick(func() { setOpen(false) })
+			})
+		})
+	}, ui.Placement{Side: ui.SideBottom, Offset: 4, EdgeMargin: 10})
+}
+
+func (s *app) renderWorkspaceReviewCommitPickerList(p palette, state *workspaceHistoryState, key string) {
+	changes := state.historyChanges()
+	ui.Show(func() bool { changes.Get(); return len(state.Commits) > 0 }, func() {
+		if state.CommitPickerScroll == nil {
+			state.CommitPickerScroll = ui.NewScrollState()
+		}
+		list := ui.List(func() []domain.WorkspaceGitCommit {
+			changes.Get()
+			return state.Commits
+		}, workspaceHistoryCommitKey, func(commit domain.WorkspaceGitCommit, _ ui.ListRow) {
+			s.renderWorkspaceReviewCommitOption(p, state, key, commit)
+		})
+		list.Element.Key(key+"-commit-picker-list").
+			Style(style.Grow(1), style.MinHeight(0), style.Padding(3), style.Gap(3)).
+			TrackScroll(state.CommitPickerScroll).
+			FocusGroup(ui.Vertical).Role(ui.RoleMenu).Label("提交范围列表")
+		state.CommitPickerList = list
+	}, func() {
+		ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.MinHeight(0), style.Padding(0, 12), style.Overflow(style.Clip)).Children(func() {
+			ui.Text(func() string {
+				changes.Get()
+				switch {
+				case state.HistoryLoading:
+					return "正在读取提交…"
+				case state.HistoryPageError != "":
+					return "提交历史未完整读取。"
+				default:
+					return "主分支之后没有可选提交。"
+				}
+			}).Style(style.TextColor(p.muted), style.FontSize(11), style.Wrap(true))
 		})
 	})
 }
 
-func (s *app) renderWorkspaceReviewCommitOption(c *ui.Context, p palette, state *workspaceHistoryState, key string, commit domain.WorkspaceGitCommit) {
-	if state.ExpandedCommits == nil {
-		state.ExpandedCommits = make(map[string]bool)
+func (s *app) renderWorkspaceReviewCommitOption(p palette, state *workspaceHistoryState, key string, commit domain.WorkspaceGitCommit) {
+	changes := state.historyChanges()
+	selected := func() bool { changes.Get(); return containsString(state.CommitHashes, commit.FullHash) }
+	expanded := func() bool { changes.Get(); return state.ExpandedCommits[commit.FullHash] }
+	message := func() string {
+		changes.Get()
+		text, _ := state.historyCommitText(commit)
+		return strings.TrimSpace(text)
 	}
-	selected := containsString(state.CommitHashes, commit.FullHash)
+	notice := func() string { changes.Get(); _, text := state.historyCommitText(commit); return text }
+	displayMessage := func() string {
+		if expanded() {
+			return message()
+		}
+		return strings.TrimSpace(strings.SplitN(message(), "\n", 2)[0])
+	}
+	rowMinHeight := func() float32 {
+		if expanded() {
+			return 72
+		}
+		return workspaceReviewCommitRowHeight
+	}
 	rowKey := key + "-commit-" + commit.FullHash
-	expanded := state.ExpandedCommits[commit.FullHash]
-	message, notice := state.historyCommitText(commit)
-	message = strings.TrimSpace(message)
-	displayMessage := message
-	if !expanded {
-		displayMessage = strings.TrimSpace(strings.SplitN(message, "\n", 2)[0])
-	}
-	rowMinHeight := workspaceReviewCommitRowHeight
-	if expanded {
-		rowMinHeight = 72
-	}
-	ui.Row(c).FillWidth().MinHeight(rowMinHeight).Shrink(0).Gap(5).AlignItems(ui.Center).Children(func() {
-		button := ui.ButtonBase(c.Key(rowKey)).Grow(1).MinWidth(0).FillHeight().Row().Padding(6, 8).Gap(8).Radius(8).
-			Role(ui.RoleMenuItemCheckBox).Label(commit.ShortHash + " " + message).Checked(selected).FocusRing(true)
-		if selected {
-			button.Background(p.selected)
-		} else if button.Hovered() {
-			button.Background(p.soft)
-		}
+	ui.Row().Style(style.Width(style.Fill), style.MinHeight(rowMinHeight), style.NoShrink(true), style.Gap(5), style.Align(style.Center)).Children(func() {
+		button := ui.ButtonBase().Key(rowKey).Style(
+			style.Grow(1), style.MinWidth(0), style.MinHeight(rowMinHeight), style.Direction(style.Horizontal), style.Align(style.Center),
+			style.Padding(6, 8), style.Gap(8), style.Radius(8), style.Hover(style.Background(p.soft)),
+			style.When(selected, style.Background(p.selected)),
+		).Role(ui.RoleMenuItemCheckBox).Label(func() string { return commit.ShortHash + " " + message() }).Checked(selected).FocusRing(true)
 		button.Children(func() {
-			if selected {
-				icon(c, "check", 15, p.blue)
-			} else {
-				ui.Box(c).Width(14).Height(14).Shrink(0).Border(1, p.line).Radius(3)
-			}
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					label(c, firstNonEmpty(commit.ShortHash, shortCommitID(commit.FullHash)), 10, p.blue).FontWeight(600).NoWrap().Tooltip(commit.FullHash)
+			ui.Show(selected, func() { icon("check", 15, p.blue) }, func() {
+				ui.Box().Style(style.Width(14), style.Height(14), style.NoShrink(true), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(3))
+			})
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
+					label(firstNonEmpty(commit.ShortHash, shortCommitID(commit.FullHash)), 10, p.blue).Style(style.FontWeight(600), style.NoWrap(true)).Tooltip(commit.FullHash)
 					if !commit.CommittedAt.IsZero() {
-						label(c, commit.CommittedAt.Local().Format("2006-01-02 15:04"), 9, p.muted).NoWrap()
+						label(commit.CommittedAt.Local().Format("2006-01-02 15:04"), 9, p.muted).Style(style.NoWrap(true))
 					}
 				})
-				messageLabel := label(c, displayMessage, 10, p.text).FillWidth().Tooltip(message)
-				if expanded {
-					messageLabel.Wrap()
-				} else {
-					messageLabel.SingleLine()
-				}
-				if notice != "" {
-					label(c, notice, 10, p.amber).Wrap()
-				}
+				ui.Text(displayMessage).Style(style.Width(style.Fill), style.TextColor(p.text), style.FontSize(10),
+					style.Wrap(expanded), style.SingleLine(func() bool { return !expanded() })).Tooltip(message)
+				ui.Show(func() bool { return notice() != "" }, func() {
+					ui.Text(notice).Style(style.FontSize(10), style.TextColor(p.amber), style.Wrap(true))
+				})
 			})
 		})
-		if button.Clicked() {
-			s.selectWorkspaceReviewCommit(state, commit.FullHash)
-		}
-		if strings.Contains(message, "\n") || len(message) > 96 || state.HistorySummaries {
-			expandText := "展开"
-			if expanded {
-				expandText = "收起"
-			}
-			more := ui.ButtonBase(c.Key(rowKey + "-expand")).Width(44).Height(28).Radius(7).Label(expandText).Tooltip(expandText)
-			if more.Hovered() {
-				more.Background(p.soft)
-			}
-			more.Children(func() { label(c, expandText, 9, p.blue).NoWrap() })
-			if more.Clicked() {
-				state.ExpandedCommits[commit.FullHash] = !expanded
-				if !expanded {
-					s.readWorkspaceCommitMessage(state, commit.FullHash)
+		button.OnClick(func() { s.selectWorkspaceReviewCommit(state, commit.FullHash) })
+		ui.Show(func() bool { return strings.Contains(message(), "\n") || len(message()) > 96 || state.HistorySummaries }, func() {
+			expandText := func() string {
+				if expanded() {
+					return "收起"
 				}
+				return "展开"
 			}
-		}
+			more := ui.ButtonBase().Key(rowKey+"-expand").
+				Style(style.Width(44), style.Height(28), style.Radius(7), style.Hover(style.Background(p.soft))).
+				Label(expandText).Tooltip(expandText)
+			more.Children(func() { ui.Text(expandText).Style(style.FontSize(9), style.TextColor(p.blue), style.NoWrap(true)) })
+			more.OnClick(func() { s.toggleWorkspaceCommitMessage(state, commit.FullHash) })
+		})
 	})
 }
 
-func (s *app) renderWorkspaceReviewFileList(c *ui.Context, p palette, state *workspaceHistoryState, key string) {
-	state.PrefetchFrameVisible = state.PrefetchFrameVisible[:0]
-	if state.PrefetchFrameVisible == nil {
-		state.PrefetchFrameVisible = make([]workspace.CompareChange, 0, 16)
-	}
-	if state.FileSelected == nil {
-		defer func() { s.updateWorkspaceReviewPrefetch(state, state.PrefetchFrameVisible) }()
-	}
-	if state.LeftCollapsed {
-		ui.Column(c).FillWidth().MinHeight(0).AlignItems(ui.Center).Padding(3).Children(func() {
-			if iconButton(c, key+"-expand-left", "arrow", "展开文件列表", p).Clicked() {
+func (s *app) renderWorkspaceReviewFileList(p palette, state *workspaceHistoryState, key string) {
+	changes := state.historyChanges()
+	ui.Show(func() bool { changes.Get(); return state.LeftCollapsed }, func() {
+		ui.Column().Style(style.Width(style.Fill), style.MinHeight(0), style.Align(style.Center), style.Padding(3)).Children(func() {
+			iconButton(key+"-expand-left", "arrow", "展开文件列表", p).OnClick(func() {
 				state.LeftCollapsed = false
-			}
-		})
-		return
-	}
-	navigation := workspaceReviewNavigation(state)
-	ui.Column(c).Fill().MinHeight(0).Children(func() {
-		ui.Row(c).FillWidth().Height(38).Shrink(0).Padding(0, 9).Gap(5).AlignItems(ui.Center).Children(func() {
-			label(c, "变更文件", 12, p.text).FontWeight(600).Grow(1).MinWidth(0).SingleLine()
-			label(c, fmt.Sprintf("%d / %d", len(navigation.filteredFiles), len(navigation.files)), 10, p.muted).NoWrap().Tooltip("匹配文件数 / 全部变更文件数")
-			if state.FileView == "flat" {
-				label(c, "路径", 10, p.muted).NoWrap()
-			} else {
-				label(c, "目录", 10, p.muted).NoWrap()
-			}
-			if iconButton(c, key+"-collapse-left", "chevron-left", "收起文件列表", p).Clicked() {
-				state.LeftCollapsed = true
-			}
-		})
-		ui.Divider(c)
-		ui.Row(c).FillWidth().MinWidth(0).Height(42).Shrink(0).Padding(5, 7).Gap(3).AlignItems(ui.Center).Children(func() {
-			input := ui.TextInput(c.Key(key+"-file-filter"), &navigation.Query).Grow(1).MinWidth(0).Height(30).
-				Placeholder("筛选文件或路径").Label("筛选文件").Tooltip("按文件名或相对路径筛选；空格分隔关键词，可匹配重命名前的路径")
-			if navigation.Query != "" {
-				input.OnShortcut(0, ui.KeyEscape, func() { navigation.Query = "" })
-			}
-			if navigation.Query != "" && iconButton(c, key+"-clear-file-filter", "close", "清除文件筛选", p).Clicked() {
-				navigation.Query = ""
-			}
-		})
-		if state.FilesLoading && len(state.Files) == 0 {
-			ui.Column(c).Grow(1).FillWidth().Center().Children(func() { label(c, "正在读取文件…", 11, p.muted) })
-			return
-		}
-		if state.CompareMode == workspaceReviewCommits && len(state.CommitHashes) == 0 {
-			ui.Column(c).Grow(1).FillWidth().Center().Padding(16).Children(func() { label(c, "选择提交范围后查看变更。", 11, p.muted).Wrap() })
-			return
-		}
-		if len(state.Files) == 0 {
-			message := "没有差异文件。"
-			if state.CompareMode == workspaceReviewCommits && state.FilesLoading {
-				message = "正在整理所选提交的差异…"
-			}
-			ui.Column(c).Grow(1).FillWidth().Center().Padding(16).Children(func() { label(c, message, 11, p.muted).Wrap() })
-			return
-		}
-		if len(navigation.filteredFiles) == 0 {
-			ui.Column(c).Grow(1).FillWidth().Center().Padding(16).Children(func() {
-				label(c, "没有匹配的文件。", 11, p.muted).Wrap()
-				label(c, "清除筛选后查看全部变更。", 10, p.muted).Wrap()
+				state.publishHistoryView()
 			})
-			return
-		}
-		rows := navigation.rows(state)
-		listState, scroll, suffix := navigation.listState(state)
-		listState.Key = func(index int) any { return rows[index].Key }
-		list := ui.List(c.Key(key+"-files-"+suffix), listState, len(rows), func(index int) {
-			row := rows[index]
-			if row.Directory != nil {
-				s.renderWorkspaceReviewDirectoryRow(c, p, state, key, navigation, row)
-			} else {
-				s.renderWorkspaceReviewFileRow(c, p, state, key, row.File, row.Depth)
-			}
-		}).Grow(1).MinWidth(0).MinHeight(0).TrackScroll(scroll).Padding(5).Gap(2)
-		state.PrefetchViewport = list.Bounds()
-		first, last := listState.Visible()
-		for index := max(0, first); index <= last && index < len(rows) && len(state.PrefetchFrameVisible) < 16; index++ {
-			if rows[index].Directory == nil {
-				state.PrefetchFrameVisible = append(state.PrefetchFrameVisible, rows[index].File)
-			}
-		}
+		})
+	}, func() {
+		navigation := workspaceReviewNavigation(state)
+		filter := navigation.query()
+		ui.Watch(filter.Get, func(query, _ string) { navigation.setQuery(state, query) })
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.MinHeight(0)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Height(38), style.NoShrink(true), style.Padding(0, 9), style.Gap(5), style.Align(style.Center)).Children(func() {
+				label("变更文件", 12, p.text).Style(style.FontWeight(600), style.Grow(1), style.MinWidth(0), style.SingleLine(true))
+				ui.Text(func() string {
+					changes.Get()
+					navigation := workspaceReviewNavigation(state)
+					return fmt.Sprintf("%d / %d", len(navigation.filteredFiles), len(navigation.files))
+				}).Style(style.FontSize(10), style.TextColor(p.muted), style.NoWrap(true)).Tooltip("匹配文件数 / 全部变更文件数")
+				ui.Text(func() string {
+					changes.Get()
+					if state.FileView == "flat" {
+						return "路径"
+					}
+					return "目录"
+				}).Style(style.FontSize(10), style.TextColor(p.muted), style.NoWrap(true))
+				iconButton(key+"-collapse-left", "chevron-left", "收起文件列表", p).OnClick(func() {
+					state.LeftCollapsed = true
+					state.publishHistoryView()
+				})
+			})
+			ui.Divider()
+			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Height(42), style.NoShrink(true), style.Padding(5, 7), style.Gap(3), style.Align(style.Center)).Children(func() {
+				ui.TextInput(filter).Placeholder("筛选文件或路径").Key(key+"-file-filter").
+					Style(style.Grow(1), style.MinWidth(0), style.Height(30)).
+					Label("筛选文件").Tooltip("按文件名或相对路径筛选；空格分隔关键词，可匹配重命名前的路径")
+				ui.Show(func() bool { return filter.Get() != "" }, func() {
+					iconButton(key+"-clear-file-filter", "close", "清除文件筛选", p).OnClick(func() { navigation.setQuery(state, "") })
+				})
+			})
+			s.renderWorkspaceReviewNavigationRows(p, state, key)
+		})
 	})
 }
 
-func (s *app) renderWorkspaceReviewDirectoryRow(c *ui.Context, p palette, state *workspaceHistoryState, key string, navigation *workspaceReviewFileNavigation, row workspaceReviewNavigationRow) {
-	button := ui.ButtonBase(c.Key(key+"-dir-"+row.Directory.Path)).FillWidth().MinWidth(0).Row().Height(28).Padding(3, 7+float32(row.Depth)*12).Gap(7).Radius(6).
-		Label(row.Name).Tooltip(row.Directory.Path).FocusRing(true)
-	if button.Hovered() {
-		button.Background(p.surface)
+func (s *app) renderWorkspaceReviewNavigationRows(p palette, state *workspaceHistoryState, key string) {
+	c := ui.Current()
+	changes := state.historyChanges()
+	type projection struct {
+		scroll *ui.ScrollState
+		suffix string
+		status string
 	}
+	ui.DynamicOn(func() projection {
+		changes.Get()
+		navigation := workspaceReviewNavigation(state)
+		switch {
+		case state.FilesLoading && len(state.Files) == 0:
+			return projection{status: "正在读取文件…"}
+		case state.CompareMode == workspaceReviewCommits && len(state.CommitHashes) == 0:
+			return projection{status: "选择提交范围后查看变更。"}
+		case len(state.Files) == 0:
+			return projection{status: "没有差异文件。"}
+		case len(navigation.filteredFiles) == 0:
+			return projection{status: "没有匹配的文件。"}
+		default:
+			scroll, suffix := navigation.scrollState(state)
+			return projection{scroll: scroll, suffix: suffix}
+		}
+	}, func(view projection) {
+		if view.status != "" {
+			state.PrefetchFrameVisible = nil
+			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(16)).Children(func() {
+				label(view.status, 11, p.muted).Style(style.Wrap(true))
+				if view.status == "没有匹配的文件。" {
+					label("清除筛选后查看全部变更。", 10, p.muted).Style(style.Wrap(true))
+				}
+			})
+			return
+		}
+		rows := func() []workspaceReviewNavigationRow {
+			changes.Get()
+			return workspaceReviewNavigation(state).rows(state)
+		}
+		list := ui.List(rows, func(row workspaceReviewNavigationRow) string { return row.Key }, func(row workspaceReviewNavigationRow, _ ui.ListRow) {
+			navigation := workspaceReviewNavigation(state)
+			if row.Directory != nil {
+				s.renderWorkspaceReviewDirectoryRow(p, state, key, navigation, row)
+			} else {
+				s.renderWorkspaceReviewFileRow(p, state, key, row.File, row.Depth)
+			}
+		})
+		list.Element.Key(key+"-files-"+view.suffix).
+			Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(5), style.Gap(2)).
+			TrackScroll(view.scroll).Label("变更文件列表").DrawOver(func(_ *ui.Painter, viewport ui.Rect) {
+			if viewport.W <= 0 || viewport.H <= 0 {
+				return
+			}
+			state.PrefetchViewport = viewport
+			first, last := list.Visible()
+			var visible [16]workspace.CompareChange
+			rowData, count := rows(), 0
+			for index := max(0, first); index <= last && index < len(rowData) && count < len(visible); index++ {
+				if rowData[index].Directory == nil {
+					visible[count] = rowData[index].File
+					count++
+				}
+			}
+			if slices.Equal(state.PrefetchFrameVisible, visible[:count]) {
+				return
+			}
+			state.PrefetchFrameVisible = append(state.PrefetchFrameVisible[:0], visible[:count]...)
+			if state.FileSelected == nil {
+				c.Post(func() { s.updateWorkspaceReviewPrefetch(state, state.PrefetchFrameVisible) })
+			}
+		})
+	})
+}
+
+func (s *app) renderWorkspaceReviewDirectoryRow(p palette, state *workspaceHistoryState, key string, navigation *workspaceReviewFileNavigation, row workspaceReviewNavigationRow) {
+	button := ui.ButtonBase().Key(key+"-dir-"+row.Directory.Path).Style(
+		style.Width(style.Fill), style.MinWidth(0), style.Direction(style.Horizontal), style.Height(28),
+		style.Padding(3, 7+float32(row.Depth)*12), style.Gap(7), style.Radius(6), style.Hover(style.Background(p.surface)),
+	).Label(row.Name).Tooltip(row.Directory.Path).FocusRing(true)
 	button.Children(func() {
 		iconName := "arrow"
 		if row.Expanded {
 			iconName = "chevron"
 		}
-		icon(c, iconName, 12, p.muted)
-		icon(c, "folder", 15, p.blue)
-		label(c, row.Name, 10, p.text).Grow(1).MinWidth(0).SingleLine().Tooltip(row.Directory.Path)
+		icon(iconName, 12, p.muted)
+		icon("folder", 15, p.blue)
+		label(row.Name, 10, p.text).Style(style.Grow(1), style.MinWidth(0), style.SingleLine(true)).Tooltip(row.Directory.Path)
 	})
-	if button.Clicked() {
+	button.OnClick(func() {
 		navigation.toggleDirectory(state, row)
-	}
+		state.publishHistoryView()
+	})
 }
 
-func (s *app) renderWorkspaceReviewFileRow(c *ui.Context, p palette, state *workspaceHistoryState, key string, file workspace.CompareChange, depth int) {
-	selected := file.Path == state.SelectedPath && file.OldPath == state.SelectedOldPath && file.Kind == string(state.SelectedKind)
+func (s *app) renderWorkspaceReviewFileRow(p palette, state *workspaceHistoryState, key string, file workspace.CompareChange, depth int) {
+	changes := state.historyChanges()
+	selected := func() bool {
+		changes.Get()
+		return file.Path == state.SelectedPath && file.OldPath == state.SelectedOldPath && file.Kind == string(state.SelectedKind)
+	}
 	display := workspaceReviewBaseName(file.Path)
 	tooltip := file.Path
 	if file.OldPath != "" && file.OldPath != file.Path {
@@ -621,38 +768,41 @@ func (s *app) renderWorkspaceReviewFileRow(c *ui.Context, p palette, state *work
 	kind := workspaceGitChangeKind(file.Kind)
 	tooltip = workspaceChangeKindLabel(kind) + "：" + tooltip
 	image, color := workspaceReviewFileStyle(kind, p)
-	button := ui.ButtonBase(c.Key(key+"-file-"+file.Kind+"-"+file.OldPath+"-"+file.Path)).FillWidth().MinWidth(0).Row().Height(30).Padding(5, 7+float32(depth)*12).Gap(7).Radius(7).Label(tooltip).Tooltip(tooltip).FocusRing(true)
+	height := float32(30)
 	if state.FileView == "flat" {
-		button.Height(44)
+		height = 44
 	}
-	if selected {
-		button.Background(p.selected)
-	} else if button.Hovered() {
-		button.Background(p.surface)
-	}
+	button := ui.ButtonBase().Key(key+"-file-"+file.Kind+"-"+file.OldPath+"-"+file.Path).Style(
+		style.Width(style.Fill), style.MinWidth(0), style.Direction(style.Horizontal), style.Height(height),
+		style.Padding(5, 7+float32(depth)*12), style.Gap(7), style.Radius(7),
+		style.Hover(style.Background(p.surface)), style.When(selected, style.Background(p.selected)),
+	).Label(tooltip).Tooltip(tooltip).FocusRing(true)
 	button.Children(func() {
-		icon(c, image, 13, color)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			label(c, display, 10, color).FillWidth().MinWidth(0).SingleLine().Tooltip(tooltip)
+		icon(image, 13, color)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(2)).Children(func() {
+			label(display, 10, color).Style(style.Width(style.Fill), style.MinWidth(0), style.SingleLine(true)).Tooltip(tooltip)
 			if state.FileView == "flat" {
 				parent := workspaceReviewParentPath(file.Path)
 				if file.OldPath != "" && file.OldPath != file.Path {
 					parent = workspaceReviewParentPath(file.OldPath) + " → " + parent
 				}
-				label(c, parent, 9, p.muted).FillWidth().MinWidth(0).SingleLine().Tooltip(tooltip)
+				label(parent, 9, p.muted).Style(style.Width(style.Fill), style.MinWidth(0), style.SingleLine(true)).Tooltip(tooltip)
 			}
 		})
 	})
-	if button.Clicked() && !selected {
+	button.OnClick(func() {
+		if selected() {
+			return
+		}
 		if state.FileSelected != nil {
 			state.FileSelected(file)
 		} else {
 			s.selectWorkspaceReviewFile(state, file)
 		}
-	}
+	})
 }
 
-func workspaceReviewFileStyle(kind domain.WorkspaceGitFileChangeKind, p palette) (string, ui.Color) {
+func workspaceReviewFileStyle(kind domain.WorkspaceGitFileChangeKind, p palette) (string, style.Color) {
 	switch kind {
 	case domain.WorkspaceGitAdded, domain.WorkspaceGitUntracked:
 		return "file", p.green
@@ -675,52 +825,89 @@ func workspaceGitChangeKind(kind string) domain.WorkspaceGitFileChangeKind {
 	return domain.WorkspaceGitFileChangeKind(kind)
 }
 
-func (s *app) renderWorkspaceReviewPreview(c *ui.Context, p palette, state *workspaceHistoryState, key string) {
-	panel := ui.Column(c.Key(key + "-file-preview")).Fill().MinWidth(0).MinHeight(0).Gap(0)
-	width := panel.Bounds().W
-	if width <= 0 {
-		width, _ = c.Size()
-		c.Invalidate()
+func (s *app) renderWorkspaceReviewPreview(p palette, state *workspaceHistoryState, key string, availableWidths ...func() float32) {
+	c := ui.Current()
+	changes := state.historyChanges()
+	panel := ui.Column().Key(key+"-file-preview").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0))
+	measured := panel.Size()
+	inline := func() bool {
+		if len(availableWidths) > 0 {
+			return availableWidths[0]() >= 760
+		}
+		width := measured.Get().Width
+		if width <= 0 {
+			width = c.Size().Get().Width
+		}
+		return width >= 760
 	}
-	inlineChoices := width >= 760 && state.Preview != nil && !state.PreviewLoading
+	type selection struct {
+		path, oldPath string
+		kind          domain.WorkspaceGitFileChangeKind
+	}
 	panel.Children(func() {
-		ui.Row(c).FillWidth().Height(28).Shrink(0).MinWidth(0).Gap(8).AlignItems(ui.Center).Label("文件差异信息栏").Children(func() {
-			if state.SelectedPath == "" {
-				label(c, "选择文件查看变更", 12, p.muted).Grow(1)
+		ui.Row().Style(style.Width(style.Fill), style.Height(28), style.NoShrink(true), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Label("文件差异信息栏").Children(func() {
+			ui.DynamicOn(func() selection {
+				changes.Get()
+				return selection{state.SelectedPath, state.SelectedOldPath, state.SelectedKind}
+			}, func(file selection) {
+				if file.path == "" {
+					label("选择文件查看变更", 12, p.muted).Style(style.Grow(1))
+					return
+				}
+				path := file.path
+				if file.oldPath != "" && file.oldPath != file.path {
+					path = file.oldPath + " → " + file.path
+				}
+				filename := file.path[strings.LastIndexAny(file.path, "/\\")+1:]
+				label(path, 12, p.text).Style(style.Grow(1), style.MinWidth(0), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…/"+filename), style.Overflow(style.Clip)).Tooltip(path)
+				label(workspaceChangeKindLabel(file.kind), 10, p.muted).Style(style.NoWrap(true), style.NoShrink(true))
+			})
+			ui.DynamicOn(func() *workspace.WorkspaceGitFilePreview {
+				changes.Get()
+				if !inline() || state.PreviewLoading || state.SelectedPath == "" {
+					return nil
+				}
+				return state.Preview
+			}, func(preview *workspace.WorkspaceGitFilePreview) {
+				if preview != nil {
+					s.renderWorkspacePreviewChoices(p, state, preview, true)
+				}
+			})
+		})
+		ui.Divider()
+		type bodyState struct {
+			message string
+			preview *workspace.WorkspaceGitFilePreview
+		}
+		ui.DynamicOn(func() bodyState {
+			changes.Get()
+			switch {
+			case state.PreviewLoading:
+				return bodyState{message: "正在读取 Diff…"}
+			case state.Preview != nil:
+				return bodyState{preview: state.Preview}
+			case state.SelectedPath != "" && state.Error == "":
+				return bodyState{message: "等待差异结果…"}
+			default:
+				return bodyState{message: "选择左侧文件查看变更"}
+			}
+		}, func(body bodyState) {
+			if body.preview == nil {
+				ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					label(body.message, 12, p.muted)
+				})
 				return
 			}
-			path := state.SelectedPath
-			if state.SelectedOldPath != "" && state.SelectedOldPath != state.SelectedPath {
-				path = state.SelectedOldPath + " → " + state.SelectedPath
-			}
-			filename := state.SelectedPath[strings.LastIndexAny(state.SelectedPath, "/\\")+1:]
-			label(c, path, 12, p.text).Grow(1).MinWidth(0).FontWeight(600).SingleLine().Ellipsis("…/" + filename).Clip().Tooltip(path)
-			label(c, workspaceChangeKindLabel(state.SelectedKind), 10, p.muted).NoWrap().Shrink(0)
-			if inlineChoices {
-				s.renderWorkspacePreviewChoices(c, p, state, state.Preview, true)
-			}
-		})
-		ui.Divider(c)
-		if state.PreviewLoading {
-			ui.Column(c).Grow(1).FillWidth().Center().Children(func() { label(c, "正在读取 Diff…", 12, p.muted) })
-			return
-		}
-		if state.Preview != nil {
-			preview, started := state.Preview, state.PreviewStartedAt
-			ui.Column(c).Grow(1).FillWidth().MinWidth(0).MinHeight(0).DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
+			preview, started := body.preview, state.PreviewStartedAt
+			ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0)).DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
 				if bounds.W > 0 && bounds.H > 0 && !state.PreviewFirstFrame && !started.IsZero() && state.Preview == preview && state.PreviewStartedAt.Equal(started) {
-					// DrawOver runs after the preview's children have produced their
-					// paint commands. GPU presentation remains owned by the platform.
 					slog.Default().Debug("workspace git review", "phase", "first_paint", "duration_ms", float64(time.Since(started).Microseconds())/1000)
 					state.PreviewFirstFrame = true
 				}
-			}).Children(func() { s.renderWorkspaceFilePreviewBody(c, p, state, preview, !inlineChoices) })
-			return
-		}
-		if state.SelectedPath != "" && state.Error == "" {
-			ui.Column(c).Grow(1).FillWidth().Center().Children(func() { label(c, "等待差异结果…", 11, p.muted) })
-			return
-		}
-		ui.Column(c).Grow(1).FillWidth().Center().Children(func() { label(c, "选择左侧文件查看变更", 12, p.muted) })
+			}).Children(func() {
+				ui.Show(func() bool { return !inline() }, func() { s.renderWorkspacePreviewChoices(p, state, preview, false) })
+				s.renderWorkspaceFilePreviewBody(p, state, preview, false)
+			})
+		})
 	})
 }

@@ -5,12 +5,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -53,6 +55,7 @@ func taskAppendNewState(t task, mode string) *taskAppendUIState {
 }
 
 func (s *app) openTaskAppendServices(t task) {
+	defer s.refreshDesktop()
 	if t.id == "" || t.archived {
 		return
 	}
@@ -84,6 +87,7 @@ func (s *app) openTaskAppendServices(t task) {
 }
 
 func (s *app) openTaskAppendModules(t task, serviceID string) {
+	defer s.refreshDesktop()
 	if t.id == "" || t.archived {
 		return
 	}
@@ -380,6 +384,7 @@ func (s *app) taskAppendRequest() (map[string]any, string, error) {
 
 func (s *app) taskAppendModuleSelections(state *taskAppendUIState, serviceID string) ([]workspace.TaskModuleSelection, error) {
 	selections := make([]workspace.TaskModuleSelection, 0, len(state.moduleOrder[serviceID]))
+	remote := s.taskModuleSoleRemote(state.services[serviceID].RepositoryID, state.moduleOrder[serviceID], state.moduleData[serviceID])
 	for _, id := range state.moduleOrder[serviceID] {
 		draft := state.moduleData[serviceID][id]
 		if draft == nil {
@@ -388,11 +393,12 @@ func (s *app) taskAppendModuleSelections(state *taskAppendUIState, serviceID str
 		if strings.TrimSpace(draft.Name) == "" {
 			return nil, fmt.Errorf("模块名不能为空")
 		}
-		ref, err := domain.ParseRemoteBranchRef(strings.TrimSpace(draft.BaseRef))
+		baseRef, baseRemote := draft.baseSelection(remote)
+		ref, err := domain.ParseRemoteBranchRef(baseRef)
 		if err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(draft.BaseRemote) == "" || ref.Remote != strings.TrimSpace(draft.BaseRemote) {
+		if baseRemote == "" || ref.Remote != baseRemote {
 			return nil, fmt.Errorf("模块主分支远程与引用不一致：%s", draft.BaseRef)
 		}
 		if draft.Strategy != domain.WorkspaceStandardWorktree && draft.Strategy != domain.WorkspaceIndependentClone {
@@ -407,7 +413,7 @@ func (s *app) taskAppendModuleSelections(state *taskAppendUIState, serviceID str
 		}
 		selections = append(selections, workspace.TaskModuleSelection{
 			ID: draft.ID, Name: strings.TrimSpace(draft.Name), Strategy: draft.Strategy,
-			BaseRef: strings.TrimSpace(draft.BaseRef), BaseRemote: strings.TrimSpace(draft.BaseRemote),
+			BaseRef: baseRef, BaseRemote: baseRemote,
 			TargetBranch: targetBranch, Source: draft.Source,
 			TagEnabled: draft.TagEnabled, TagMode: draft.TagMode, TagTargetRef: strings.TrimSpace(draft.TagTargetRef),
 			TagMessagePrefix: draft.TagMessagePrefix,
@@ -594,167 +600,259 @@ func (s *app) retryFailedTaskServices(t task, serviceIDs []string) {
 	s.act("task.services-retry", t.id, "", "", "", "", payload)
 }
 
-func (s *app) renderTaskAppendDialog(c *ui.Context, p palette) bool {
+func (s *app) taskAppendOwnerCurrent(state *taskAppendUIState) bool {
+	if s.workspaceUnit.state.workspaceAppend != state || !state.open {
+		return false
+	}
+	t := s.taskUnit.taskByID(state.taskID)
+	return t.id != "" && !t.archived && t.updated == state.taskUpdated && t.path == state.taskPath &&
+		t.branch == state.taskBranch && s.taskUnit.currentTask().id == state.taskID
+}
+
+func (s *app) closeTaskAppend(state *taskAppendUIState) {
+	state.open = false
+	if state.pending {
+		return
+	}
+	state.clearRemoteCheck()
+	cancelTaskAppendRepositoryChoices(state)
+	if s.workspaceUnit.state.workspaceAppend == state {
+		s.workspaceUnit.state.workspaceAppend = nil
+	}
+}
+
+func (s *app) renderTaskAppendDialog(p palette) bool {
 	state := s.workspaceUnit.state.workspaceAppend
 	if state == nil || !state.open {
 		return false
 	}
-	if check := state.remoteCheck; check != nil && (check.home != s.snapshot.Home || check.configJSON != s.snapshot.ConfigJSON) {
-		state.clearRemoteCheck()
+	c := ui.Current()
+	size := c.Size()
+	changed := s.desktopState().changes
+	open := ui.NewSignal(s.taskAppendOwnerCurrent(state))
+	close := func() {
+		if state.pending || s.workspaceUnit.state.workspaceAppend != state {
+			return
+		}
+		s.closeTaskAppend(state)
+		open.Set(false)
+		s.refreshDesktop()
 	}
-	t := s.taskUnit.taskByID(state.taskID)
-	if t.id == "" || t.archived || t.updated != state.taskUpdated || t.path != state.taskPath || t.branch != state.taskBranch || s.taskUnit.currentTask().id != state.taskID {
-		state.open = false
-		state.inlineError = "任务状态已变化，请重新打开添加表单。"
-		if !state.pending {
+	ui.Watch(func() taskAppendDialogScope {
+		changed.Get()
+		return taskAppendDialogScope{s.taskAppendOwnerCurrent(state), s.snapshot.Home, s.snapshot.ConfigJSON}
+	}, func(scope, _ taskAppendDialogScope) {
+		if s.workspaceUnit.state.workspaceAppend != state {
+			return
+		}
+		if !scope.current {
+			state.inlineError = "任务状态已变化，请重新打开添加表单。"
+			s.closeTaskAppend(state)
+			open.Set(false)
+			c.Post(s.refreshDesktop)
+		} else if check := state.remoteCheck; check != nil && (check.home != scope.home || check.configJSON != scope.config) {
 			state.clearRemoteCheck()
-			cancelTaskAppendRepositoryChoices(state)
-			s.workspaceUnit.state.workspaceAppend = nil
+			c.Post(s.refreshDesktop)
+		}
+	})
+	ui.Watch(func() bool {
+		changed.Get()
+		if state.pending || state.previewSignature == "" || !s.taskAppendOwnerCurrent(state) {
 			return false
 		}
-	}
-	open := state.open
-	ui.DialogBase(c.Key("task-append-dialog"), &open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.32))
-		width, height := c.Size()
-		panel.Width(min(1120, width-24)).MaxHeight(min(900, height-24)).Padding(16).Gap(10).Background(p.surface).Border(1, p.line).Radius(18)
-		panel.Children(func() {
-			title := "添加服务"
-			if state.mode == "modules" {
-				title = "为服务添加模块"
-			}
-			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Shrink(0).Children(func() {
-				label(c, title, 20, p.text).FontWeight(600).Grow(1).SingleLine()
-				label(c, "沿用任务分支", 11, p.muted).SingleLine().Tooltip("新增工作区沿用任务分支：" + state.taskBranch)
+		_, signature, err := s.taskAppendRequest()
+		return err != nil || signature != state.previewSignature
+	}, func(stale, _ bool) {
+		if stale {
+			s.invalidateTaskAppendPreview("表单内容已变化，请重新预检。")
+			c.Post(s.refreshDesktop)
+		}
+	})
+	ui.DialogBaseDismiss(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.32)))
+		panel.Key("task-append-dialog").Style(
+			style.Width(func() style.Length { return style.Px(max(1, min(1120, size.Get().Width-24))) }),
+			style.MaxHeight(func() style.Length { return style.Px(max(1, min(900, size.Get().Height-24))) }),
+			style.Padding(16), style.Gap(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(18),
+		)
+		title := "添加服务"
+		if state.mode == "modules" {
+			title = "为服务添加模块"
+		}
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			label(title, 20, p.text).Style(style.FontWeight(600), style.Grow(1), style.SingleLine(true))
+			label("沿用任务分支", 11, p.muted).Style(style.SingleLine(true)).Tooltip("新增工作区沿用任务分支：" + state.taskBranch)
+		})
+		ui.Divider().Style(style.NoShrink(true))
+		ui.Row().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Gap(12), style.Align(style.Stretch)).Children(func() {
+			ui.ScrollView().Style(style.Width(280), style.MinWidth(248), style.MaxWidth(300), style.MinHeight(0), style.Padding(2), style.Gap(8)).Children(func() {
+				if state.mode == "services" {
+					s.renderTaskAppendServices(p, state)
+				} else {
+					s.renderTaskAppendModules(p, state)
+				}
 			})
-			ui.Divider(c).Shrink(0)
-			ui.Row(c).FillWidth().Grow(1).MinHeight(0).Gap(12).AlignItems(ui.Stretch).Children(func() {
-				ui.Scroll(c).Width(280).MinWidth(248).MaxWidth(300).MinHeight(0).Padding(2).Gap(8).Children(func() {
-					if state.mode == "services" {
-						s.renderTaskAppendServices(c, p, state)
-					} else {
-						s.renderTaskAppendModules(c, p, state)
+			ui.ScrollView().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(2), style.Gap(10)).Children(func() {
+				if state.mode == "services" {
+					s.renderTaskAppendServiceConfiguration(p, state)
+				} else {
+					s.renderTaskAppendModuleConfiguration(p, state)
+				}
+				inlineError := func() string { changed.Get(); return state.inlineError }
+				ui.Show(func() bool { return inlineError() != "" }, func() {
+					taskCreationText(inlineError, 11, p.amber).Style(style.Wrap(true))
+				})
+				ui.DynamicOn(func() taskAppendRemoteNotice {
+					changed.Get()
+					check := state.remoteCheck
+					if check == nil {
+						return taskAppendRemoteNotice{}
+					}
+					return taskAppendRemoteNotice{check, check.running, check.cancelRequested, check.message}
+				}, func(notice taskAppendRemoteNotice) {
+					renderTaskAppendRemoteCheck(p, notice.check)
+				})
+				ui.DynamicOn(func() string {
+					changed.Get()
+					return state.previewSignature
+				}, func(signature string) {
+					if signature != "" && len(state.conflicts) > 0 {
+						s.renderTaskAppendConflicts(p, state)
 					}
 				})
-				ui.Scroll(c).Grow(1).MinWidth(0).MinHeight(0).Padding(2).Gap(10).Children(func() {
-					if state.mode == "services" {
-						s.renderTaskAppendServiceConfiguration(c, p, state)
-					} else {
-						s.renderTaskAppendModuleConfiguration(c, p, state)
-					}
-					if state.inlineError != "" {
-						label(c, state.inlineError, 11, p.amber).Wrap()
-					}
-					renderTaskAppendRemoteCheck(c, p, state.remoteCheck)
-					if len(state.conflicts) > 0 {
-						s.renderTaskAppendConflicts(c, p, state)
-					}
-				})
-			})
-			if !state.pending && state.previewSignature != "" {
-				_, signature, signatureErr := s.taskAppendRequest()
-				if signatureErr != nil || signature != state.previewSignature {
-					s.invalidateTaskAppendPreview("表单内容已变化，请重新预检。")
-				}
-			}
-			ui.Row(c).FillWidth().Gap(8).Shrink(0).Wrap().Justify(ui.End).Children(func() {
-				cancel := ui.ButtonBase(c.Key("task-append-cancel")).Height(34).Padding(0, 16).Radius(18).Label("取消").Disabled(state.pending)
-				cancel.Children(func() { label(c, "取消", 12, p.text) })
-				if cancel.Clicked() {
-					open = false
-				}
-				s.renderTaskAppendRemoteCheckButton(c, p, state)
-				if state.previewSignature != "" && len(state.conflicts) > 0 {
-					if taskAppendButton(c, "task-append-back", "返回修改", p, false, s.busy || state.pending) {
-						s.invalidateTaskAppendPreview("")
-						state.inlineError = ""
-					}
-					locked, occupied := taskAppendConflictFlags(state.conflicts)
-					if occupied {
-						s.settingsChoice(c, p, "task-append-shared-ack", "我了解已检出的分支会在多个 Worktree 间共享", state.sharedAck, func() {
-							state.sharedAck = !state.sharedAck
-						})
-					}
-					confirm := ui.ButtonBase(c.Key("task-append-confirm-reuse")).Height(34).Padding(0, 16).Radius(18).Label("确认复用并添加").Disabled(locked || occupied && !state.sharedAck || s.busy || state.pending)
-					confirm.Background(p.blue)
-					confirm.Children(func() { label(c, "确认复用并添加", 12, ui.Hex("#FFFFFF")) })
-					if confirm.Clicked() {
-						keys := make([]workspace.BranchReuseKey, 0, len(state.conflicts))
-						for _, conflict := range state.conflicts {
-							keys = append(keys, conflict.Key)
-						}
-						s.submitTaskAppend(keys)
-					}
-					return
-				}
-				buttonLabel := "检查并添加"
-				if state.pending {
-					buttonLabel = "正在检查…"
-				}
-				if taskAppendButton(c, "task-append-preflight", buttonLabel, p, true, s.busy || state.pending || state.mode == "services" && len(state.selectedServices) == 0) {
-					state.inlineError = ""
-					s.beginTaskAppendPreflight()
-				}
 			})
 		})
-	})
-	state.open = open
-	if !state.open && !state.pending {
-		state.clearRemoteCheck()
-		cancelTaskAppendRepositoryChoices(state)
-		s.workspaceUnit.state.workspaceAppend = nil
-	}
-	if state.pending && !open {
-		state.open = true
-	}
+		s.renderTaskAppendActions(p, state, close)
+	}, close)
 	return true
 }
 
-func taskAppendButton(c *ui.Context, key, text string, p palette, primary, disabled bool) bool {
-	button := ui.ButtonBase(c.Key(key)).Height(34).Padding(0, 16).Radius(18).Label(text).Disabled(disabled)
-	color := p.text
-	if primary {
-		button.Background(p.blue)
-		color = ui.Hex("#FFFFFF")
-	} else {
-		button.Border(1, p.line)
-	}
-	button.Children(func() { label(c, text, 12, color) })
-	return button.Clicked()
+type taskAppendDialogScope struct {
+	current      bool
+	home, config string
 }
 
-func (s *app) renderTaskAppendServices(c *ui.Context, p palette, state *taskAppendUIState) {
-	label(c, "选择服务", 13, p.text).FontWeight(600)
-	ui.TextInput(c.Key("task-append-service-search"), &state.serviceQuery).FillWidth().Height(34).Placeholder("搜索名称、仓库路径或 ID").ReadOnly(state.pending)
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		found := false
-		for _, serviceID := range state.serviceOrder {
-			service := state.services[serviceID]
-			repositoryName, repositoryPath := s.repositoryDetails(service.RepositoryID)
-			if !taskAppendServiceMatches(service, repositoryName+" "+repositoryPath, state.serviceQuery) {
-				continue
+type taskAppendRemoteNotice struct {
+	check             *taskAppendRemoteCheckState
+	running, canceled bool
+	message           string
+}
+
+func (s *app) renderTaskAppendActions(p palette, state *taskAppendUIState, close func()) {
+	changed := s.desktopState().changes
+	busy := func() bool { changed.Get(); return s.busy || state.pending }
+	conflicts := func() bool { changed.Get(); return state.previewSignature != "" && len(state.conflicts) > 0 }
+	ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.NoShrink(true), style.Wrap(true), style.Justify(style.End)).Children(func() {
+		taskAppendButton("task-append-cancel", "取消", p, false, func() bool { changed.Get(); return state.pending }).OnClick(close)
+		s.renderTaskAppendRemoteCheckButton(p, state)
+		ui.Show(conflicts, func() {
+			taskAppendButton("task-append-back", "返回修改", p, false, busy).OnClick(func() {
+				s.invalidateTaskAppendPreview("")
+				s.refreshDesktop()
+			})
+			ui.Show(func() bool {
+				changed.Get()
+				_, occupied := taskAppendConflictFlags(state.conflicts)
+				return occupied
+			}, func() {
+				formChoice(p, "task-append-shared-ack", "我了解已检出的分支会在多个 Worktree 间共享", func() bool {
+					changed.Get()
+					return state.sharedAck
+				}, func() {
+					if !state.pending {
+						state.sharedAck = !state.sharedAck
+						s.refreshDesktop()
+					}
+				})
+			})
+			taskAppendButton("task-append-confirm-reuse", "确认复用并添加", p, true, func() bool {
+				locked, occupied := taskAppendConflictFlags(state.conflicts)
+				return busy() || locked || occupied && !state.sharedAck
+			}).OnClick(func() {
+				keys := make([]workspace.BranchReuseKey, 0, len(state.conflicts))
+				for _, conflict := range state.conflicts {
+					keys = append(keys, conflict.Key)
+				}
+				s.submitTaskAppend(keys)
+				s.refreshDesktop()
+			})
+		}, func() {
+			taskAppendButton("task-append-preflight", func() string {
+				changed.Get()
+				if state.pending {
+					return "正在检查…"
+				}
+				return "检查并添加"
+			}, p, true, func() bool {
+				return busy() || state.mode == "services" && len(state.selectedServices) == 0
+			}).OnClick(func() {
+				state.inlineError = ""
+				s.beginTaskAppendPreflight()
+				s.refreshDesktop()
+			})
+		})
+	})
+}
+
+func taskAppendButton[T ui.StringValue, B ui.BoolValue](key string, text T, p palette, primary bool, disabled B) ui.Element {
+	button := ui.ButtonBase().Key(key).Style(style.Height(34), style.Padding(0, 16), style.Radius(18)).Label(text).Disabled(disabled)
+	color := p.text
+	if primary {
+		button.Style(style.Background(p.blue))
+		color = style.Hex("#FFFFFF")
+	} else {
+		button.Style(style.BorderWidth(1), style.BorderColor(p.line))
+	}
+	button.Children(func() { ui.Text(text).Style(style.FontSize(12), style.TextColor(color)) })
+	return button
+}
+
+func (s *app) renderTaskAppendServices(p palette, state *taskAppendUIState) {
+	changed := s.desktopState().changes
+	pending := func() bool { changed.Get(); return state.pending }
+	label("选择服务", 13, p.text).Style(style.FontWeight(600))
+	query := ui.NewSignal(state.serviceQuery)
+	ui.TextInput(query).Placeholder("搜索名称、仓库路径或 ID").ReadOnly(pending).OnChange(func() {
+		state.serviceQuery = query.Peek()
+	}).Key("task-append-service-search").Style(style.Width(style.Fill), style.Height(34))
+	visible := ui.NewMemoFunc(func() []string {
+		queryText := query.Get()
+		var ids []string
+		for _, id := range state.serviceOrder {
+			service := state.services[id]
+			name, path := s.repositoryDetails(service.RepositoryID)
+			if taskAppendServiceMatches(service, name+" "+path, queryText) {
+				ids = append(ids, id)
 			}
-			found = true
-			selected := state.selectedServices[serviceID]
-			moduleCount := len(service.Modules)
-			serviceName := taskServiceDisplayName(s, service)
-			root := s.repositoryRootPath(service.RepositoryID)
-			detail := fmt.Sprintf("%d 个模块", moduleCount)
-			if root != "" {
+		}
+		return ids
+	}, slices.Equal)
+	ui.Column().Style(style.Width(style.Fill), style.Gap(4)).Children(func() {
+		ui.For(visible, func(id string) string { return id }, func(serviceID string) {
+			service := state.services[serviceID]
+			name := taskServiceDisplayName(s, service)
+			detail := fmt.Sprintf("%d 个模块", len(service.Modules))
+			if root := s.repositoryRootPath(service.RepositoryID); root != "" {
 				detail += " · " + root
 			}
-			renderTaskServiceChoiceRow(c, p, taskServiceChoiceRowProps{
-				key: "task-append-service-" + serviceID, name: serviceName, detail: detail,
-				buttonLabel: "选择或取消服务：" + serviceName,
-				selected:    selected, active: selected && state.activeServiceID == serviceID,
-				disabled:          state.pending || s.busy,
-				onClick:           func() { s.toggleTaskAppendService(serviceID) },
-				onSelectionChange: func(bool) { s.toggleTaskAppendService(serviceID) },
+			toggle := func() {
+				s.toggleTaskAppendService(serviceID)
+				s.refreshDesktop()
+			}
+			renderTaskServiceChoiceRow(p, taskServiceChoiceRowProps{
+				key: "task-append-service-" + serviceID, name: name,
+				buttonLabel: "选择或取消服务：" + name,
+				read: func() taskServiceChoiceVisual {
+					changed.Get()
+					selected := state.selectedServices[serviceID]
+					return taskServiceChoiceVisual{detail, selected, selected && state.activeServiceID == serviceID, state.pending || s.busy}
+				},
+				onClick: toggle, onSelectionChange: func(bool) { toggle() },
 			})
-		}
-		if !found {
-			emptyPanel(c, p, "没有匹配的服务", "已添加到此任务的服务不会出现在候选列表中。")
-		}
+		})
+		ui.Show(func() bool { return len(visible.Get()) == 0 }, func() {
+			emptyPanel(p, "没有匹配的服务", "已添加到此任务的服务不会出现在候选列表中。")
+		})
 	})
 }
 
@@ -772,136 +870,224 @@ func taskAppendServiceMatches(service domain.GroupServiceConfig, repositoryPath,
 	return false
 }
 
-func (s *app) renderTaskAppendModules(c *ui.Context, p palette, state *taskAppendUIState) {
+func (s *app) renderTaskAppendModules(p palette, state *taskAppendUIState) {
+	changed := s.desktopState().changes
+	pending := func() bool { changed.Get(); return state.pending }
 	used := taskUsedModuleIDs(s.taskUnit.taskByID(state.taskID), state.serviceID)
-	label(c, "选择未添加的模块", 13, p.text).FontWeight(600)
+	label("选择未添加的模块", 13, p.text).Style(style.FontWeight(600))
 	for _, module := range state.moduleOptions {
 		if used[strings.ToLower(module.ID)] {
 			continue
 		}
-		selected := state.moduleDraftID == module.ID
-		button := ui.ButtonBase(c.Key("task-append-module-option-"+module.ID)).FillWidth().Height(34).Padding(0, 9).Radius(7).Border(1, p.line).Label(taskCreationModuleName(module)).Disabled(state.pending)
-		if selected {
-			button.Background(p.selected)
-		}
-		button.Children(func() { label(c, taskCreationModuleName(module), 10, p.text).SingleLine() })
-		if button.Clicked() && !state.pending {
-			s.selectTaskAppendConfiguredModule(state, module)
-		}
+		selected := func() bool { changed.Get(); return state.moduleDraftID == module.ID }
+		name := taskCreationModuleName(module)
+		ui.ButtonBase().Key("task-append-module-option-"+module.ID).Label(name).Checked(selected).Disabled(pending).
+			Style(style.Width(style.Fill), style.Height(34), style.Padding(0, 9), style.Radius(7), style.BorderWidth(1),
+				style.BorderColor(p.line), style.When(selected, style.Background(p.selected))).
+			Children(func() { label(name, 10, p.text).Style(style.SingleLine(true)) }).OnClick(func() {
+			if !state.pending {
+				s.selectTaskAppendConfiguredModule(state, module)
+				s.refreshDesktop()
+			}
+		})
 	}
 	if len(state.moduleOptions) == 0 {
-		label(c, "服务配置中的模块已全部添加。", 10, p.muted).Wrap()
+		label("服务配置中的模块已全部添加。", 10, p.muted).Style(style.Wrap(true))
 	}
-	if taskAppendButton(c, "task-append-module-temp", "添加临时模块", p, false, state.pending) {
-		s.replaceTaskAppendModuleWithTemporary(state, domain.WorkspaceStandardWorktree)
-	}
-}
-
-func (s *app) renderTaskAppendServiceConfiguration(c *ui.Context, p palette, state *taskAppendUIState) {
-	if state.activeServiceID == "" || !state.selectedServices[state.activeServiceID] {
-		emptyPanel(c, p, "选择要配置的服务", "在左侧选择一个服务；可连续选择多个服务并逐个设置模块。")
-		return
-	}
-	serviceID := state.activeServiceID
-	service := state.services[serviceID]
-	root := s.repositoryRootPath(service.RepositoryID)
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			label(c, taskServiceDisplayName(s, service), 15, p.text).FontWeight(600).SingleLine()
-			if root != "" {
-				label(c, root, 10, p.muted).SingleLine().Tooltip(root)
-			}
-		})
-		if taskAppendButton(c, "task-append-add-module-"+serviceID, "添加临时模块", p, false, state.pending) {
-			s.addTaskAppendTemporaryModule(serviceID, domain.WorkspaceStandardWorktree)
+	taskAppendButton("task-append-module-temp", "添加临时模块", p, false, pending).OnClick(func() {
+		if !state.pending {
+			s.replaceTaskAppendModuleWithTemporary(state, domain.WorkspaceStandardWorktree)
+			s.refreshDesktop()
 		}
 	})
-	moduleIDs := append([]string(nil), state.moduleOrder[serviceID]...)
-	for _, moduleID := range moduleIDs {
-		draft := state.moduleData[serviceID][moduleID]
-		if draft != nil {
-			s.renderTaskAppendModuleDraft(c, p, state, serviceID, draft, true)
-		}
-	}
-	duplicates := duplicateTaskCreationCloneBranches(state.moduleOrder[serviceID], state.moduleData[serviceID])
-	if len(duplicates) > 0 {
-		label(c, "多个克隆模块跟踪同一远程分支："+strings.Join(duplicates, "、"), 11, p.amber).Wrap()
-	}
 }
 
-func (s *app) renderTaskAppendModuleConfiguration(c *ui.Context, p palette, state *taskAppendUIState) {
-	service := state.services[state.serviceID]
-	label(c, taskServiceDisplayName(s, service), 15, p.text).FontWeight(600).SingleLine()
-	draft := state.moduleData[state.serviceID][state.moduleDraftID]
-	if draft == nil {
-		emptyPanel(c, p, "选择一个模块", "从左侧选择已配置模块，或添加临时模块。")
-		return
-	}
-	s.renderTaskAppendModuleDraft(c, p, state, state.serviceID, draft, false)
-	if draft.Source == domain.TaskModuleConfigured && taskUsedModuleIDs(s.taskUnit.taskByID(state.taskID), state.serviceID)[strings.ToLower(draft.ID)] {
-		state.inlineError = "所选模块已存在于任务中，请选择其他模块。"
-	}
-	if draft.Strategy == domain.WorkspaceIndependentClone {
-		selected, err := domain.ParseRemoteBranchRef(draft.BaseRef)
-		if err != nil {
+func (s *app) renderTaskAppendServiceConfiguration(p palette, state *taskAppendUIState) {
+	changed := s.desktopState().changes
+	ui.DynamicOn(func() string {
+		changed.Get()
+		if !state.selectedServices[state.activeServiceID] {
+			return ""
+		}
+		return state.activeServiceID
+	}, func(serviceID string) {
+		if serviceID == "" {
+			emptyPanel(p, "选择要配置的服务", "在左侧选择一个服务；可连续选择多个服务并逐个设置模块。")
 			return
 		}
-		for _, existing := range s.taskUnit.taskByID(state.taskID).workspaces {
-			if existing.Record.RepositoryID != service.RepositoryID || existing.Record.Strategy != domain.WorkspaceIndependentClone {
-				continue
+		service := state.services[serviceID]
+		root := s.repositoryRootPath(service.RepositoryID)
+		ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+				label(taskServiceDisplayName(s, service), 15, p.text).Style(style.FontWeight(600), style.SingleLine(true))
+				if root != "" {
+					label(root, 10, p.muted).Style(style.SingleLine(true)).Tooltip(root)
+				}
+			})
+			taskAppendButton("task-append-add-module-"+serviceID, "添加临时模块", p, false, func() bool {
+				changed.Get()
+				return state.pending
+			}).OnClick(func() {
+				s.addTaskAppendTemporaryModule(serviceID, domain.WorkspaceStandardWorktree)
+				s.refreshDesktop()
+			})
+		})
+		drafts := ui.NewMemoFunc(func() []*taskCreationModuleDraft {
+			changed.Get()
+			order := state.moduleOrder[serviceID]
+			values := make([]*taskCreationModuleDraft, 0, len(order))
+			for _, id := range order {
+				if draft := state.moduleData[serviceID][id]; draft != nil {
+					values = append(values, draft)
+				}
 			}
-			base, err := domain.ParseRemoteBranchRef(taskCreationOptionalString(existing.Record.BaseRef))
-			if err == nil && base.Remote == selected.Remote && existing.Record.Branch == selected.Branch {
-				label(c, "任务中已有克隆模块使用同一远程分支："+selected.String(), 11, p.amber).Wrap()
-				break
+			return values
+		}, slices.Equal)
+		ui.For(drafts, func(draft *taskCreationModuleDraft) string { return draft.ID }, func(draft *taskCreationModuleDraft) {
+			s.renderTaskAppendModuleDraft(p, state, serviceID, draft, true)
+		})
+		warning := ui.NewMemo(func() string {
+			changed.Get()
+			duplicates := duplicateTaskCreationCloneBranches(state.moduleOrder[serviceID], state.moduleData[serviceID])
+			if len(duplicates) == 0 {
+				return ""
 			}
-		}
-	}
+			remote := s.taskModuleSoleRemote(service.RepositoryID, state.moduleOrder[serviceID], state.moduleData[serviceID])
+			for index, branch := range duplicates {
+				duplicates[index] = displayGitBranch(branch, remote)
+			}
+			return "多个克隆模块跟踪同一远程分支：" + strings.Join(duplicates, "、")
+		})
+		ui.Show(func() bool { return warning.Get() != "" }, func() {
+			taskCreationText(warning.Get, 11, p.amber).Style(style.Wrap(true))
+		})
+	})
 }
 
-func (s *app) renderTaskAppendModuleDraft(c *ui.Context, p palette, state *taskAppendUIState, serviceID string, draft *taskCreationModuleDraft, removable bool) {
-	readOnly := state.pending
-	ui.Column(c).FillWidth().Padding(9).Gap(7).Background(p.soft).Border(1, p.line).Radius(8).Children(func() {
-		ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-			label(c, "模块名", 11, p.muted)
-			ui.TextInput(c.Key("task-append-module-name-"+serviceID+"-"+draft.ID), &draft.Name).Grow(1).Height(34).Placeholder("模块名").ReadOnly(readOnly)
+func (s *app) renderTaskAppendModuleConfiguration(p palette, state *taskAppendUIState) {
+	service := state.services[state.serviceID]
+	label(taskServiceDisplayName(s, service), 15, p.text).Style(style.FontWeight(600), style.SingleLine(true))
+	changed := s.desktopState().changes
+	ui.DynamicOn(func() *taskCreationModuleDraft {
+		changed.Get()
+		return state.moduleData[state.serviceID][state.moduleDraftID]
+	}, func(draft *taskCreationModuleDraft) {
+		if draft == nil {
+			emptyPanel(p, "选择一个模块", "从左侧选择已配置模块，或添加临时模块。")
+			return
+		}
+		s.renderTaskAppendModuleDraft(p, state, state.serviceID, draft, false)
+		warning := ui.NewMemo(func() string {
+			changed.Get()
+			t := s.taskUnit.taskByID(state.taskID)
+			if draft.Source == domain.TaskModuleConfigured && taskUsedModuleIDs(t, state.serviceID)[strings.ToLower(draft.ID)] {
+				return "所选模块已存在于任务中，请选择其他模块。"
+			}
+			selected, err := domain.ParseRemoteBranchRef(draft.BaseRef)
+			if err != nil || draft.Strategy != domain.WorkspaceIndependentClone {
+				return ""
+			}
+			for _, existing := range t.workspaces {
+				if existing.Record.RepositoryID != service.RepositoryID || existing.Record.Strategy != domain.WorkspaceIndependentClone {
+					continue
+				}
+				base, err := domain.ParseRemoteBranchRef(taskCreationOptionalString(existing.Record.BaseRef))
+				if err == nil && base.Remote == selected.Remote && existing.Record.Branch == selected.Branch {
+					return "任务中已有克隆模块使用同一远程分支：" + displayGitBranch(selected.String(), draft.repositoryPicker.implicitRemote())
+				}
+			}
+			return ""
+		})
+		ui.Show(func() bool { return warning.Get() != "" }, func() {
+			taskCreationText(warning.Get, 11, p.amber).Style(style.Wrap(true))
+		})
+	})
+}
+
+func (s *app) renderTaskAppendModuleDraft(p palette, state *taskAppendUIState, serviceID string, draft *taskCreationModuleDraft, removable bool) {
+	c := ui.Current()
+	changed := s.desktopState().changes
+	readOnly := func() bool { changed.Get(); return state.pending }
+	isWorktree := func() bool { changed.Get(); return draft.Strategy == domain.WorkspaceStandardWorktree }
+	current := func() bool { return s.taskAppendOwnerCurrent(state) && state.moduleData[serviceID][draft.ID] == draft }
+	sync := func() {
+		s.syncTaskAppendModuleDraft(state, serviceID, draft)
+		s.refreshDesktop()
+	}
+	name := taskAppendInputDraft(changed, &draft.Name)
+	target := taskAppendInputDraft(changed, &draft.TargetBranch)
+	base := draft.BaseRef
+	ui.Watch(func() string { changed.Get(); return draft.BaseRef }, func(next, _ string) {
+		if base == next {
+			return
+		}
+		base = next
+		c.Post(func() {
+			if current() && !state.pending {
+				sync()
+			}
+		})
+	})
+	ui.Column().Style(style.Width(style.Fill), style.Padding(9), style.Gap(7), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8)).Children(func() {
+		ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
+			label("模块名", 11, p.muted)
+			ui.TextInput(name).Placeholder("模块名").ReadOnly(readOnly).OnChange(func() {
+				if current() && !state.pending {
+					draft.Name = name.Peek()
+					sync()
+				}
+			}).Key("task-append-module-name-"+serviceID+"-"+draft.ID).Style(style.Grow(1), style.Height(34))
 			if draft.Source == domain.TaskModuleTemporary {
-				label(c, "临时", 10, p.amber)
+				label("临时", 10, p.amber)
 			}
 			if removable {
-				button := iconButtonDisabled(c, "task-append-module-delete-"+serviceID+"-"+draft.ID, "delete", "删除模块", p, readOnly || len(state.moduleOrder[serviceID]) <= 1)
-				if button.Clicked() {
+				iconButton("task-append-module-delete-"+serviceID+"-"+draft.ID, "delete", "删除模块", p).
+					Disabled(func() bool { return readOnly() || len(state.moduleOrder[serviceID]) <= 1 }).OnClick(func() {
 					s.removeTaskAppendModule(serviceID, draft.ID)
-				}
+					s.refreshDesktop()
+				})
 			}
 		})
-		ui.Row(c).Gap(6).Children(func() {
-			s.settingsChoice(c, p, "task-append-strategy-worktree-"+serviceID+"-"+draft.ID, "Worktree", draft.Strategy == domain.WorkspaceStandardWorktree, func() {
-				if state.pending {
-					return
+		ui.Row().Style(style.Gap(6)).Children(func() {
+			formChoice(p, "task-append-strategy-worktree-"+serviceID+"-"+draft.ID, "Worktree", isWorktree, func() {
+				if current() && !state.pending && !isWorktree() {
+					draft.Strategy = domain.WorkspaceStandardWorktree
+					s.retargetTaskAppendModules(state, serviceID)
+					s.invalidateTaskAppendPreview("模块策略已变化，请重新预检。")
+					s.refreshDesktop()
 				}
-				draft.Strategy = domain.WorkspaceStandardWorktree
-				s.retargetTaskAppendModules(state, serviceID)
-				s.invalidateTaskAppendPreview("模块策略已变化，请重新预检。")
 			})
-			s.settingsChoice(c, p, "task-append-strategy-clone-"+serviceID+"-"+draft.ID, "独立克隆", draft.Strategy == domain.WorkspaceIndependentClone, func() {
-				if state.pending {
-					return
+			formChoice(p, "task-append-strategy-clone-"+serviceID+"-"+draft.ID, "独立克隆", func() bool { return !isWorktree() }, func() {
+				if current() && !state.pending && isWorktree() {
+					draft.Strategy = domain.WorkspaceIndependentClone
+					s.invalidateTaskAppendPreview("模块策略已变化，请重新预检。")
+					s.refreshDesktop()
 				}
-				draft.Strategy = domain.WorkspaceIndependentClone
-				s.invalidateTaskAppendPreview("模块策略已变化，请重新预检。")
 			})
 		})
-		service := state.services[serviceID]
-		s.renderTaskRepositoryBranchPicker(c, p, taskRepositoryChoicesAppendOwner, state.token, state.taskID, serviceID, draft.ID, service.RepositoryID, draft, readOnly)
-		if draft.Strategy == domain.WorkspaceStandardWorktree {
-			ui.Column(c).Gap(3).Children(func() {
-				label(c, "目标分支（必填）", 10, p.muted)
-				ui.TextInput(c.Key("task-append-target-"+serviceID+"-"+draft.ID), &draft.TargetBranch).FillWidth().Height(34).Placeholder("请输入目标分支").Label("请输入目标分支").ReadOnly(readOnly)
+		type pickerMode struct{ worktree, readOnly bool }
+		ui.DynamicOn(func() pickerMode { return pickerMode{isWorktree(), readOnly()} }, func(mode pickerMode) {
+			service := state.services[serviceID]
+			s.renderTaskRepositoryBranchPicker(p, taskRepositoryChoicesAppendOwner, state.token, state.taskID, serviceID, draft.ID, service.RepositoryID, draft, mode.readOnly)
+		})
+		ui.Show(isWorktree, func() {
+			ui.Column().Style(style.Gap(3)).Children(func() {
+				label("目标分支（必填）", 10, p.muted)
+				ui.TextInput(target).Placeholder("请输入目标分支").ReadOnly(readOnly).OnChange(func() {
+					if current() && !state.pending {
+						draft.TargetBranch = target.Peek()
+						sync()
+					}
+				}).Key("task-append-target-"+serviceID+"-"+draft.ID).Style(style.Width(style.Fill), style.Height(34)).Label("请输入目标分支")
 			})
-		}
+		})
 	})
-	s.syncTaskAppendModuleDraft(state, serviceID, draft)
+}
+
+func taskAppendInputDraft(changed ui.Reader[uint64], value *string) *ui.Signal[string] {
+	draft := ui.NewSignal(*value)
+	ui.Watch(func() string { changed.Get(); return *value }, func(text, _ string) { draft.Set(text) })
+	return draft
 }
 
 func taskAppendConflictFlags(conflicts []workspace.BranchReuseConflict) (locked, occupied bool) {
@@ -912,19 +1098,19 @@ func taskAppendConflictFlags(conflicts []workspace.BranchReuseConflict) (locked,
 	return locked, occupied
 }
 
-func (s *app) renderTaskAppendConflicts(c *ui.Context, p palette, state *taskAppendUIState) {
+func (s *app) renderTaskAppendConflicts(p palette, state *taskAppendUIState) {
 	locked, occupied := taskAppendConflictFlags(state.conflicts)
-	ui.Column(c).FillWidth().Padding(12).Gap(8).Background(p.amberBg).Border(1, p.line).Radius(10).Children(func() {
-		label(c, "确认复用已有分支", 14, p.text).FontWeight(600)
-		label(c, "预检发现分支状态冲突。确认会在任务工作区中复用这些分支；执行时会再次校验状态指纹。", 11, p.muted)
+	ui.Column().Style(style.Width(style.Fill), style.Padding(12), style.Gap(8), style.Background(p.amberBg), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(10)).Children(func() {
+		label("确认复用已有分支", 14, p.text).Style(style.FontWeight(600))
+		label("预检发现分支状态冲突。确认会在任务工作区中复用这些分支；执行时会再次校验状态指纹。", 11, p.muted)
 		for _, conflict := range state.conflicts {
-			renderBranchReuseConflict(c, p, conflict)
+			renderBranchReuseConflict(p, conflict)
 		}
 		if occupied {
-			label(c, "复用已检出的分支会使多个 Worktree 共享同一分支。", 11, p.amber)
+			label("复用已检出的分支会使多个 Worktree 共享同一分支。", 11, p.amber)
 		}
 		if locked {
-			label(c, "锁定的 Worktree 不能自动清理或强制复用；请先解锁并重新预检。", 11, p.amber)
+			label("锁定的 Worktree 不能自动清理或强制复用；请先解锁并重新预检。", 11, p.amber)
 		}
 	})
 }

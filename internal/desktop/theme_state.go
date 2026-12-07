@@ -17,12 +17,26 @@ func effectiveThemeDark(preference string, systemDark bool) bool {
 	}
 }
 
-// applyThemeFrame must run first in the root view, before SetTheme replaces the
-// SDK's native frame theme. An unloaded snapshot retains the startup option.
-func (s *app) applyThemeFrame(c *ui.Context) palette {
-	systemDark := c.Theme().Dark
-	if s.snapshot.Theme != "" {
-		s.dark = effectiveThemeDark(s.snapshot.Theme, systemDark)
-	}
-	return setTheme(c, s.dark)
+func (s *app) bindDesktopTheme(c *ui.Context, shell *desktopShell) {
+	light, dark := nativeDesktopTheme(false), nativeDesktopTheme(true)
+	startDark := s.dark
+	ui.Watch(shell.appearance.Get, func(mode, _ string) {
+		switch domain.ThemePreference(mode) {
+		case domain.ThemeSystem:
+			c.SetThemes(light, dark)
+		case domain.ThemeDark:
+			c.SetTheme(dark)
+		case "":
+			if startDark {
+				c.SetTheme(dark)
+			} else {
+				c.SetTheme(light)
+			}
+		default:
+			c.SetTheme(light)
+		}
+	})
+	ui.Watch(func() bool { return c.Theme().Dark }, func(dark, _ bool) {
+		s.dark = dark
+	})
 }

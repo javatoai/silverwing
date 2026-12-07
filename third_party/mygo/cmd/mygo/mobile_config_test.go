@@ -6,11 +6,15 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	androidHost "github.com/egoist/mygo/internal/mobile/android"
 )
 
 func solidPNG(t *testing.T, size int, c color.Color) []byte {
@@ -377,5 +381,155 @@ func TestSigningEntitlements(t *testing.T) {
 	}
 	if _, err := p.signingEntitlements(c); err == nil || !strings.Contains(err.Error(), "Associated Domains") {
 		t.Errorf("without the capability: %v", err)
+	}
+}
+
+// android.extractNativeLibs reaches the host's Gradle build as a property,
+// which turns on the legacy packaging of jniLibs: AGP then writes
+// android:extractNativeLibs="true", which a module's manifest cannot.
+func TestAndroidExtractNativeLibs(t *testing.T) {
+	dir := t.TempDir()
+	writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"android": {"extractNativeLibs": true}}`))
+	c, err := loadConfig(dir)
+	if err != nil || !c.Android.ExtractNativeLibs {
+		t.Fatalf("%+v, %v", c.Android, err)
+	}
+	src, err := fs.ReadFile(androidHost.Files, "app/build.gradle.kts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `useLegacyPackaging = prop("mygoExtractNativeLibs") == "true"`; !strings.Contains(string(src), want) {
+		t.Errorf("build.gradle.kts has no %s", want)
+	}
+	props := map[string]string{}
+	c.Android.packagingProps(props)
+	if props["mygoExtractNativeLibs"] != "true" {
+		t.Errorf("props %v", props)
+	}
+	props = map[string]string{}
+	Android{}.packagingProps(props)
+	if len(props) != 0 {
+		t.Errorf("off by default, props %v", props)
+	}
+}
+
+// android.abis limits the ABIs a build makes, by either name, and refuses
+// one it leaves out; the host's app drops a module's libraries of the rest.
+func TestAndroidABIs(t *testing.T) {
+	dir := t.TempDir()
+	writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"android": {"abis": ["arm64", "x86_64"]}}`))
+	c, err := loadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		arch string
+		want []string
+		err  string
+	}{
+		{"", []string{"arm64-v8a", "x86_64"}, ""},
+		{"arm64", []string{"arm64-v8a"}, ""},
+		{"amd64", []string{"x86_64"}, ""},
+		{"arm", nil, "android.abis leaves out arm"},
+		{"mips", nil, "unknown Android architecture"},
+	} {
+		got, err := c.Android.buildABIs(tc.arch)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%q: %v, %v, want error %q", tc.arch, got, err, tc.err)
+			}
+			continue
+		}
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%q: %v, %v, want %v", tc.arch, got, err, tc.want)
+		}
+	}
+	if all, err := (Android{}).buildABIs(""); err != nil || len(all) != len(androidABIs) {
+		t.Errorf("default: %v, %v", all, err)
+	}
+	if !c.Android.allows("x86_64") || c.Android.allows("armeabi-v7a") || !(Android{}).allows("armeabi-v7a") {
+		t.Error("allows")
+	}
+
+	writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"android": {"abis": ["riscv64"]}}`))
+	if _, err := loadConfig(dir); err == nil || !strings.Contains(err.Error(), "android.abis") {
+		t.Errorf("unknown ABI: %v", err)
+	}
+
+	src, err := fs.ReadFile(androidHost.Files, "app/build.gradle.kts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `prop("mygoAbis")?.let { ndk { abiFilters +=`; !strings.Contains(string(src), want) {
+		t.Errorf("build.gradle.kts has no %s", want)
+	}
+}
+
+// android.v1Signing reaches the host's Gradle build as a property, which
+// turns the JAR signature on for every signing config.
+func TestAndroidV1Signing(t *testing.T) {
+	dir := t.TempDir()
+	writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"android": {"v1Signing": true}}`))
+	c, err := loadConfig(dir)
+	if err != nil || !c.Android.V1Signing {
+		t.Fatalf("%+v, %v", c.Android, err)
+	}
+	props := map[string]string{}
+	c.Android.packagingProps(props)
+	if props["mygoV1Signing"] != "true" {
+		t.Errorf("props %v", props)
+	}
+	src, err := fs.ReadFile(androidHost.Files, "app/build.gradle.kts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `if (prop("mygoV1Signing") == "true") configureEach { enableV1Signing = true }`; !strings.Contains(string(src), want) {
+		t.Errorf("build.gradle.kts has no %s", want)
+	}
+}
+
+// android.identifier is the Android app's package, in place of the
+// identifier, for an app whose package was settled before it moved to
+// MyGo: Android builds, their development app and Google Play's uploads
+// use it, every other platform the identifier.
+func TestAndroidIdentifier(t *testing.T) {
+	dir := t.TempDir()
+	writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"identifier": "dev.example.app", "android": {"identifier": "com.example.app_old"}}`))
+	c, err := loadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.forAndroid().Identifier; got != "com.example.app_old" {
+		t.Errorf("Android's identifier %q", got)
+	}
+	if got := devConfig(c.forAndroid()).Identifier; got != "com.example.app_old.dev" {
+		t.Errorf("Android's development identifier %q", got)
+	}
+	if c.Identifier != "dev.example.app" {
+		t.Errorf("the other platforms' identifier became %q", c.Identifier)
+	}
+	c.Android.Identifier = ""
+	if got := c.forAndroid().Identifier; got != "dev.example.app" {
+		t.Errorf("without android.identifier, Android's is %q", got)
+	}
+	for _, id := range []string{"app", "com.1example", "com.example-app", "com..example", "com.example."} {
+		writeBytes(t, filepath.Join(dir, jsonConfig), []byte(`{"android": {"identifier": "`+id+`"}}`))
+		if _, err := loadConfig(dir); err == nil || !strings.Contains(err.Error(), "android.identifier") {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+}
+
+// mygo build -debug makes the release build debuggable, through a property
+// of the host's Gradle build, so that run-as and a debugger reach an app
+// signed as the releases are.
+func TestAndroidDebuggable(t *testing.T) {
+	src, err := fs.ReadFile(androidHost.Files, "app/build.gradle.kts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := string(src)[strings.Index(string(src), "release {"):]
+	if want := `isDebuggable = prop("mygoDebuggable") == "true"`; !strings.Contains(release[:strings.Index(release, "\n        }")], want) {
+		t.Errorf("the release build type has no %s", want)
 	}
 }

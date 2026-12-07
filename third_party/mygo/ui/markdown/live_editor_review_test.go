@@ -28,9 +28,9 @@ func TestNative002VisibleSelectionKeepsHiddenDelimiters(t *testing.T) {
 			}
 			from := run.layout.CaretAt(ui.TextCaretPosition{Index: 2})
 			to := run.layout.CaretAt(ui.TextCaretPosition{Index: 2 + len(tc.word)})
-			tt.Press(run.rect.X+from.X, run.rect.Y+from.Y+from.H/2)
-			tt.Move(run.rect.X+to.X, run.rect.Y+to.Y+to.H/2)
-			tt.Release(run.rect.X+to.X, run.rect.Y+to.Y+to.H/2)
+			tt.Press(ui.Point{X: run.rect.X + from.X, Y: run.rect.Y + from.Y + from.H/2}, 0)
+			tt.MoveTo(ui.Point{X: run.rect.X + to.X, Y: run.rect.Y + to.Y + to.H/2})
+			tt.Release(ui.Point{X: run.rect.X + to.X, Y: run.rect.Y + to.Y + to.H/2})
 			a, z := s.Selection()
 			if got := s.Buffer().Slice(min(a, z), max(a, z)); got != tc.word {
 				t.Fatalf("visible-only selection includes syntax: %q; offsets %d,%d", got, a, z)
@@ -334,9 +334,9 @@ func TestNative002ReversedAndPrefixSelectionKeepSyntax(t *testing.T) {
 			}
 			a := r.layout.CaretAt(ui.TextCaretPosition{Index: tc.from})
 			z := r.layout.CaretAt(ui.TextCaretPosition{Index: tc.to})
-			tt.Press(r.rect.X+a.X, r.rect.Y+a.Y+a.H/2)
-			tt.Move(r.rect.X+z.X, r.rect.Y+z.Y+z.H/2)
-			tt.Release(r.rect.X+z.X, r.rect.Y+z.Y+z.H/2)
+			tt.Press(ui.Point{X: r.rect.X + a.X, Y: r.rect.Y + a.Y + a.H/2}, 0)
+			tt.MoveTo(ui.Point{X: r.rect.X + z.X, Y: r.rect.Y + z.Y + z.H/2})
+			tt.Release(ui.Point{X: r.rect.X + z.X, Y: r.rect.Y + z.Y + z.H/2})
 			from, to := s.Selection()
 			if got := s.Buffer().Slice(min(from, to), max(from, to)); got != tc.want {
 				t.Fatalf("selected %q want %q", got, tc.want)

@@ -10,10 +10,10 @@ import (
 	"silverwing-go/internal/storage"
 	markdownui "silverwing-go/internal/ui/markdown"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	codeeditor "github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
-	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 // Settings owns only the file identity and persistence. Editing, preview,
@@ -42,6 +42,7 @@ func (s *app) observeSettingsInstructionInput(state *markdownEditorState) {
 	state.liveVersion, state.liveSource, state.liveError = snapshot.Version(), snapshot.OriginalText(), ""
 	state.doc.SyncExternal(state.liveSource)
 	s.commitMarkdownEditorSource(state, state.liveSource)
+	s.pruneLiveMarkdownImages(state)
 }
 
 func (s *app) captureSettingsInstructionInput(state *markdownEditorState) error {
@@ -96,51 +97,27 @@ func (s *app) captureSettingsInstructionSaveVersion(payload map[string]any) {
 	}
 }
 
-func (s *app) renderSettingsInstructionMarkdown(c *ui.Context, p palette, state *markdownEditorState, height float32) {
+func (s *app) renderSettingsInstructionMarkdown(p palette, state *markdownEditorState, height float32) {
 	s.ensureSettingsInstructionLiveState(state)
 	if state.live == nil {
 		return
 	}
 	s.observeSettingsInstructionInput(state)
-	source := state.liveSource
-	if state.liveFramework == nil || state.liveFramework.original != source {
-		snapshot := state.live.Buffer().Snapshot()
-		native := &frameworkMarkdownState{original: source, projection: editor.ReadingProjection{Source: snapshot.String()}}
-		native.document = parser.Parse(snapshot.String())
-		native.imageTargets = frameworkMarkdownImageTargets(native.document)
-		native.sourceOffset = func(offset int) int {
-			return editor.RuneToByteOffset(source, textEditorSourceRuneOffset(source, offset))
-		}
-		state.liveFramework = native
-	}
-	native := state.liveFramework
 	state.zoom = s.markdownZoom()
-	state.imageRenderSeen = make(map[string]bool)
-	for index := 1; index < native.document.Len(); index++ {
-		for _, node := range native.document.Inlines(index) {
-			if node.Kind == parser.Image {
-				part := native.partAt(state, node.Start)
-				original := editor.Node{Destination: node.Dest, Range: editor.SourceRange{Start: native.originalOffset(node.Start), End: native.originalOffset(node.End)}}
-				state.imageRenderSeen[markdownImageNodeKey(part, original)] = true
-			}
-		}
-	}
-	s.configureFrameworkMarkdown(c, p, state, native)
-	defer func() {
-		s.pruneMarkdownImagePreviews(state, state.imageRenderSeen)
-		state.imageRenderSeen = nil
-	}()
-	pane := ui.Column(c.Key("settings-instruction-markdown")).FillWidth().MinWidth(0).MinHeight(0).Gap(6)
+	native := liveMarkdownFramework(state)
+	s.configureFrameworkMarkdown(p, state, native, func() *frameworkMarkdownState { return liveMarkdownFramework(state) })
+	s.pruneLiveMarkdownImages(state)
+	pane := ui.Column().Key("settings-instruction-markdown").Style(style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Gap(6))
 	if height > 0 {
-		pane.Height(height)
+		pane.Style(style.Height(height))
 	} else {
-		pane.Grow(1)
+		pane.Style(style.Grow(1))
 	}
 	pane.Children(func() {
 		if state.liveError != "" {
-			label(c, state.liveError, 11, p.amber).Wrap()
+			label(state.liveError, 11, p.amber).Style(style.Wrap(true))
 		}
-		markdownui.MarkdownEditor(c, state.componentEditor, markdownui.EditorOptions{
+		markdownui.MarkdownEditor(state.componentEditor, markdownui.EditorOptions{
 			Label: firstNonEmpty(state.binding.label, "说明 Markdown 编辑区"), ReadClipboard: s.markdownClipboardContent,
 			OnImportResources: func(ctx context.Context, request markdownui.ImportRequest, complete func(markdownui.ImportResult, error)) {
 				s.importInstructionMarkdownResources(state, ctx, request, complete)
@@ -161,6 +138,6 @@ func (s *app) renderSettingsInstructionMarkdown(c *ui.Context, p palette, state 
 			},
 			OnSave:        func(markdownui.Snapshot) { s.saveMarkdownEditor(state) },
 			OnModeChanged: func(mode markdownui.Mode) { state.sourceMode = mode == markdownui.Source },
-		}).Grow(1).FillWidth().MinHeight(0)
+		}).Style(style.Grow(1), style.Width(style.Fill), style.MinHeight(0))
 	})
 }

@@ -1,7 +1,10 @@
 package desktop
 
 import (
+	"time"
+
 	"context"
+	"strings"
 	"testing"
 
 	"silverwing-go/internal/domain"
@@ -31,11 +34,11 @@ func TestProductionHistoryTagRecordsCopyAndReadSelectedBatch(t *testing.T) {
 	}
 	s.viewProductionHistory(drawer, historical)
 	calls := genbuPendingReads(t, s)
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.renderProductionHistoryDialog(c, p)
-		s.renderGenbuReadDialogs(c, p)
-	}, 1100, 850)
+	tester := ui.NewTesterWith(func() {
+		p := setTheme(false)
+		s.renderProductionHistoryDialog(p)
+		s.renderGenbuReadDialogs(p)
+	}, float32(1100), float32(850), ui.TesterOptions{Now: time.Now()})
 	first := productionAlignmentRect(t, tester, "Tag 服务与版本 "+tag.Name)
 	second := productionAlignmentRect(t, tester, "Tag 服务与版本 "+older.Name)
 	if first.Y >= second.Y || !tester.HasText("构建成功") || !tester.HasText("构建失败") {
@@ -71,6 +74,7 @@ func TestProductionHistoryTagRecordsCopyAndReadSelectedBatch(t *testing.T) {
 	call, log := read(older)
 	log.text = "outdated log output"
 	drawer.SelectedBatchID = ""
+	s.publishProductionPresentation()
 	tester.Frame()
 	if call.ctx.Err() != context.Canceled || s.genbuBuildLog != nil || log.text != "" || !drawer.Open {
 		t.Fatal("leaving the history detail retained its log request or output")
@@ -79,12 +83,11 @@ func TestProductionHistoryTagRecordsCopyAndReadSelectedBatch(t *testing.T) {
 
 func clickProductionTagBuildLog(t *testing.T, tester *ui.Tester, tag string) {
 	t.Helper()
-	copyButton := productionAlignmentRect(t, tester, "复制 Tag 记录 "+tag)
 	for _, button := range tester.AccessAll() {
-		if button.Role == ui.RoleButton && button.Name == "构建日志" && button.Bounds.Y == copyButton.Y {
-			tester.ClickAt(button.Bounds.X+button.Bounds.W/2, button.Bounds.Y+button.Bounds.H/2)
+		if button.Role == ui.RoleButton && button.Name == "构建日志" && strings.HasSuffix(button.Description, "查看 Tag "+tag+" 的构建日志") {
+			tester.ClickAt(ui.Point{X: button.Bounds.X + button.Bounds.W/2, Y: button.Bounds.Y + button.Bounds.H/2})
 			return
 		}
 	}
-	t.Fatalf("no build log button on the row for Tag %s", tag)
+	t.Fatalf("no build log button for Tag %s", tag)
 }

@@ -101,6 +101,16 @@ func (draft taskModuleDraftValues) selectionTargetBranch() string {
 	return ""
 }
 
+func (draft taskModuleDraftValues) baseSelection(soleRemote string) (string, string) {
+	baseRef, baseRemote := strings.TrimSpace(draft.BaseRef), strings.TrimSpace(draft.BaseRemote)
+	if soleRemote != "" && baseRemote != soleRemote {
+		if ref, err := domain.ParseRemoteBranchRef(baseRef); err == nil && ref.Remote == baseRemote {
+			return qualifyGitBranchInput(ref.Branch, soleRemote), soleRemote
+		}
+	}
+	return baseRef, baseRemote
+}
+
 func taskCreationModuleName(module domain.ServiceModuleConfig) string {
 	if name := strings.TrimSpace(module.Name); name != "" {
 		return name

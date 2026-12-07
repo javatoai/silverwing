@@ -43,6 +43,8 @@ Changes to the Go code, mygo.json or mygo.config.ts, the icon, the
 resources or the catalogs of messages rebuild the app, regenerate the
 TypeScript client and the accessors of the catalogs, and relaunch it. A build that fails to compile keeps the previous one running; the next
 change tries again. Frontend changes are left to the dev server. Quitting the app ends mygo dev.
+Each build's windows come back where the previous build's were, unless
+their code asks for another position or size.
 
 On a terminal, type r and Enter to rebuild and restart the app, c to clear
 the console, q to quit, h for help.
@@ -85,10 +87,15 @@ keep it: the app's own setting is left as it is.`)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	con.startBanner("dev")
 	s := &devSession{root: c.root, sign: *sign, name: devConfig(c).Name, env: []string{"MYGO_ENV=development"}}
 	switch *platform {
 	case "":
 		s.sign = devSign(c, *sign)
+		// Each build's windows come back where the last one's were
+		// (mygo's window_state_dev.go), from the session's start.
+		_ = os.Remove(s.windowsFile())
+		s.env = append(s.env, "MYGO_DEV_WINDOWS="+s.windowsFile())
 	case "ios":
 		if s.device, err = iosRunTarget(*device); err != nil {
 			return err
@@ -123,7 +130,6 @@ keep it: the app's own setting is left as it is.`)
 		os.Exit(130)
 	}()
 
-	con.startBanner("dev")
 	// The accessors of the catalogs and the TypeScript client come first:
 	// the app and the frontend import them.
 	if err := generateI18n(c); err != nil {
@@ -231,6 +237,7 @@ func devSign(c *Config, sign string) string {
 	if runtime.GOOS != "darwin" || c.MacOS.ProvisioningProfile != "" {
 		return "-"
 	}
+	t := con.start("Finding the signing identity")
 	out, _ := exec.Command("security", "find-identity", "-v", "-p", "codesigning").Output()
 	team := signingTeam(c.MacOS.SigningIdentity)
 	var teams map[string]string
@@ -240,10 +247,11 @@ func devSign(c *Config, sign string) string {
 	}
 	hash, name := developmentIdentity(string(out), teams, team)
 	if hash == "" {
+		t.stop()
 		warnf("Signing the development app ad hoc: macOS asks again for its permissions and Keychain items after each build. An Apple Development certificate keeps them; Xcode makes one for an Apple ID, free, in Settings > Accounts > Manage Certificates")
 		return "-"
 	}
-	logf("Signing the development app as %s", name)
+	t.done("Signing the development app as " + identityKind(name))
 	return hash
 }
 
@@ -574,12 +582,15 @@ func devHelp() string {
 // devConfig configures the development app: "<Name> Dev" with the
 // identifier "<identifier>.dev", so that its data, preferences and single
 // instance lock stay apart from the production app's, and the icon's -dev
-// sibling for its icon, when there is one, to tell it from the app's.
+// sibling for its icon, when there is one, to tell it from the app's. It
+// carries no macOS app extensions, which the system would offer a second
+// copy of.
 func devConfig(c *Config) *Config {
 	d := *c
 	d.deps = nil // a build of its own, which lists its packages anew
 	d.Name += " Dev"
 	d.Identifier += ".dev"
+	d.MacOS.Extensions = nil
 	if d.Slug != "" {
 		d.Slug += "-dev"
 	}
@@ -949,6 +960,12 @@ func (s *devSession) launch(exe string, args ...string) (*devProcess, error) {
 // again writes the arguments it passes.
 func (s *devSession) relaunchFile() string {
 	return filepath.Join(s.root, ".mygo", "dev", "relaunch-args")
+}
+
+// windowsFile is where a build keeps the frames of its windows, for the
+// next build to show its windows there.
+func (s *devSession) windowsFile() string {
+	return filepath.Join(s.root, ".mygo", "dev", "windows.json")
 }
 
 // takeRelaunchArgs returns the arguments that the build that exited with

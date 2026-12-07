@@ -23,7 +23,7 @@ func TestSettingsDocumentsTabsKeepRolesSeparate(t *testing.T) {
 	if !s.navigateSettingsPage("materials-sync", "") || s.settingsUnit.state.settingsPage != "paths" {
 		t.Fatal("legacy sync link did not open task materials")
 	}
-	v := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1100, 820)
+	v := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1100, 820)
 	for _, title := range []string{"任务资料", "项目资料", "全局说明"} {
 		if tab, ok := v.AccessByRole(ui.RoleTab, title); !ok || title == "任务资料" && !tab.Selected {
 			t.Fatalf("missing accessible documents tab %q: %+v", title, tab)
@@ -76,8 +76,8 @@ func TestDocumentsGitLocationAlignsDirectoryAndActions(t *testing.T) {
 				path += `\` + strings.Repeat("项目资料", 16)
 			}
 			scope := workspace.MaterialsGitScope{Root: path}
-			v := settingsSystemPageTester(s, fixture.width, false, func(c *ui.Context, p palette) {
-				s.settingsDocumentsGitLocation(c, p, fixture.target, scope, fixture.bound, false)
+			v := settingsSystemPageTester(s, fixture.width, false, func(p palette) {
+				s.settingsDocumentsGitLocation(p, fixture.target, scope, fixture.bound, false)
 			})
 			assertSettingsVisibleBounds(t, v, path, fixture.width, 720)
 			directory, _ := v.Find(path)
@@ -263,8 +263,8 @@ func TestProjectInstructionsGitLocalBranchChoicesAreExplicit(t *testing.T) {
 			applyMaterialsGitTestConfig(t, s, config)
 			scope := application.ProjectInstructionsGitScope(s.snapshot.Home, config)
 			s.materialsUnit.state.projectGitBranches = &materialsGitBranchesState{scope: scope, loaded: true, branches: []string{"master", "docs"}}
-			tester := settingsSystemPageTester(s, 960, false, func(c *ui.Context, p palette) {
-				s.settingsDocumentsGitBranch(c, p, projectInstructionsGit, config.ProjectInstructionsGitSettings())
+			tester := settingsSystemPageTester(s, 960, false, func(p palette) {
+				s.settingsDocumentsGitBranch(p, projectInstructionsGit, config.ProjectInstructionsGitSettings())
 			})
 			if err := tester.Click("选择同步分支"); err != nil {
 				t.Fatal(err)

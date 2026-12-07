@@ -58,7 +58,10 @@ no discovery: the path is the one you gave `MYGO_AUTOMATION`.
 ## Sessions
 
 - `open [--socket <path>]` attaches a session to the app and lists its
-  windows. Without `--socket` it takes `$MYGO_AUTOMATION`. Opening again
+  windows. Without `--socket` it takes `$MYGO_AUTOMATION`. An app that
+  listens on a port (`MYGO_AUTOMATION=tcp::9000`, a phone on a cable)
+  takes `--socket tcp:<host>:<port>`, as `tcp:[fd00::1]:9000`, or
+  `tcp:localhost:9000` through `adb forward`. Opening again
   keeps the session's name but forgets what it saw: every ref given
   before goes stale.
 - `close` ends the session and forgets its refs. **The app keeps
@@ -124,8 +127,8 @@ Roles are `group`, `text`, `heading`, `button`, `link`, `checkBox`,
 `disclosure`, `colorWell`, `menu`, `menuBar`, `menuItem`,
 `menuItemCheckBox`, `menuItemRadio`, `region`, `log`, `timer`, `alert`,
 `separator`, `rowHeader`, `search`, `article`, `navigation`, `deletion`,
-`insertion`, `tabPanel`, `main`, `banner`, `contentInfo` and
-`complementary`. States are `disabled`, `checked`,
+`insertion`, `tabPanel`, `main`, `banner`, `contentInfo`, `complementary`
+and `form`. States are `disabled`, `checked`,
 `mixed`, `selected`, `expanded`, `expandable`, `multiline`, `password`,
 `readOnly`, `selectable`, `multiselectable`, `offscreen`, `segment`,
 `search`, `invalid`, `sortAscending`, `sortDescending`, `sortOther`,
@@ -143,7 +146,7 @@ Commands that act on an element take one of:
 | Selector | Names |
 | --- | --- |
 | `@e7` (or `e7`) | the element a snapshot or diff gave that ref, in its window |
-| `key=<key>` | the one element of the window whose key the app set (`Element.Key`, `Context.Key`) |
+| `key=<key>` | the one element of the window whose key the app set (`Element.Key`), or the first element of the row of a `For` or a list with that key |
 | `id=<digits>` | the element with that ID, as `--full` and `--json` show |
 
 Write keys as lines show them: `key=add`, `key=7` (a number), `key=true`

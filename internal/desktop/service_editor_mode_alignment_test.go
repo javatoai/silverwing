@@ -5,6 +5,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,9 +16,9 @@ func TestServiceEditorFormModeLabelCentered(t *testing.T) {
 				s := &app{
 					workspaceUnit: workspaceController{state: workspaceState{serviceEditor: &serviceEditorState{commandsMode: "form", copiesMode: "form"}}},
 				}
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Column(c).Fill().Padding(12).Children(func() { s.renderBootstrapEditorModes(c, p, page) })
+				tester := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() { s.renderBootstrapEditorModes(p, page) })
 				}, 480, 150)
 				button, ok := tester.Find("表单配置")
 				if !ok {

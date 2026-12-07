@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/productprofile"
@@ -32,84 +33,84 @@ func cachedSettingsAboutLogo() *ui.Bitmap {
 	return settingsAboutLogoCache.bitmap
 }
 
-func settingsSystemCard(context *ui.Context, theme palette, children func()) {
-	ui.Column(context).FillWidth().MinWidth(0).Padding(16).Gap(20).Background(theme.surface).Border(1, theme.line).Radius(12).Label("系统设置卡片").Children(children)
+func settingsSystemCard(theme palette, children func()) {
+	ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Padding(16), style.Gap(20), style.Background(theme.surface), style.BorderWidth(1), style.BorderColor(theme.line), style.Radius(12)).Label("系统设置卡片").Children(children)
 }
 
-func settingsSystemAction(context *ui.Context, key, iconName, text string, theme palette, disabled bool) bool {
-	button := ui.ButtonBase(context.Key(key)).Row().Height(34).Padding(0, 12).Gap(7).Radius(8).Border(1, theme.line).AlignItems(ui.Center).Label(text).Disabled(disabled)
-	background, foreground := theme.surface, theme.text
-	if disabled {
-		background, foreground = theme.soft, theme.muted
-	} else if button.Hovered() {
-		background = theme.soft
-	}
-	button.Background(background).TextColor(foreground).Children(func() {
-		icon(context, iconName, 17, foreground)
-		label(context, text, 13, foreground).NoWrap()
+func settingsSystemAction[V ui.BoolValue](key, iconName, text string, theme palette, disabled V) ui.Element {
+	return ui.ButtonBase().Key(key).Style(style.Direction(style.Horizontal), style.Height(34), style.Padding(0, 12), style.Gap(7),
+		style.Radius(8), style.BorderWidth(1), style.BorderColor(theme.line), style.Align(style.Center),
+		style.Background(theme.surface), style.Hover(style.Background(theme.soft)), style.Disabled(style.Background(theme.soft))).
+		Label(text).Disabled(disabled).Children(func() {
+		ui.Icon(icons[iconName]).Style(style.Width(17), style.Height(17), style.NoShrink(true), style.TextColor(theme.text), style.Disabled(style.TextColor(theme.muted)))
+		label(text, 13, theme.text).Style(style.NoWrap(true), style.Disabled(style.TextColor(theme.muted)))
 	})
-	return button.Clicked()
 }
 
-func (state *app) settingsAbout(context *ui.Context, theme palette) {
-	settingsSystemCard(context, theme, func() {
-		ui.Row(context).FillWidth().MinWidth(0).Wrap().Gap(12).AlignItems(ui.Center).Label("SilverWing 产品信息").Children(func() {
+func (state *app) settingsAbout(theme palette) {
+	context := ui.Current()
+	settingsSystemCard(theme, func() {
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true), style.Gap(12), style.Align(style.Center)).Label("SilverWing 产品信息").Children(func() {
 			if logo := cachedSettingsAboutLogo(); logo != nil {
-				ui.Image(context.Key("about-silverwing-logo"), logo).Width(48).Height(48).Shrink(0).Fit(ui.Contain).Label("SilverWing 应用图标")
+				ui.Image(logo).Fit(ui.Contain).Key("about-silverwing-logo").Style(style.Width(48), style.Height(48), style.NoShrink(true)).Label("SilverWing 应用图标")
 			}
-			ui.Column(context).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				label(context, productprofile.CLIName, 20, theme.text).FontWeight(600).Wrap()
-				label(context, "MyGO 原生桌面", 12, theme.muted).Wrap()
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+				label(productprofile.CLIName, 20, theme.text).Style(style.FontWeight(600), style.Wrap(true))
+				label("MyGO 原生桌面", 12, theme.muted).Style(style.Wrap(true))
 			})
-			ui.Box(context).Shrink(0).Padding(6, 10).Background(theme.soft).Radius(8).Label("当前版本 " + domain.CurrentProductVersion).Children(func() {
-				label(context, "版本 "+domain.CurrentProductVersion, 10, theme.muted).NoWrap()
+			ui.Box().Style(style.NoShrink(true), style.Padding(6, 10), style.Background(theme.soft), style.Radius(8)).Label("当前版本 " + domain.CurrentProductVersion).Children(func() {
+				label("版本 "+domain.CurrentProductVersion, 10, theme.muted).Style(style.NoWrap(true))
 			})
 		})
-		ui.Divider(context)
-		ui.Column(context).FillWidth().MinWidth(0).Gap(8).Children(func() {
-			label(context, "GitHub", 13, theme.text).FontWeight(500)
-			label(context, silverwingRepositoryURL, 11, theme.muted).FillWidth().MinWidth(0).Wrap().Selectable()
-			ui.Row(context).FillWidth().MinWidth(0).Wrap().Gap(8).Label("GitHub 仓库操作").Children(func() {
-				if settingsSystemAction(context, "about-open-GitHub", "launch", "打开仓库", theme, false) {
+		ui.Divider()
+		ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8)).Children(func() {
+			label("GitHub", 13, theme.text).Style(style.FontWeight(500))
+			label(silverwingRepositoryURL, 11, theme.muted).Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true)).Selectable()
+			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true), style.Gap(8)).Label("GitHub 仓库操作").Children(func() {
+				settingsSystemAction("about-open-GitHub", "launch", "打开仓库", theme, false).OnClick(func() {
 					mygo.Shell.OpenExternal(silverwingRepositoryURL)
-				}
-				if settingsSystemAction(context, "about-copy-GitHub", "copy", "复制地址", theme, false) {
-					state.copyTextToClipboard(context.Services(), silverwingRepositoryURL, "GitHub 仓库地址已复制")
-				}
-				if settingsSystemAction(context, "about-releases", "launch", "版本发布", theme, false) {
+				})
+				settingsSystemAction("about-copy-GitHub", "copy", "复制地址", theme, false).OnClick(func() {
+					state.copyTextToClipboard(context, silverwingRepositoryURL, "GitHub 仓库地址已复制")
+				})
+				settingsSystemAction("about-releases", "launch", "版本发布", theme, false).OnClick(func() {
 					mygo.Shell.OpenExternal(silverwingReleasesURL)
-				}
+				})
 			})
 		})
 	})
 }
 
-func (state *app) settingsAppData(context *ui.Context, theme palette) {
-	settingsSystemCard(context, theme, func() {
-		label(context, "应用数据目录", 19, theme.text).FontWeight(600).Wrap()
-		home := state.snapshot.Home
-		disabled := strings.TrimSpace(home) == ""
-		if disabled {
-			label(context, "应用数据目录尚未加载", 11, theme.muted).FillWidth().MinWidth(0).Wrap()
-		} else {
-			label(context, home, 11, theme.muted).FillWidth().MinWidth(0).Wrap().Selectable()
-		}
-		ui.Row(context).FillWidth().MinWidth(0).Wrap().Gap(8).Label("应用数据目录操作").Children(func() {
-			if settingsSystemAction(context, "settings-app-data-open", "folder", "打开目录", theme, disabled) && !disabled {
-				state.act("system.open", "", "", "", home, "", map[string]any{"desktopSystemOpenDirectory": true})
-			}
-			if settingsSystemAction(context, "settings-app-data-copy", "copy", "复制路径", theme, disabled) && !disabled {
-				state.copyTextToClipboard(context.Services(), home, "应用数据目录路径已复制")
-			}
-			pickerDisabled := disabled || state.settingsUnit.state.settingsPickerBusy
-			if settingsSystemAction(context, "settings-app-data-new-instance", "launch", "选择目录并打开新窗口", theme, pickerDisabled) {
-				state.chooseNewProfile(home)
-			}
+func (state *app) settingsAppData(theme palette) {
+	context := ui.Current()
+	home := func() string {
+		state.observeSettingsView()
+		return state.snapshot.Home
+	}
+	disabled := func() bool { return strings.TrimSpace(home()) == "" }
+	pickerDisabled := func() bool { return disabled() || state.settingsUnit.state.settingsPickerBusy }
+	settingsSystemCard(theme, func() {
+		label("应用数据目录", 19, theme.text).Style(style.FontWeight(600), style.Wrap(true))
+		ui.Show(disabled, func() {
+			label("应用数据目录尚未加载", 11, theme.muted).Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true))
+		}, func() {
+			ui.Text(home).Style(style.FontSize(11), style.TextColor(theme.muted), style.Width(style.Fill), style.MinWidth(0), style.Wrap(true)).Selectable()
+		})
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true), style.Gap(8)).Label("应用数据目录操作").Children(func() {
+			settingsSystemAction("settings-app-data-open", "folder", "打开目录", theme, disabled).OnClick(func() {
+				state.act("system.open", "", "", "", state.snapshot.Home, "", map[string]any{"desktopSystemOpenDirectory": true})
+			})
+			settingsSystemAction("settings-app-data-copy", "copy", "复制路径", theme, disabled).OnClick(func() {
+				state.copyTextToClipboard(context, state.snapshot.Home, "应用数据目录路径已复制")
+			})
+			settingsSystemAction("settings-app-data-new-instance", "launch", "选择目录并打开新窗口", theme, pickerDisabled).OnClick(func() {
+				state.chooseNewProfile(state.snapshot.Home)
+			})
 			if extension := profilelaunch.ShortcutExtension(); extension != "" {
-				shortcutDisabled := pickerDisabled || state.snapshot.ProfileID == ""
-				if settingsSystemAction(context, "settings-app-data-shortcut", "file", "另存为快捷方式", theme, shortcutDisabled) {
-					state.chooseProfileShortcut(home, state.snapshot.ProfileID, extension)
-				}
+				shortcutDisabled := func() bool { return pickerDisabled() || state.snapshot.ProfileID == "" }
+				settingsSystemAction("settings-app-data-shortcut", "file", "另存为快捷方式", theme, shortcutDisabled).OnClick(func() {
+					state.chooseProfileShortcut(state.snapshot.Home, state.snapshot.ProfileID, extension)
+				})
 			}
 		})
 	})
@@ -121,7 +122,7 @@ func (s *app) chooseNewProfile(home string) {
 	}
 	s.settingsUnit.state.settingsPickerBusy = true
 	win := s.win
-	win.Invalidate()
+	s.refreshDesktop()
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent: win, Title: "选择新实例的应用数据目录", DefaultPath: filepath.Dir(home),
@@ -131,7 +132,7 @@ func (s *app) chooseNewProfile(home string) {
 		if selected {
 			err = profilelaunch.OpenDesktop(home, paths[0])
 		}
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			s.settingsUnit.state.settingsPickerBusy = false
 			if err != nil {
 				s.lastError, s.lastMessage = err.Error(), ""
@@ -181,7 +182,7 @@ func (s *app) saveProfileShortcut(home, profileID, path string, confirmed os.Fil
 	}
 	s.settingsUnit.state.settingsPickerBusy = true
 	win := s.win
-	win.Invalidate()
+	s.refreshDesktop()
 	go func() {
 		executable, err := os.Executable()
 		if err == nil {
@@ -189,7 +190,7 @@ func (s *app) saveProfileShortcut(home, profileID, path string, confirmed os.Fil
 				Home: home, Executable: executable, ProfileID: profileID,
 			}, confirmed)
 		}
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			s.settingsUnit.state.settingsPickerBusy = false
 			if err != nil {
 				s.lastError, s.lastMessage = "创建启动快捷方式失败："+err.Error(), ""

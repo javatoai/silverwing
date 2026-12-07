@@ -1,7 +1,6 @@
 package genbuapi
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -9,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"sort"
@@ -68,13 +66,6 @@ type uatPodIdentity struct {
 	AppVersion  string
 	CreatedTime string
 }
-
-// uatPodRequestNotSent marks a failure that prevented release or restart dispatch.
-type uatPodRequestNotSent struct{ cause error }
-
-func (err *uatPodRequestNotSent) Error() string { return err.cause.Error() }
-func (err *uatPodRequestNotSent) Unwrap() error { return err.cause }
-func (*uatPodRequestNotSent) RequestNotSent()   {}
 
 // PreviewUATPodOperation validates the target and fingerprints the request.
 func (client *Client) PreviewUATPodOperation(ctx context.Context, request UATPodOperationRequest) (UATPodOperationResult, error) {
@@ -298,7 +289,7 @@ func matchesPodOperationScope(row map[string]any, environment, appID string) boo
 
 func (client *genbuClient) submitUATPodOperation(request UATPodOperationRequest, operation preparedUATPodOperation, body []byte, token string, result *UATPodOperationResult, beforeWrite func(context.Context, UATPodOperationResult) error) error {
 	if err := client.ctx.Err(); err != nil {
-		return &uatPodRequestNotSent{cause: err}
+		return &mutationNotSent{cause: err}
 	}
 	if beforeWrite != nil {
 		if err := beforeWrite(client.ctx, *result); err != nil {
@@ -314,56 +305,5 @@ func (client *genbuClient) submitUATPodOperation(request UATPodOperationRequest,
 }
 
 func (client *genbuClient) writeUATMutation(method, path string, body []byte, appID, token string) error {
-	if err := client.ctx.Err(); err != nil {
-		return &uatPodRequestNotSent{cause: err}
-	}
-	request, err := http.NewRequestWithContext(client.ctx, method, client.genbuURL+path, bytes.NewReader(body))
-	if err != nil {
-		return &uatPodRequestNotSent{cause: fmt.Errorf("无法创建 Genbu UAT 操作请求")}
-	}
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("User-Agent", "genbu/0.2.2")
-	request.Header.Set("X-Token", token)
-	request.Header.Set("App-Id", appID)
-	request.Header.Set("System-Code", systemCode)
-	// Disable body replay and redirects for this mutation.
-	request.GetBody = nil
-	httpClient := *client.httpClient
-	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-
-	response, err := httpClient.Do(request)
-	if err != nil {
-		var rejected RequestNotSentError
-		if errors.As(err, &rejected) {
-			return rejected
-		}
-		return ErrUATPodSubmitUnknown
-	}
-	defer response.Body.Close()
-	if response.StatusCode >= 400 && response.StatusCode < 500 && response.StatusCode != http.StatusRequestTimeout {
-		return fmt.Errorf("%w（HTTP %d）", ErrUATPodSubmitRejected, response.StatusCode)
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return ErrUATPodSubmitUnknown
-	}
-	const maxReceiptBytes = 64 << 10
-	content, err := io.ReadAll(io.LimitReader(response.Body, maxReceiptBytes+1))
-	if err != nil || len(content) > maxReceiptBytes {
-		return ErrUATPodSubmitUnknown
-	}
-	var receipt struct {
-		Code json.Number `json:"code"`
-	}
-	if err := json.Unmarshal(content, &receipt); err != nil {
-		return ErrUATPodSubmitUnknown
-	}
-	code, err := receipt.Code.Int64()
-	if err != nil {
-		return ErrUATPodSubmitUnknown
-	}
-	if code != 20000 {
-		return fmt.Errorf("%w（业务码 %d）", ErrUATPodSubmitRejected, code)
-	}
-	return nil
+	return client.writeMutation(method, path, body, appID, token, ErrUATPodSubmitRejected, ErrUATPodSubmitUnknown)
 }

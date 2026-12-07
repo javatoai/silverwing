@@ -8,24 +8,24 @@ import (
 
 func TestDefaultCodeBlockCopyHookPreservesNativeLayoutAndFailureFeedback(t *testing.T) {
 	source := "```go\nraw()\n```\n"
-	tester, _ := rvView(&source, nil)
+	tester, _ := rvView(t, source, nil)
 	tester.SetLocale("en")
 	if err := tester.Click("Copy code"); err != nil || tester.Clipboard() != "raw()\n" || !tester.HasText("Copied") {
-		t.Fatalf("nil hook changed default code copy: %v, clipboard=%q", err, tester.Clipboard())
+		t.Fatalf("default code copy: %v, clipboard=%q", err, tester.Clipboard())
 	}
 
 	succeed, calls := true, 0
-	options := &Options{CopyCode: func(c *ui.Context, block *CodeBlockView) bool {
+	options := &Options{CopyCode: func(block *CodeBlockView) bool {
 		calls++
 		if block.Language != "go" || block.Code() != "raw()\n" {
 			t.Fatal("native code metadata was lost")
 		}
 		if succeed {
-			c.WriteClipboard("original()\r\n")
+			ui.Current().WriteClipboard("original()\r\n")
 		}
 		return succeed
 	}}
-	tester, _ = rvView(&source, options)
+	tester, _ = rvView(t, source, options)
 	tester.SetLocale("en")
 	if !tester.HasText("Code, go") || !tester.HasText("raw()") {
 		t.Fatal("copy hook replaced the native code layout")
@@ -38,7 +38,6 @@ func TestDefaultCodeBlockCopyHookPreservesNativeLayoutAndFailureFeedback(t *test
 	if err := tester.Click("Copy code"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Frame()
 	if tester.Clipboard() != "keep" || tester.HasText("Copied") || calls != 2 {
 		t.Fatal("failed host copy changed the clipboard or kept the old success indicator")
 	}

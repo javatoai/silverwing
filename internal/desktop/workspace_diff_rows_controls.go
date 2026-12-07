@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/workspace"
 )
@@ -16,8 +17,8 @@ type workspaceDiffRowsMatch struct{ sourceIndex, start, end int }
 
 type workspaceDiffRowsControls struct {
 	searchOpen, lineOpen          bool
-	focusSearch, focusLine        bool
-	returnFocus, revealMatch      bool
+	searchField, lineField        ui.Element
+	revealMatch                   bool
 	old                           bool
 	query, matchedQuery, lineText string
 	matchedOld, matchedStrict     bool
@@ -59,6 +60,7 @@ func (controls *workspaceDiffRowsControls) refresh(view *workspaceDiffRowsView) 
 }
 
 func (view *workspaceDiffRowsView) find(query string, direction int) bool {
+	defer view.publishRowsView()
 	controls := &view.controls
 	controls.query = query
 	controls.refresh(view)
@@ -83,10 +85,12 @@ func (view *workspaceDiffRowsView) find(query string, direction int) bool {
 	if folded {
 		controls.message = "已展开匹配行附近的上下文"
 	}
+	view.revealMatchX()
 	return true
 }
 
 func (view *workspaceDiffRowsView) goToLine(old bool, number int) bool {
+	defer view.publishRowsView()
 	controls := &view.controls
 	lineSources := view.newLineSources
 	if old {
@@ -112,40 +116,54 @@ func (view *workspaceDiffRowsView) goToLine(old bool, number int) bool {
 	return true
 }
 
+
 func (view *workspaceDiffRowsView) openSearch() {
 	view.controls.searchOpen, view.controls.lineOpen = true, false
-	view.controls.focusSearch, view.controls.focusLine = true, false
 	view.controls.message = ""
+	view.publishRowsView()
+	if view.controls.searchField.Valid() {
+		view.controls.searchField.Focus()
+	}
 }
 
 func (view *workspaceDiffRowsView) openLine() {
 	view.controls.searchOpen, view.controls.lineOpen = false, true
-	view.controls.focusSearch, view.controls.focusLine = false, true
 	view.controls.message = ""
+	view.publishRowsView()
+	if view.controls.lineField.Valid() {
+		view.controls.lineField.Focus()
+	}
 }
 
 func (view *workspaceDiffRowsView) closeControls() {
 	view.controls.searchOpen, view.controls.lineOpen = false, false
-	view.controls.returnFocus = true
 	view.controls.message = ""
+	view.focusReadingPane()
+	view.publishRowsView()
 }
 
-// Register navigation on the panes, which contain only read-only code. The
-// editable find/line controls explicitly opt into their own keys below; a
-// different input elsewhere in the review page cannot trigger these bindings.
-func (view *workspaceDiffRowsView) bindPaneShortcuts(pane ui.Element, state *workspaceHistoryState, old bool) {
-	openSearch := func() { view.controls.old = old; view.openSearch() }
-	openLine := func() { view.controls.old = old; view.openLine() }
-	pane.OnShortcut(ui.Cmd, ui.KeyF, openSearch)
-	pane.OnShortcut(ui.Ctrl, ui.KeyG, openLine)
+func (view *workspaceDiffRowsView) useDiffSide(old bool) {
+	if view.controls.old == old {
+		return
+	}
+	view.controls.old = old
+	view.controls.refresh(view)
+	view.publishRowsView()
+}
+
+// Only the read-only panes and their toolbar own these shortcuts.
+func (view *workspaceDiffRowsView) bindPaneShortcuts(pane ui.Element, state *workspaceHistoryState, old func() bool) {
+	pane.OnShortcut(ui.Cmd, ui.KeyF, func() { view.useDiffSide(old()); view.openSearch() })
+	pane.OnShortcut(ui.Ctrl, ui.KeyG, func() { view.useDiffSide(old()); view.openLine() })
 	moveFind := func(direction int) {
-		view.controls.old, view.controls.searchOpen = old, true
+		view.useDiffSide(old())
 		if view.controls.query == "" {
-			view.controls.focusSearch = true
+			view.openSearch()
 			return
 		}
+		view.controls.searchOpen, view.controls.lineOpen = true, false
 		if view.find(view.controls.query, direction) {
-			view.controls.returnFocus = true
+			view.focusReadingPane()
 		}
 	}
 	pane.OnShortcut(0, ui.KeyF3, func() { moveFind(1) })
@@ -159,28 +177,23 @@ func (view *workspaceDiffRowsView) bindPaneShortcuts(pane ui.Element, state *wor
 		if runtime.GOOS == "darwin" {
 			mods, key = ui.Super, ui.KeyF8
 		}
-		pane.OnShortcut(mods, key, func() { view.controls.old = old; view.moveHunk(state, 1) })
-		pane.OnShortcut(mods|ui.Shift, key, func() { view.controls.old = old; view.moveHunk(state, -1) })
+		move := func(step int) { view.useDiffSide(old()); view.moveHunk(state, step) }
+		pane.OnShortcut(mods, key, func() { move(1) })
+		pane.OnShortcut(mods|ui.Shift, key, func() { move(-1) })
 	}
 }
 
-func workspaceDiffRowsToolButton(c *ui.Context, key, text string, p palette, enabled bool) bool {
-	button := ui.ButtonBase(c.Key(key)).Height(24).Padding(0, 7).Radius(5).Center().Label(text).Disabled(!enabled)
-	bg := p.surface
-	if button.Hovered() && enabled {
-		bg = p.selected
-	}
-	button.Background(bg).Children(func() {
-		ink := p.text
-		if !enabled {
-			ink = p.muted
-		}
-		label(c, text, 10, ink).NoWrap()
-	})
-	return enabled && button.Clicked()
+func workspaceDiffRowsToolButton[T ui.StringValue](key string, text T, p palette) ui.Element {
+	button := ui.ButtonBase().Key(key).Style(
+		s.Height(24), s.Padding(0, 7), s.Radius(5), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(p.surface), s.TextColor(p.text),
+		s.Hover(s.Background(p.selected)), s.Disabled(s.TextColor(p.muted)),
+	).Label(text)
+	button.Children(func() { ui.Text(text).Style(s.FontSize(10), s.NoWrap(true)) })
+	return button
 }
 
-func renderWorkspaceDiffRowsNavigation(c *ui.Context, p palette, state *workspaceHistoryState, view *workspaceDiffRowsView, comparison *workspace.WorkspaceFileComparison) {
+func renderWorkspaceDiffRowsNavigation(p palette, state *workspaceHistoryState, view *workspaceDiffRowsView, comparison *workspace.WorkspaceFileComparison) {
 	if view.singlePane {
 		return
 	}
@@ -188,140 +201,141 @@ func renderWorkspaceDiffRowsNavigation(c *ui.Context, p palette, state *workspac
 	if state.DiffHunkSelected && state.DiffHunkIndex >= count {
 		state.DiffHunkIndex, state.DiffHunkSelected = max(0, count-1), count > 0
 	}
-	header := workspaceDiffHeader(c, p, state, comparison, firstNonZeroSplitRatio(state.SplitRatio, .5), func(_ float32) {
-		workspaceDiffHunkButton(c, "workspace-diff-rows-hunk-previous", "上一处", p, count > 0, func() { view.moveHunk(state, -1) })
-		text := "无差异块"
-		if count > 0 && state.DiffHunkSelected {
-			text = strconv.Itoa(state.DiffHunkIndex+1) + " / " + strconv.Itoa(count)
-		} else if count > 0 {
-			text = strconv.Itoa(count) + " 处差异"
-		}
-		label(c, text, 10, p.muted).NoWrap()
-		workspaceDiffHunkButton(c, "workspace-diff-rows-hunk-next", "下一处", p, count > 0, func() { view.moveHunk(state, 1) })
+	changes := view.rowsChanges()
+	hasHunks := func() bool { return count > 0 }
+	ratio := func() float32 { return firstNonZeroSplitRatio(view.splitPercent.Get()/100, .5) }
+	header := workspaceDiffHeader(p, state, comparison, ratio, func(_ func() float32) {
+		workspaceDiffHunkButton("workspace-diff-rows-hunk-previous", "上一处", p, hasHunks, func() { view.moveHunk(state, -1) })
+		ui.Text(func() string {
+			changes.Get()
+			switch {
+			case count == 0:
+				return "无差异块"
+			case state.DiffHunkSelected:
+				return strconv.Itoa(state.DiffHunkIndex+1) + " / " + strconv.Itoa(count)
+			default:
+				return strconv.Itoa(count) + " 处差异"
+			}
+		}).Style(s.FontSize(10), s.TextColor(p.muted), s.NoWrap(true))
+		workspaceDiffHunkButton("workspace-diff-rows-hunk-next", "下一处", p, hasHunks, func() { view.moveHunk(state, 1) })
 		added, removed := workspaceDiffRowsStats(view)
-		label(c, "+"+formatWorkspaceDiffCount(added), 10, p.green).NoWrap().Shrink(0)
-		label(c, "−"+formatWorkspaceDiffCount(removed), 10, p.danger).NoWrap().Shrink(0)
+		label("+"+formatWorkspaceDiffCount(added), 10, p.green).Style(s.NoWrap(true), s.NoShrink(true))
+		label("−"+formatWorkspaceDiffCount(removed), 10, p.danger).Style(s.NoWrap(true), s.NoShrink(true))
 	}, func() {
-		if workspaceDiffRowsToolButton(c, "workspace-diff-rows-find", "查找", p, true) {
-			view.openSearch()
-		}
-		if workspaceDiffRowsToolButton(c, "workspace-diff-rows-line", "跳到行", p, true) {
-			view.openLine()
-		}
+		workspaceDiffRowsToolButton("workspace-diff-rows-find", "查找", p).OnClick(view.openSearch)
+		workspaceDiffRowsToolButton("workspace-diff-rows-line", "跳到行", p).OnClick(view.openLine)
 	})
-	view.bindPaneShortcuts(header, state, view.controls.old)
+	view.bindPaneShortcuts(header, state, func() bool { return view.controls.old })
 }
 
-func renderWorkspaceDiffRowsControls(c *ui.Context, p palette, view *workspaceDiffRowsView) {
-	controls := &view.controls
-	controls.refresh(view)
-	if !controls.searchOpen && !controls.lineOpen {
-		return
-	}
-	bar := ui.Row(c).FillWidth().Height(32).Shrink(0).Padding(2, 6).Gap(4).AlignItems(ui.Center)
-	bar.OnShortcut(0, ui.KeyEscape, view.closeControls)
-	if controls.searchOpen {
-		bar.OnShortcut(0, ui.KeyF3, func() { view.find(controls.query, 1) })
-		bar.OnShortcut(ui.Shift, ui.KeyF3, func() { view.find(controls.query, -1) })
-	}
-	bar.Children(func() {
-		if !view.singlePane {
-			side := "当前版本"
-			if controls.old {
-				side = "修改前"
-			}
-			if workspaceDiffRowsToolButton(c, "workspace-diff-rows-control-side", side, p, true) {
-				controls.old = !controls.old
-				controls.refresh(view)
-			}
+func renderWorkspaceDiffRowsControls(p palette, view *workspaceDiffRowsView) {
+	controls, changes := &view.controls, view.rowsChanges()
+	ui.DynamicOn(func() string {
+		changes.Get()
+		switch {
+		case controls.searchOpen:
+			return "find"
+		case controls.lineOpen:
+			return "line"
+		default:
+			return ""
 		}
-		if controls.searchOpen {
-			input := ui.TextInput(c.Key("workspace-diff-rows-search-input"), &controls.query).Grow(1).MinWidth(0).FontSize(11).Label("查找差异文本").Placeholder("查找差异文本")
-			input.OnChange(func() { controls.refresh(view); controls.message = "" })
-			input.OnShortcut(ui.Cmd, ui.KeyF, func() { input.Focus() })
-			input.OnShortcut(0, ui.KeyEscape, view.closeControls)
-			if runtime.GOOS == "darwin" {
-				input.OnShortcut(ui.Super, ui.KeyG, func() { view.find(controls.query, 1) })
-				input.OnShortcut(ui.Super|ui.Shift, ui.KeyG, func() { view.find(controls.query, -1) })
-			}
-			input.HandleInput(func(event ui.InputEvent) bool {
-				if event.Kind != ui.InputKeyDown {
-					return false
-				}
-				if event.Key == ui.KeyEscape && event.Mods == 0 {
-					view.closeControls()
-					return true
-				}
-				if (event.Key == ui.KeyEnter || event.Key == ui.KeyF3) && (event.Mods == 0 || event.Mods == ui.Shift) {
-					direction := 1
-					if event.Mods == ui.Shift {
-						direction = -1
+	}, func(mode string) {
+		if mode == "" {
+			return
+		}
+		bar := ui.Row().Style(s.Width(s.Fill), s.Height(32), s.NoShrink(true), s.Padding(2, 6), s.Gap(4), s.Align(s.Center)).
+			OnShortcut(0, ui.KeyEscape, view.closeControls)
+		if mode == "find" {
+			bar.OnShortcut(0, ui.KeyF3, func() { view.find(controls.query, 1) })
+			bar.OnShortcut(ui.Shift, ui.KeyF3, func() { view.find(controls.query, -1) })
+		}
+		bar.Children(func() {
+			if !view.singlePane {
+				workspaceDiffRowsToolButton("workspace-diff-rows-control-side", func() string {
+					changes.Get()
+					if controls.old {
+						return "修改前"
 					}
-					view.find(controls.query, direction)
-					return true
-				}
-				return false
+					return "当前版本"
+				}, p).OnClick(func() { view.useDiffSide(!controls.old) })
+			}
+			if mode == "find" {
+				renderWorkspaceDiffRowsFind(p, view)
+			} else {
+				renderWorkspaceDiffRowsGoToLine(p, view)
+			}
+			workspaceDiffRowsToolButton("workspace-diff-rows-control-close", "关闭", p).OnClick(view.closeControls)
+		})
+		if mode == "find" {
+			ui.Show(func() bool { changes.Get(); return view.changedOnly }, func() {
+				label("仅在改动行中查找", 10, p.muted).Style(s.Padding(0, 8), s.NoWrap(true), s.NoShrink(true))
 			})
-			if controls.focusSearch {
-				input.Focus()
-				controls.focusSearch = false
-			}
-			label(c, strconv.Itoa(controls.match+1)+" / "+strconv.Itoa(len(controls.matches))+" 处", 10, p.muted).NoWrap()
-			if workspaceDiffRowsToolButton(c, "workspace-diff-rows-find-previous", "上一个", p, len(controls.matches) > 0) {
-				view.find(controls.query, -1)
-			}
-			if workspaceDiffRowsToolButton(c, "workspace-diff-rows-find-next", "下一个", p, len(controls.matches) > 0) {
-				view.find(controls.query, 1)
-			}
-		} else {
-			input := ui.TextInput(c.Key("workspace-diff-rows-line-input"), &controls.lineText).Width(140).MinWidth(0).FontSize(11).Label("跳到原始行").Placeholder("原始行号")
-			input.OnShortcut(0, ui.KeyEscape, view.closeControls)
-			input.HandleInput(func(event ui.InputEvent) bool {
-				if event.Kind != ui.InputKeyDown || event.Mods != 0 {
-					return false
-				}
-				if event.Key == ui.KeyEscape {
-					view.closeControls()
-					return true
-				}
-				if event.Key == ui.KeyEnter {
-					view.submitLine()
-					return true
-				}
-				return false
-			})
-			if controls.focusLine {
-				input.Focus()
-				controls.focusLine = false
-			}
-			if workspaceDiffRowsToolButton(c, "workspace-diff-rows-line-go", "跳转", p, true) {
-				view.submitLine()
-			}
-			ui.Spacer(c)
 		}
-		if workspaceDiffRowsToolButton(c, "workspace-diff-rows-control-close", "关闭", p, true) {
-			view.closeControls()
+		ui.Show(func() bool { changes.Get(); return controls.message != "" }, func() {
+			ui.Text(func() string { changes.Get(); return controls.message }).Style(
+				s.FontSize(10), s.TextColor(p.muted), s.Padding(0, 8), s.NoWrap(true), s.NoShrink(true),
+			)
+		})
+	})
+}
+
+func renderWorkspaceDiffRowsFind(p palette, view *workspaceDiffRowsView) {
+	controls, changes := &view.controls, view.rowsChanges()
+	query := ui.NewSignal(controls.query)
+	move := func(direction int) { view.find(query.Peek(), direction) }
+	input := ui.TextInput(query).Placeholder("查找差异文本").OnSubmit(func() { move(1) })
+	el := input.Key("workspace-diff-rows-search-input").Label("查找差异文本").
+		Style(s.Grow(1), s.MinWidth(0), s.FontSize(11)).Ref(&controls.searchField).AutoFocus()
+	el.OnShortcut(ui.Cmd, ui.KeyF, func() { el.Focus() })
+	el.OnShortcut(0, ui.KeyEscape, view.closeControls)
+	el.OnShortcut(0, ui.KeyF3, func() { move(1) })
+	el.OnShortcut(ui.Shift, ui.KeyF3, func() { move(-1) })
+	el.OnShortcut(ui.Shift, ui.KeyEnter, func() { move(-1) })
+	if runtime.GOOS == "darwin" {
+		el.OnShortcut(ui.Super, ui.KeyG, func() { move(1) })
+		el.OnShortcut(ui.Super|ui.Shift, ui.KeyG, func() { move(-1) })
+	}
+	ui.Watch(query.Get, func(value, _ string) {
+		if value != controls.query {
+			controls.query, controls.message = value, ""
+			controls.refresh(view)
+			view.publishRowsView()
 		}
 	})
-	if view.changedOnly && controls.searchOpen {
-		label(c, "仅在改动行中查找", 10, p.muted).Padding(0, 8).NoWrap().Shrink(0)
-	}
-	if controls.message != "" {
-		label(c, controls.message, 10, p.muted).Padding(0, 8).NoWrap().Shrink(0)
-	}
+	ui.Text(func() string {
+		changes.Get()
+		return strconv.Itoa(controls.match+1) + " / " + strconv.Itoa(len(controls.matches)) + " 处"
+	}).Style(s.FontSize(10), s.TextColor(p.muted), s.NoWrap(true))
+	disabled := func() bool { changes.Get(); return len(controls.matches) == 0 }
+	workspaceDiffRowsToolButton("workspace-diff-rows-find-previous", "上一个", p).Disabled(disabled).OnClick(func() { move(-1) })
+	workspaceDiffRowsToolButton("workspace-diff-rows-find-next", "下一个", p).Disabled(disabled).OnClick(func() { move(1) })
+}
+
+func renderWorkspaceDiffRowsGoToLine(p palette, view *workspaceDiffRowsView) {
+	controls := &view.controls
+	value := ui.NewSignal(controls.lineText)
+	submit := func() { controls.lineText = value.Peek(); view.submitLine() }
+	ui.TextInput(value).Placeholder("原始行号").OnSubmit(submit).
+		Key("workspace-diff-rows-line-input").Label("跳到原始行").
+		Style(s.Width(140), s.MinWidth(0), s.FontSize(11)).Ref(&controls.lineField).AutoFocus().
+		OnShortcut(0, ui.KeyEscape, view.closeControls)
+	ui.Watch(value.Get, func(text, _ string) { controls.lineText = text })
+	workspaceDiffRowsToolButton("workspace-diff-rows-line-go", "跳转", p).OnClick(submit)
+	ui.Spacer()
 }
 
 func (view *workspaceDiffRowsView) submitLine() {
 	number, err := strconv.Atoi(strings.TrimSpace(view.controls.lineText))
 	if err != nil || number <= 0 {
 		view.controls.message = "请输入有效的原始行号"
+		view.publishRowsView()
 		return
 	}
 	if view.goToLine(view.controls.old, number) {
-		view.controls.returnFocus = true
+		view.focusReadingPane()
 	}
 }
-
 func (view *workspaceDiffRowsView) currentMatch() (workspaceDiffRowsMatch, bool) {
 	controls := &view.controls
 	if !controls.searchOpen || controls.match < 0 || controls.match >= len(controls.matches) {
@@ -330,29 +344,31 @@ func (view *workspaceDiffRowsView) currentMatch() (workspaceDiffRowsMatch, bool)
 	return controls.matches[controls.match], true
 }
 
-func (view *workspaceDiffRowsView) revealMatchX(c *ui.Context, p palette) {
+func (view *workspaceDiffRowsView) revealMatchX() {
 	if !view.controls.revealMatch {
 		return
 	}
-	view.controls.revealMatch = false
 	match, found := view.currentMatch()
 	if !found {
+		view.controls.revealMatch = false
 		return
 	}
-	cell, scroll, width := view.sourceRows[match.sourceIndex].new, &view.newScroll, view.newViewportWidth
+	cell, width := view.sourceRows[match.sourceIndex].new, view.newViewportWidth
 	if view.controls.old {
-		cell, scroll, width = view.sourceRows[match.sourceIndex].old, &view.oldScroll, view.oldViewportWidth
+		cell, width = view.sourceRows[match.sourceIndex].old, view.oldViewportWidth
 	}
 	if cell.line == nil || width <= 0 {
 		return
 	}
-	left, _ := c.MeasureText(0, workspaceDiffTextSpan(cell.line.Text[:match.start], p.text))
-	right, _ := c.MeasureText(0, workspaceDiffTextSpan(cell.line.Text[:match.end], p.text))
+	view.controls.revealMatch = false
+	left := ui.ShapeText(cell.line.Text[:match.start], workspaceDiffRowsTextStyle(), 0).Width
+	right := ui.ShapeText(cell.line.Text[:match.end], workspaceDiffRowsTextStyle(), 0).Width
 	left, right = left+76, right+76
-	if left < scroll.X {
-		scroll.X = max(0, left-20)
-	} else if right > scroll.X+width {
-		scroll.X = max(0, right-width+20)
+	x := view.lastSharedX
+	if left < x {
+		view.setScroll(max(0, left-20), view.lastSharedY)
+	} else if right > x+width {
+		view.setScroll(max(0, right-width+20), view.lastSharedY)
 	}
 }
 
@@ -371,7 +387,8 @@ func workspaceDiffRowsMatchSpans(spans []ui.Span, match workspaceDiffRowsMatch, 
 				result = append(result, plain)
 			}
 			hit := span
-			hit.Text, hit.Color, hit.Background = span.Text[start-offset:stop-offset], p.text, p.amberBg
+			hit.Text = span.Text[start-offset:stop-offset]
+			hit.Style = s.Of(span.Style, s.TextColor(p.text), s.Background(p.amberBg))
 			result = append(result, hit)
 			if stop < end {
 				plain := span

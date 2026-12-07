@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -33,7 +34,7 @@ func reviewNavigationTestPage(state *workspaceHistoryState, width, height int) (
 	s := &app{
 		page: "tasks", workspaceUnit: workspaceController{state: workspaceState{workspaceHistory: state}}, taskUnit: taskController{state: taskState{tasks: []task{{id: state.TaskID, path: `C:\synthetic\navigation-task`, workspaces: []application.Workspace{item}}}}},
 	}
-	return s, ui.NewTester(func(c *ui.Context) { s.renderWorkspaceReviewPage(c, setTheme(c, false)) }, width, height)
+	return s, ui.NewTester(func() { s.renderWorkspaceReviewPage(setTheme(false)) }, float32(width), float32(height))
 }
 
 func reviewNavigationSetFilter(t *testing.T, tester *ui.Tester, query string) {
@@ -50,8 +51,8 @@ func TestWorkspaceReviewNavigationFlatDisambiguatesNamesAndRenamePaths(t *testin
 	var selected workspace.CompareChange
 	state.FileSelected = func(file workspace.CompareChange) { selected = file }
 	s := &app{}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Width(360).Children(func() { s.renderWorkspaceReviewFileList(c, setTheme(c, false), state, "flat-paths") })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(360), style.Height(style.Fill)).Children(func() { s.renderWorkspaceReviewFileList(setTheme(false), state, "flat-paths") })
 	}, 360, 380)
 	for _, parent := range []string{"src/client", "src/server", "legacy/client → modern/client"} {
 		if _, found := tester.Find(parent); !found {
@@ -105,8 +106,9 @@ func TestWorkspaceReviewNavigationFilterMatchesOldPathWithoutChangingSelection(t
 func TestWorkspaceReviewNavigationFilterRestoresCollapsedDirectoryAndViewScroll(t *testing.T) {
 	state := reviewNavigationTestState()
 	state.FileView = "tree"
-	state.FileScrolls = map[string]*ui.ScrollState{"tree": {}, "flat": {Y: 73}}
-	flatScroll := state.FileScrolls["flat"]
+	flatScroll := ui.NewScrollState()
+	flatScroll.ScrollTo(0, 73)
+	state.FileScrolls = map[string]*ui.ScrollState{"tree": ui.NewScrollState(), "flat": flatScroll}
 	_, tester := reviewNavigationTestPage(state, 1040, 650)
 	if _, found := tester.Find("修改：src/client/Shared.go"); found {
 		t.Fatal("fixture's src directory should start collapsed")
@@ -122,7 +124,8 @@ func TestWorkspaceReviewNavigationFilterRestoresCollapsedDirectoryAndViewScroll(
 	if _, found := tester.Find("修改：src/client/Shared.go"); found || state.ExpandedDirectories["src"] {
 		t.Fatal("clearing the filter did not restore normal directory expansion")
 	}
-	if state.FileScrolls["flat"] != flatScroll || flatScroll.Y != 73 {
+	_, pendingY, hasPending := flatScroll.PendingScroll()
+	if state.FileScrolls["flat"] != flatScroll || !hasPending || pendingY != 73 {
 		t.Fatal("filtering the tree changed the flat view's independent scroll position")
 	}
 }
@@ -140,8 +143,8 @@ func TestWorkspaceReviewNavigationVirtualizesRowsAndKeepsClickAndPrefetchIdentit
 			var selected workspace.CompareChange
 			state.FileSelected = func(file workspace.CompareChange) { selected = file }
 			s := &app{}
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() { s.renderWorkspaceReviewFileList(c, setTheme(c, false), state, "virtual-files") })
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderWorkspaceReviewFileList(setTheme(false), state, "virtual-files") })
 			}, 340, 420)
 			countRows := func() int {
 				n := 0
@@ -167,7 +170,7 @@ func TestWorkspaceReviewNavigationVirtualizesRowsAndKeepsClickAndPrefetchIdentit
 			if scroll == nil {
 				t.Fatal("virtualized list did not retain the view's scroll state")
 			}
-			scroll.Y = 18000
+			scroll.ScrollTo(0, 18000)
 			tester.Frame()
 			if n := countRows(); n == 0 || n > 60 {
 				t.Fatalf("scrolled viewport built %d file rows; want 1..60", n)
@@ -178,7 +181,8 @@ func TestWorkspaceReviewNavigationVirtualizesRowsAndKeepsClickAndPrefetchIdentit
 					continue
 				}
 				box, found := tester.Find(text)
-				if found && box.W > 0 && box.H > 0 {
+				viewport, mounted := tester.Find("变更文件列表")
+				if found && mounted && box.W > 0 && box.H > 0 && viewport.Contains(box.Center()) {
 					clickedPath = strings.TrimPrefix(text, "修改：")
 					if err := tester.Click(text); err != nil {
 						t.Fatal(err)

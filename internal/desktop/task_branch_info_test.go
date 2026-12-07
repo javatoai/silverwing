@@ -11,11 +11,13 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
+	"silverwing-go/internal/domain"
 )
 
 func TestTaskBranchInfoCopyOptions(t *testing.T) {
 	fixture := task{requirementURL: " https://fixture.invalid/requirement ", workspaces: []application.Workspace{{Name: "api", Branch: "feature/api"}, {Name: "job", Branch: "feature/job"}}}
-	options := taskBranchInfoCopyOptions(fixture)
+	s := &app{}
+	options := s.taskBranchInfoCopyOptions(fixture)
 	wantKeys := []string{"services", "branches"}
 	if len(options) != len(wantKeys) {
 		t.Fatalf("removed link cards remain: %+v", options)
@@ -26,7 +28,7 @@ func TestTaskBranchInfoCopyOptions(t *testing.T) {
 		}
 	}
 	fixture.requirementURL = "  "
-	options = taskBranchInfoCopyOptions(fixture)
+	options = s.taskBranchInfoCopyOptions(fixture)
 	if len(options) != 2 || options[0].Text != "api\njob" || options[1].Text != "api：feature/api\njob：feature/job" {
 		t.Fatalf("blank link changed the remaining cards: %+v", options)
 	}
@@ -36,19 +38,27 @@ func TestTaskBranchInfoMatrixPreviewAndCopy(t *testing.T) {
 	for _, width := range []int{960, 1440} {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d-dark-%t", width, dark), func(t *testing.T) {
-				fixture := task{id: "task", path: t.TempDir(), createdAt: "created", requirementURL: "https://fixture.invalid/requirement/" + strings.Repeat("long-url/", 30), workspaces: []application.Workspace{{Name: "api", Branch: "feature/" + strings.Repeat("long-branch/", 40)}, {Name: "job", Branch: "feature/job"}}}
+				shortBranch := "feature/" + strings.Repeat("long-branch/", 40)
+				fixture := task{id: "task", path: t.TempDir(), createdAt: "created", requirementURL: "https://fixture.invalid/requirement/" + strings.Repeat("long-url/", 30),
+					workspaces: []application.Workspace{{Name: "api", Path: t.TempDir(), Branch: "team/" + shortBranch}, {Name: "job", Path: t.TempDir(), Branch: "origin/feature/job"}}}
 				s := &app{
 					taskUnit: taskController{state: taskState{tasks: []task{fixture}}},
 					page:     "tasks",
 				}
+				s.commitWorkspaceGitStatuses(fixture, map[string]domain.WorkspaceGitHealth{
+					fixture.workspaces[0].Path: {State: domain.WorkspaceGitReady, SoleRemote: "team"},
+					fixture.workspaces[1].Path: {State: domain.WorkspaceGitReady},
+				})
 				enableOptionalCLIsForDesktopTest(t, s, "lark")
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					if ui.Button(c, "打开分支信息").Clicked() {
+				tester := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.Button("打开分支信息").OnClick(func() {
 						s.openTaskBranchInfo(s.taskUnit.currentTask())
-					}
-					s.renderTaskBranchInfoDialog(c, p)
-				}, width, 780)
+					})
+					desktopLayer(s.desktopState(), func() *taskBranchInfoState { return s.taskUnit.state.taskBranchInfo }, func() {
+						s.renderTaskBranchInfoDialog(p)
+					})
+				}, float32(width), 780)
 				if err := tester.Click("打开分支信息"); err != nil {
 					t.Fatal(err)
 				}
@@ -56,7 +66,10 @@ func TestTaskBranchInfoMatrixPreviewAndCopy(t *testing.T) {
 					t.Fatal("branch information still shows the retired Lark send action")
 				}
 				var cells [2]ui.Rect
-				options := taskBranchInfoCopyOptions(fixture)
+				options := s.taskBranchInfoCopyOptions(fixture)
+				if options[1].Text != "api："+shortBranch+"\njob：origin/feature/job" {
+					t.Fatalf("single-remote presentation changed an unrelated branch: %q", options[1].Text)
+				}
 				for index, option := range options {
 					cell, found := tester.Find("分支信息区域 · " + option.Key)
 					preview, previewFound := tester.Find("分支信息预览 · " + option.Key)
@@ -109,8 +122,8 @@ func TestTaskBranchInfoMatrixEmptyData(t *testing.T) {
 			page:     "tasks",
 		}
 		s.openTaskBranchInfo(fixture)
-		tester := ui.NewTester(func(c *ui.Context) { s.renderTaskBranchInfoDialog(c, setTheme(c, false)) }, 960, 780)
-		for _, option := range taskBranchInfoCopyOptions(fixture) {
+		tester := ui.NewTester(func() { s.renderTaskBranchInfoDialog(setTheme(false)) }, 960, 780)
+		for _, option := range s.taskBranchInfoCopyOptions(fixture) {
 			tester.SetClipboard("unchanged")
 			if err := tester.Click("复制" + option.Label); err != nil {
 				t.Fatal(err)

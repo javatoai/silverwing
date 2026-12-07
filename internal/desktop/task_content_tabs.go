@@ -51,6 +51,7 @@ func (s *app) prepareTaskContentTab(next int) bool {
 }
 
 func (s *app) activateTaskContentTab(next int) {
+	defer s.refreshDesktop()
 	if s.tab != next {
 		if s.tab == taskFilesTab {
 			s.leaveTaskFiles()

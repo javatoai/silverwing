@@ -149,7 +149,7 @@ func TestMaterialsGitEmptyAndMissingBranchUI(t *testing.T) {
 		s.materialsUnit.state.materialsGitCapture = true
 		cfg, _ := s.materialsGitConfig()
 		s.materialsUnit.state.materialsGitBranches = &materialsGitBranchesState{scope: application.MaterialsGitScope(s.snapshot.Home, cfg), loaded: true, branches: branches}
-		tt := ui.NewTester(func(c *ui.Context) { s.settingsMaterialsGitSync(c, setTheme(c, false)) }, 960, 800)
+		tt := ui.NewTester(func() { s.settingsMaterialsGitSync(setTheme(false)) }, 960, 800)
 		want := "请先在远程仓库创建分支"
 		if len(branches) > 0 {
 			want = "已保存的分支 master 不在远程，请重新选择。"
@@ -169,7 +169,7 @@ func TestMaterialsGitDropdownSaveFailureRetainsSavedBranch(t *testing.T) {
 	s.backend = nil // The existing save action reports an unavailable backend.
 	cfg, _ := s.materialsGitConfig()
 	s.materialsUnit.state.materialsGitBranches = &materialsGitBranchesState{scope: application.MaterialsGitScope(s.snapshot.Home, cfg), loaded: true, branches: []string{"docs/team", "master"}}
-	tt := ui.NewTester(func(c *ui.Context) { s.settingsMaterialsGitSync(c, setTheme(c, false)) }, 960, 800)
+	tt := ui.NewTester(func() { s.settingsMaterialsGitSync(setTheme(false)) }, 960, 800)
 	if err := tt.Click("选择同步分支"); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestMaterialsGitLoginRefreshesBranchesAfterExplicitVerification(t *testing.
 	s, branches, updates := materialsBranchesFixture(t)
 	b := &materialsLoginFake{materialsBranchesFake: branches, logins: make(chan materialsGitLoginCall, 2)}
 	s.backend = b
-	tt := ui.NewTester(func(c *ui.Context) { s.settingsMaterialsGitSync(c, setTheme(c, false)) }, 960, 800)
+	tt := mountedMaterialsGitSettingsTester(s, 960, 800)
 	call := nextMaterialsBranchCall(t, branches)
 	call.reply <- materialsBranchReply{err: &workspace.GitRemoteFailure{Kind: workspace.GitRemoteAuthentication}}
 	materialsGitNextUpdate(t, updates)
@@ -226,6 +226,7 @@ func TestMaterialsGitLoginRefreshesBranchesAfterExplicitVerification(t *testing.
 		t.Fatal(err)
 	}
 	materialsGitNextUpdate(t, updates)
+	tt.Frame()
 	if tt.Clipboard() != "git ls-remote --heads -- 'https://github.com/example/docs.git'" || len(b.logins) != 0 {
 		t.Fatal("fallback did not copy the read-only command")
 	}
@@ -233,6 +234,9 @@ func TestMaterialsGitLoginRefreshesBranchesAfterExplicitVerification(t *testing.
 		t.Fatal(err)
 	}
 	login := nextMaterialsGitLoginCall(t, b)
+	if !tt.HasText("正在等待 Git 凭据助手完成验证…") || !tt.HasText("取消登录验证") {
+		t.Fatal("mounted settings did not show the active verification")
+	}
 	if login.scope != call.scope || len(branches.calls) != 0 {
 		t.Fatal("verification used the wrong scope or tried to refresh before login")
 	}
@@ -259,9 +263,10 @@ func TestMaterialsGitLoginRequiresHTTPSAndDiscardsOldScope(t *testing.T) {
 		config.MaterialsGitSync = &settings
 		raw, _ := json.Marshal(config)
 		s.settingsUnit.state.configJSON = string(raw)
+		s.refreshDesktop()
 	}
 	setURL("http://git.example.invalid/team/docs.git")
-	tt := ui.NewTester(func(c *ui.Context) { s.settingsMaterialsGitSync(c, setTheme(c, false)) }, 960, 800)
+	tt := mountedMaterialsGitSettingsTester(s, 960, 800)
 	call := nextMaterialsBranchCall(t, branches)
 	call.reply <- materialsBranchReply{err: &workspace.GitRemoteFailure{Kind: workspace.GitRemoteAuthentication}}
 	materialsGitNextUpdate(t, updates)
@@ -277,9 +282,13 @@ func TestMaterialsGitLoginRequiresHTTPSAndDiscardsOldScope(t *testing.T) {
 	s.loadMaterialsGitBranches(false)
 	call = nextMaterialsBranchCall(t, branches)
 	call.reply <- materialsBranchReply{err: &workspace.GitRemoteFailure{Kind: workspace.GitRemoteAuthentication}}
-	materialsGitNextUpdate(t, updates)
+	applyMaterialsGitUpdatesUntil(t, updates, func() bool {
+		state := s.materialsGitBranchesCurrent()
+		return state != nil && state.needsLogin
+	})
 	s.beginMaterialsGitLogin()
 	old := nextMaterialsGitLoginCall(t, b)
+	retiredJob := s.materialsGitBranchesCurrent().done
 	setURL("https://git.example.invalid/team/replacement.git")
 	s.observeMaterialsGitBranches()
 	s.loadMaterialsGitBranches(false)
@@ -290,11 +299,32 @@ func TestMaterialsGitLoginRequiresHTTPSAndDiscardsOldScope(t *testing.T) {
 	}
 	current := nextMaterialsBranchCall(t, branches)
 	current.reply <- materialsBranchReply{branches: []string{"master"}}
-	materialsGitNextUpdate(t, updates)
+	applyMaterialsGitUpdatesUntil(t, updates, func() bool { return s.materialsGitBranchReady("master") })
 	old.reply <- nil
-	materialsGitNextUpdate(t, updates)
+	select {
+	case <-retiredJob:
+	case <-time.After(3 * time.Second):
+		t.Fatal("old verification did not deliver its result")
+	}
+	applied := false
+	updates <- func() { applied = true }
+	applyMaterialsGitUpdatesUntil(t, updates, func() bool { return applied })
 	if !s.materialsGitBranchReady("master") || len(branches.calls) != 0 || s.lastMessage != "" {
 		t.Fatal("old verification changed the current branch state")
+	}
+}
+
+func applyMaterialsGitUpdatesUntil(t *testing.T, updates <-chan func(), applied func() bool) {
+	t.Helper()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	for !applied() {
+		select {
+		case update := <-updates:
+			update()
+		case <-timer.C:
+			t.Fatal("missing materials Git result")
+		}
 	}
 }
 

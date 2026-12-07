@@ -210,7 +210,7 @@ func TestProductionDiffDialogReusesFileViewerAndEsc(t *testing.T) {
 				if width == 1440 && !dark {
 					var resizedFileListWidth float32
 					for _, size := range [][2]int{{2240, 1250}, {960, 680}} {
-						tester.SetSize(size[0], size[1])
+						tester.Resize(float32(size[0]), float32(size[1]))
 						panel, ok := tester.Find("Git 差异")
 						if !ok || panel.X != 12 || panel.Y != 12 || panel.W != float32(size[0]-24) || panel.H != float32(size[1]-24) {
 							t.Fatalf("diff did not follow the window at %v: %+v", size, panel)
@@ -221,9 +221,9 @@ func TestProductionDiffDialogReusesFileViewerAndEsc(t *testing.T) {
 						if resizedFileListWidth == 0 {
 							splitter, _ := tester.Find("拖动调整文件列表宽度")
 							x, y := splitter.X+splitter.W/2, splitter.Y+splitter.H/2
-							tester.Press(x, y)
-							tester.Move(x+320, y)
-							tester.Release(x+320, y)
+							tester.Press(ui.Point{X: x, Y: y}, 0)
+							tester.MoveTo(ui.Point{X: x + 320, Y: y})
+							tester.Release(ui.Point{X: x + 320, Y: y})
 							resizedFileListWidth = r.LeftWidth
 							if resizedFileListWidth <= 260 {
 								t.Fatal("drag did not resize the shared file list")

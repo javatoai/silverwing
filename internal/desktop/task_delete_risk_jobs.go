@@ -127,7 +127,6 @@ func (s *app) dispatchIndependentTaskDeleteRisks(action application.Action) bool
 		return true
 	}
 	backend, win := s.backend, s.win
-	win.Invalidate()
 	go func() {
 		result, err := executeTaskDeleteRiskJob(backend, request)
 		if win.IsDestroyed() {
@@ -136,7 +135,7 @@ func (s *app) dispatchIndependentTaskDeleteRisks(action application.Action) bool
 			return
 		}
 		updated := make(chan struct{})
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			defer close(updated)
 			s.finishTaskDeleteRiskJob(request, result, err)
 		})
@@ -222,9 +221,8 @@ func (s *app) invalidateTaskDeleteRiskRead() {
 	}
 }
 
-// renderTaskDeleteDialog calls this even when the dialog is not shown. Reads
-// are canceled on navigation/task changes, and successful old inspections are
-// invalidated when their home/configuration changes before confirmation.
+// Reads are canceled on navigation. Inspection results are invalidated when
+// their home or configuration changes before confirmation.
 func (s *app) observeTaskDeleteRiskJobs() {
 	dialog := s.taskUnit.state.taskDeleteDialog
 	if dialog == nil || !dialog.Open {

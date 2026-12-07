@@ -49,15 +49,12 @@ func (s *app) initMarkdownAutosave() {
 			return errors.New("Markdown 当前仅支持只读阅读")
 		}
 		if s.backend == nil {
-			s.invalidateInstructionEditor()
 			return errors.New("应用后端不可用，Markdown 尚未保存")
 		}
 		if ref.readOnly {
-			s.invalidateInstructionEditor()
 			return errors.New("此文件由系统生成，不能编辑")
 		}
 		if err := s.acquireBackend(ctx); err != nil {
-			s.invalidateInstructionEditor()
 			return err
 		}
 		payload := markdownDraftPayload(ref)
@@ -85,15 +82,12 @@ func (s *app) initMarkdownAutosave() {
 		s.releaseBackend()
 		if err != nil {
 			if isDocumentConflictError(err) {
-				s.invalidateInstructionEditor()
 				return editor.ConflictSaveError{Err: err}
 			}
-			s.invalidateInstructionEditor()
 			return err
 		}
 		hash := dataString(result.Data, "hash")
 		if hash == "" {
-			s.invalidateInstructionEditor()
 			return errors.New("保存请求已返回，但后端没有提供新版本标识；请重新读取文件确认")
 		}
 		s.materialsUnit.state.documentSaveMu.Lock()
@@ -119,12 +113,9 @@ func (s *app) initMarkdownAutosave() {
 	}, func(ctx context.Context, key string) error {
 		return s.writeMarkdownDraft(ctx, key, "", true)
 	})
+	s.materialsUnit.state.markdownAutosave.SetOnBackgroundStatusChange(func() { s.postDocumentAutosaveResult(func() {}) })
 	s.materialsUnit.state.markdownAutosave.SetOnSaved(func(key string, _ editor.SaveSnapshot) {
-		win := s.win
-		if win == nil || win.IsDestroyed() {
-			return
-		}
-		win.Update(func() {
+		s.postDocumentAutosaveResult(func() {
 			ref, ok := s.materialsUnit.documentSaveRef(key)
 			if !ok {
 				return
@@ -132,7 +123,6 @@ func (s *app) initMarkdownAutosave() {
 			state := s.materialsUnit.state.markdownAutosave.Status(key)
 			if ref.kind == "material-text" {
 				s.materialTextSaved(key, ref, state)
-				win.Invalidate()
 				return
 			}
 			if ref.kind == "instruction" {
@@ -143,7 +133,6 @@ func (s *app) initMarkdownAutosave() {
 						}
 					}
 				}
-				win.Invalidate()
 				return
 			}
 			if ref.taskID != s.taskUnit.currentTask().id || ref.path != s.materialsUnit.state.documentPath {
@@ -161,7 +150,6 @@ func (s *app) initMarkdownAutosave() {
 			if state.Error != "" {
 				s.lastError = state.Error
 			}
-			win.Invalidate()
 		})
 	})
 }
@@ -853,10 +841,13 @@ func sameInstructionPath(left, right string) bool {
 	return strings.EqualFold(filepath.Clean(left), filepath.Clean(right))
 }
 
-func (s *app) invalidateInstructionEditor() {
-	win := s.win
-	if win != nil && !win.IsDestroyed() {
-		win.Update(func() { win.Invalidate() })
+func (s *app) postDocumentAutosaveResult(apply func()) {
+	update := taskContextUpdater(s.win, s.taskUnit.state.taskContextUpdate)
+	if update != nil {
+		update(func() {
+			defer s.refreshDesktop()
+			apply()
+		})
 	}
 }
 
@@ -892,22 +883,24 @@ func (s *app) flushMarkdownAutosave(key string) {
 	if s.materialsUnit.state.markdownAutosave == nil || key == "" || !exists || !markdownSaveRefWritable(ref) {
 		return
 	}
+	autosave, win := s.materialsUnit.state.markdownAutosave, s.win
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		failures := s.materialsUnit.state.markdownAutosave.Flush(ctx)
-		win := s.win
+		failures := autosave.Flush(ctx)
 		if win == nil || win.IsDestroyed() {
 			return
 		}
-		win.Update(func() {
+		s.postDesktop(win, func() {
+			if s.materialsUnit.state.markdownAutosave != autosave {
+				return
+			}
 			for _, failure := range failures {
 				ref, ok := s.materialsUnit.documentSaveRef(failure.Path)
 				if ok && ref.kind == "instruction" {
-					state := s.materialsUnit.state.markdownAutosave.Status(failure.Path)
+					state := autosave.Status(failure.Path)
 					if state.Conflict || state.Error != "" || state.Dirty {
 						s.lastError = failure.Message
-						win.Invalidate()
 					}
 					continue
 				}
@@ -970,36 +963,38 @@ func (s *app) discardMarkdownAndReload() {
 		s.lastError = "找不到当前草稿的文档身份"
 		return
 	}
+	autosave, win := s.materialsUnit.state.markdownAutosave, s.win
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		lease, err := s.materialsUnit.state.markdownAutosave.Quiesce(ctx, []string{key})
-		if err == nil && s.materialsUnit.state.markdownAutosave.Status(key).Revision != state.Revision {
+		lease, err := autosave.Quiesce(ctx, []string{key})
+		if err == nil && autosave.Status(key).Revision != state.Revision {
 			err = errors.New("草稿已经产生新的编辑，请再次确认丢弃")
 		}
 		if err == nil {
-			err = s.materialsUnit.state.markdownAutosave.DiscardDraft(ctx, key)
+			err = autosave.DiscardDraft(ctx, key)
 		}
-		win := s.win
 		if win == nil || win.IsDestroyed() {
 			if lease != nil {
 				lease.Release()
 			}
 			return
 		}
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			if lease != nil {
 				defer lease.Release()
 			}
-			if err == nil && s.materialsUnit.state.markdownAutosave.Status(key).Revision != state.Revision {
+			if s.materialsUnit.state.markdownAutosave != autosave {
+				return
+			}
+			if err == nil && autosave.Status(key).Revision != state.Revision {
 				err = errors.New("草稿已经产生新的编辑，最新原文已保留")
 			}
 			if err != nil {
 				s.lastError = "未能丢弃草稿：" + err.Error()
-				win.Invalidate()
 				return
 			}
-			s.materialsUnit.state.markdownAutosave.AcceptDisk(key, "", true)
+			autosave.AcceptDisk(key, "", true)
 			if s.taskUnit.currentTask().id != ref.taskID || s.documentAutosaveKey(s.materialsUnit.state.documentPath) != key {
 				return
 			}

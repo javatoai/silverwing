@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -124,15 +125,15 @@ func TestTagPendingSubmissionBlockedStartFirstFrame(t *testing.T) {
 				for _, workspace := range s.releaseUnit.state.tagBuild.Workspaces {
 					s.releaseUnit.state.tagBuild.Selected[tagBuildWorkspaceKey(workspace)] = true
 				}
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Column(c).Fill().Children(func() {
-						if s.tab == taskTagTab {
-							s.renderTaskTagHistory(c, p, s.taskUnit.currentTask())
-						}
+				tester := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+						ui.Show(func() bool { return s.desktopState().route.Get().tab == taskTagTab }, func() {
+							s.renderTaskTagHistory(p, s.taskUnit.currentTask())
+						})
 					})
-					s.renderTagBuildDialog(c, p)
-				}, width, 780)
+					desktopLayer(s.desktopState(), func() *tagBuildViewState { return s.releaseUnit.state.tagBuild }, func() { s.renderTagBuildDialog(p) })
+				}, float32(width), 780)
 				if err := tester.Click("开始构建"); err != nil {
 					t.Fatal(err)
 				}
@@ -226,6 +227,7 @@ func TestTagPendingSubmissionNonceFailureCancellationAndScope(t *testing.T) {
 		t.Fatal("old failure erased or contaminated new-scope pending state")
 	}
 	s.taskUnit.state.selected = 0
+	publishTagTestState(s)
 	tester.Frame()
 	if tester.HasText("准备构建") {
 		t.Fatal("returning to old task resurrected a retired pending view")
@@ -321,6 +323,7 @@ func TestTagPendingSubmissionLateSuccessStaysInCapturedScope(t *testing.T) {
 		t.Fatal("revisit restored a pending ghost instead of the actual accepted job")
 	}
 	s.taskUnit.state.selected = 1
+	publishTagTestState(s)
 	tester.Frame()
 	if !tester.HasText("准备构建") || tester.HasText("fixture-service-api") {
 		t.Fatal("captured-scope history leaked into the new task")

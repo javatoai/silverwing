@@ -1,9 +1,22 @@
 package platform
 
 import (
-	"github.com/egoist/mygo/transfer"
 	"image"
+	"math"
+
+	"github.com/egoist/mygo/transfer"
 )
+
+// FramePixels returns the size in device pixels of the frames of a
+// surface of width×height DIPs, scale device pixels to a DIP. Package ui
+// draws frames of that size and the backends show them: both compute it
+// here, in float32 as ui keeps sizes: a product in float64 rounds up to
+// another pixel at fractional scales (25 DIPs at 1.2 are 30 pixels in
+// float64 and 31 in float32), and a frame of another size than the one
+// shown is drawn again.
+func FramePixels(width, height, scale float32) (int, int) {
+	return int(math.Ceil(float64(width * scale))), int(math.Ceil(float64(height * scale)))
+}
 
 // Surface is the drawing area of a window created with
 // WindowOptions.Surface, which shows content MyGo draws itself (package
@@ -53,6 +66,46 @@ type Surface interface {
 	// others, which keep their pages. A press on one, which takes it,
 	// comes as WebViewPress.
 	PlaceWebViews(views []WebViewPlacement)
+}
+
+// DMABUFPresenter shows a GPU renderer's frames on a surface by the
+// DMA-BUFs holding them (Linux). Its methods run on the main thread.
+type DMABUFPresenter interface {
+	// DMABUFFormats returns the formats and modifiers of buffers the
+	// toolkit can show, which the renderer's buffers must be of.
+	DMABUFFormats() []DMABUFFormat
+	// PresentDMABUF shows b, drawn and done with by the GPU, while handling
+	// a SurfaceFrame event. It differs from the buffer presented before
+	// only within damage, in device pixels, unless damage is nil. release
+	// runs on the main thread once neither the toolkit nor the compositor
+	// reads b any more: the renderer must not draw into b, nor close its
+	// file descriptors, before. It reports false where the toolkit
+	// refused b, which then does not show: the renderer shows its frames
+	// otherwise (release runs all the same).
+	PresentDMABUF(b DMABUF, damage []image.Rectangle, release func()) bool
+}
+
+// DMABUFFormat is a format of DMA-BUFs: a DRM fourcc and modifier.
+type DMABUFFormat struct {
+	Fourcc   uint32
+	Modifier uint64
+}
+
+// DMABUF is a buffer of pixels a GPU drew, shared as file descriptors
+// that stay the renderer's: premultiplied, of Fourcc's layout with
+// Modifier's tiling, Width×Height device pixels, its rows going down.
+type DMABUF struct {
+	Fourcc        uint32
+	Modifier      uint64
+	Width, Height int
+	Planes        []DMABUFPlane
+}
+
+// DMABUFPlane is a plane of a DMA-BUF: its file descriptor, and the
+// offset and stride of its pixels in bytes.
+type DMABUFPlane struct {
+	FD             int
+	Offset, Stride uint32
 }
 
 // DamageSurface is a Surface that shows a frame drawn in memory by what
@@ -164,6 +217,20 @@ type FrameRateSurface interface {
 	SetFrameRate(fps float64)
 }
 
+// FrameAheadSurface is a Surface whose frames asked for take long to be
+// asked of the display, as Android's do: a RequestFrame crosses to the
+// host's UI thread before it reaches Choreographer, which asks for the
+// display's next refresh. A frame asked for after the last was presented
+// would miss the next refresh whenever that frame took most of one, and
+// frames would come at half the display's rate. While the view animates,
+// FrameAhead has the content ask for its next frame as it starts drawing
+// one, rather than once it presented it: the requests coalesce, and a
+// frame that runs late finds one frame waiting, not several.
+type FrameAheadSurface interface {
+	// FrameAhead reports whether frames are asked for as the last starts.
+	FrameAhead() bool
+}
+
 // ImmediateFrameSurface is a Surface whose RequestFrame sends a
 // SurfaceFrame at once, as Windows' does, rather than at the display's next
 // refresh: a frame due at a later refresh waits on a timer instead.
@@ -202,6 +269,9 @@ type TouchSurface interface {
 	// "cut", "copy", "paste" and "selectAll", at a point in DIPs; they come as
 	// SurfaceCommand.
 	ShowEditMenu(x, y float64, actions []string)
+	// HideEditMenu takes the menu of ShowEditMenu away, as what it was
+	// for loses the focus or a finger lands elsewhere.
+	HideEditMenu()
 	// ShowMagnifier shows the system's magnifier of what is at a point in
 	// DIPs, as a finger drags a text handle, until HideMagnifier.
 	ShowMagnifier(x, y float64)
@@ -243,6 +313,8 @@ type StackSurface interface {
 type StackScreen struct {
 	Key   uint64
 	Title string
+	// HideTabs tells that the bar of tabs hides while the screen shows.
+	HideTabs bool
 }
 
 // PluginViewSurface is a Surface that holds native views of plugins' native
@@ -258,6 +330,21 @@ type IdleSurface interface {
 	// Idle tells that no frame came for a while: the surface may give
 	// back memory that drawing frames took and freed.
 	Idle()
+}
+
+// KeyCaptureSurface is a Surface that can give the content every key
+// pressed in its window first, as a shortcut recorder records the keys
+// the user presses (ui.ShortcutRecorder): before the shortcuts of the
+// app's menus, which would otherwise run, and before the window's own
+// keys, as Alt opening Windows' menu bar or F10 Linux's. The system's
+// own keys (Cmd+Tab, Alt+Tab, the shortcuts of other apps) still go to
+// the system.
+type KeyCaptureSurface interface {
+	// CaptureKeys turns capturing on or off. While on, each key pressed
+	// comes as KeyPressed or RawKeyPressed whatever menu has it as its
+	// shortcut, and what the content took the window does nothing else
+	// with.
+	CaptureKeys(on bool)
 }
 
 // BackgroundSurface is a Surface told the color the content's frames fill
@@ -278,7 +365,9 @@ type BackgroundSurface interface {
 type FirstFrameSurface interface {
 	// FirstFrame tells that the content presented its first frame. It is
 	// called once, within the frame, before the window is told it is
-	// ready to show.
+	// ready to show, and again for the first frame presented after each
+	// SurfaceRenew, on the surface's new native objects: Android's
+	// SurfaceView holds back the window's first draw until it shows one.
 	FirstFrame()
 }
 
@@ -397,10 +486,12 @@ type SurfaceNative struct {
 	Composed bool
 	// View is the surface's NSView and Layer its layer (macOS).
 	View, Layer uintptr
-	// Widget is the surface's GtkGLArea or GtkDrawingArea, and GLArea the
-	// GtkGLArea while its render signal draws a frame with OpenGL, in the
-	// context it made current (Linux).
-	Widget, GLArea uintptr
+	// Widget is the surface's GtkWidget (Linux).
+	Widget uintptr
+	// DMABUF shows the frames a GPU renderer draws into DMA-BUFs, which
+	// the toolkit composites, or scans out, without copying them (Linux's
+	// GTK 4); nil where the surface takes frames in memory only.
+	DMABUF DMABUFPresenter
 	// Canvas is the number of the canvas's WebGL 2 context (package gl's
 	// Context.ID), current while SurfaceFrame events are handled
 	// (browsers).
@@ -515,7 +606,9 @@ const (
 	DataDrop
 	// SurfaceRenew reports that the native objects a GPU renderer draws
 	// into changed (Surface.Native), as a window of Windows composes its
-	// frames once it has web views: the content makes its renderer again.
+	// frames once it has web views: the content makes its renderer again,
+	// or, for one that outlives them (Android's EGL context), lets go of
+	// what draws into the old ones and attaches it to the new ones.
 	SurfaceRenew
 	// WebViewPress reports that Button went down at X, Y on a web view
 	// the content shows there (Surface.PlaceWebViews), which takes the
@@ -594,12 +687,16 @@ type SurfaceEvent struct {
 	// DX and DY are scroll distances in DIPs; Precise marks touchpads and
 	// other devices that scroll by pixels rather than by lines. Momentum
 	// marks scrolling that continues after the fingers leave a touchpad.
+	// Swipe marks a touchpad's scroll that may be a swipe between pages
+	// (macOS): the content then reports whether it took the scroll
+	// sideways, for the swipe goes on where it did not.
 	DX, DY   float64
 	Precise  bool
 	Momentum bool
+	Swipe    bool
 	// Scale is PointerZoom's, and Rotation the radians clockwise two fingers
-	// turned since the last, on touch screens. A wheel-derived zoom may also
-	// carry DX/DY and Precise for scrolling when zoom is unhandled.
+	// turned since the last, on touch screens. Wheel-derived zoom can also
+	// carry a scroll distance for a control that leaves zoom unhandled.
 	Scale, Rotation float64
 	// Pointer is the device of PointerMove, PointerDown and PointerUp, as
 	// Pointer Events' pointerType, and Pressure how hard a pen or a finger
@@ -622,8 +719,15 @@ type SurfaceEvent struct {
 	Code   KeyCode
 	Mods   Modifiers
 	Repeat bool
-	Text   string
-	Caret  int
+	// Handled, where a backend sets it on KeyPressed, is set to whether
+	// a handler of the content acted on the key (ui's OnKey), rather than
+	// a text input keeping it to type, whose text the input method brings
+	// after it. A typing key that an element taking text itself (ui's
+	// TextClient) takes is kept to type too: its text comes to the
+	// element, which may drop it.
+	Handled *bool
+	Text    string
+	Caret   int
 	// Replace makes TextInput replace, and TextComposition compose over,
 	// the runes From to To of the last TextInputState.Text, instead of the
 	// selection.

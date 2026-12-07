@@ -9,6 +9,7 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/workspace"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -32,6 +33,7 @@ func workspaceRepairAction(kind string) bool {
 }
 
 func (s *app) beginWorkspaceRepair(t task, item application.Workspace) {
+	defer s.refreshDesktop()
 	if s.busy || t.id == "" || item.ServiceID == "" || item.Path == "" {
 		return
 	}
@@ -46,6 +48,7 @@ func (s *app) beginWorkspaceRepair(t task, item application.Workspace) {
 }
 
 func (s *app) requestWorkspaceRepairPreview(state *workspaceRepairState) {
+	defer s.refreshDesktop()
 	if state == nil || s.workspaceUnit.state.workspaceRepair != state || state.Loading || s.busy || !s.workspaceRepairIdentityCurrent(state) {
 		return
 	}
@@ -171,6 +174,7 @@ func (s *app) workspaceRepairIdentityCurrent(state *workspaceRepairState) bool {
 }
 
 func (s *app) confirmWorkspaceRepair() {
+	defer s.refreshDesktop()
 	state := s.workspaceUnit.state.workspaceRepair
 	if state == nil || state.Preview == nil || !state.Preview.CanRepair || state.Loading || s.busy || state.Error != "" ||
 		(state.Preview.RequiresRemoteReuseConfirmation && !state.ReuseRemoteBranch) ||
@@ -190,146 +194,161 @@ func (s *app) confirmWorkspaceRepair() {
 
 func (s *app) dismissWorkspaceRepair() {
 	s.workspaceUnit.state.workspaceRepair = nil
+	s.refreshDesktop()
 }
 
-func (s *app) renderWorkspaceRepairDialog(c *ui.Context, p palette) {
+func (s *app) renderWorkspaceRepairDialog(p palette) {
 	state := s.workspaceUnit.state.workspaceRepair
-	if state == nil {
+	if state == nil || !state.Open {
 		return
 	}
-	if !state.Open || !s.workspaceRepairIdentityCurrent(state) {
-		s.workspaceUnit.state.workspaceRepair = nil
-		return
+	size := ui.Current().Size()
+	changed := s.desktopState().changes
+	open := ui.NewSignal(true)
+	reuseRemote := s.lifecycleCheckboxValue(&state.ReuseRemoteBranch, changed)
+	shareBranch := s.lifecycleCheckboxValue(&state.ShareCheckedOutBranch, changed)
+	busy := func() bool { changed.Get(); return state.Loading || s.busy }
+	current := func() bool {
+		changed.Get()
+		return s.workspaceUnit.state.workspaceRepair == state && s.workspaceRepairIdentityCurrent(state)
 	}
-	ui.DialogBase(c.Key("workspace-repair-dialog"), &state.Open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.34))
-		w, h := c.Size()
-		panel.Width(min(760, w-48)).MaxHeight(min(740, h-48)).Padding(20).Gap(12).Background(p.surface).Border(1, p.line).Radius(16)
-		panel.Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				icon(c, "build", 18, p.amber)
-				title := "修复工作区"
-				if state.Preview != nil && !state.Preview.CanRepair {
-					title = "工作区无法自动修复"
-				} else if state.Result != nil {
-					title = "工作区修复完成"
+	preview := func() *workspace.WorkspaceRepairPreview { changed.Get(); return state.Preview }
+	result := func() *workspace.WorkspaceRepairResult { changed.Get(); return state.Result }
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		lifecyclePanel(p, backdrop, panel, "workspace-repair-dialog",
+			func() style.Length { return style.Px(max(1, min(760, size.Get().Width-48))) },
+			func() style.Length { return style.Px(max(1, min(740, size.Get().Height-48))) },
+		)
+		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			icon("build", 18, p.amber)
+			ui.Text(func() string {
+				if value := preview(); value != nil && !value.CanRepair {
+					return "工作区无法自动修复"
 				}
-				label(c, title, 17, p.text).FontWeight(600).Grow(1)
+				if result() != nil {
+					return "工作区修复完成"
+				}
+				return "修复工作区"
+			}).Style(style.FontSize(17), style.TextColor(p.text), style.FontWeight(600), style.Grow(1))
+		})
+		ui.ScrollView().Style(style.Width(style.Fill), style.MinHeight(0), style.Gap(12)).Children(func() {
+			ui.Show(func() bool { changed.Get(); return state.Loading }, func() {
+				ui.Text(func() string {
+					changed.Get()
+					if state.RequestKind == "workspace.repair" {
+						return "正在修复工作区并刷新任务快照…"
+					}
+					return "正在检查修复方案…"
+				}).Style(style.FontSize(12), style.TextColor(p.muted), style.Wrap(true))
 			})
-			if state.Loading {
-				loading := "正在检查修复方案…"
-				if state.RequestKind == "workspace.repair" {
-					loading = "正在修复工作区并刷新任务快照…"
-				}
-				label(c, loading, 12, p.muted).Wrap()
-			}
-			if state.Error != "" {
-				ui.Box(c).FillWidth().Padding(8, 10).Radius(8).Background(p.amberBg).Children(func() {
-					label(c, state.Error, 12, p.amber).Wrap().Selectable()
-				})
-			}
-			if repaired := state.Result; repaired != nil {
-				ui.Column(c).FillWidth().Padding(10).Gap(6).Background(p.soft).Radius(8).Children(func() {
-					label(c, repaired.ServiceName, 13, p.text).FontWeight(600).Wrap()
-					label(c, repaired.Message, 12, p.text).Wrap().Selectable()
-					if repaired.BackupPath != "" {
-						label(c, "原目录备份："+repaired.BackupPath, 11, p.muted).Wrap().Selectable()
-					}
-					if len(repaired.Warnings) > 0 {
-						label(c, "警告：\n"+strings.Join(repaired.Warnings, "\n"), 11, p.amber).Wrap().Selectable()
-					}
-				})
-			}
-			if preview := state.Preview; preview != nil && state.Result == nil {
-				actual := "未检测到"
-				if preview.ActualBranch != nil && strings.TrimSpace(*preview.ActualBranch) != "" {
-					actual = *preview.ActualBranch
-				} else if preview.Issue == "DETACHED_HEAD" {
-					actual = "Detached HEAD"
-				}
-				expected := strings.TrimSpace(preview.ExpectedBranch)
-				if expected == "" {
-					expected = "未提供"
-				}
-				ui.Column(c).FillWidth().Padding(10).Gap(6).Background(p.soft).Radius(8).Children(func() {
-					label(c, preview.ServiceName, 13, p.text).FontWeight(600).Wrap()
-					label(c, workspaceHealthIssueLabel(preview.Issue), 11, p.amber).Wrap()
-					label(c, "路径："+preview.WorkspacePath, 11, p.muted).Wrap().Selectable()
-					label(c, "实际分支："+actual+" · 期望分支："+expected, 11, p.muted).Wrap().Selectable()
-					if preview.Remote != "" {
-						remoteState := "不存在"
-						if preview.RemoteBranchExists {
-							remoteState = "存在"
-						}
-						label(c, fmt.Sprintf("远程分支：%s/%s（%s）", preview.Remote, expected, remoteState), 11, p.muted).Wrap().Selectable()
-					}
-					label(c, preview.Message, 12, p.text).Wrap().Selectable()
-					if preview.BackupPath != "" {
-						label(c, "原目录会保留为备份："+preview.BackupPath, 11, p.muted).Wrap().Selectable()
-					}
-					if preview.RunsBootstrap {
-						label(c, "修复后将执行 Bootstrap。", 11, p.muted).Wrap()
-					}
-					if len(preview.Steps) > 0 {
-						ui.Divider(c)
-						for index, step := range preview.Steps {
-							label(c, fmt.Sprintf("%d. %s", index+1, step), 11, p.text).Wrap()
-						}
-					}
-				})
-				if preview.RequiresRemoteReuseConfirmation {
-					ui.Row(c).FillWidth().Padding(7, 8).Gap(8).AlignItems(ui.Center).Background(p.amberBg).Radius(8).Children(func() {
-						ui.Checkbox(c.Key("workspace-repair-remote-reuse"), &state.ReuseRemoteBranch, "").Shrink(0).Disabled(state.Loading || s.busy)
-						label(c, "确认复用远程分支 "+preview.Remote+"/"+preview.ExpectedBranch, 11, p.amber).Wrap().Grow(1)
+			ui.DynamicOn(func() string { changed.Get(); return state.Error }, func(message string) {
+				if message != "" {
+					ui.Box().Style(style.Width(style.Fill), style.Padding(8, 10), style.Radius(8), style.Background(p.amberBg)).Children(func() {
+						label(message, 12, p.amber).Style(style.Wrap(true)).Selectable()
 					})
 				}
-				if preview.RequiresSharedBranchConfirmation {
-					ui.Column(c).FillWidth().Padding(8).Gap(5).Background(p.amberBg).Radius(8).Children(func() {
-						label(c, "以下 Worktree 已检出同一分支：", 11, p.amber).Wrap()
-						for _, path := range preview.OccupiedWorktreePaths {
-							label(c, path, 11, p.muted).Wrap().Selectable()
-						}
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.Checkbox(c.Key("workspace-repair-shared-branch"), &state.ShareCheckedOutBranch, "").Shrink(0).Disabled(state.Loading || s.busy)
-							label(c, "我了解多个 Worktree 将共享同一分支", 11, p.amber).Wrap().Grow(1)
-						})
-					})
+			})
+			ui.DynamicOn(result, func(value *workspace.WorkspaceRepairResult) {
+				if value != nil {
+					renderWorkspaceRepairResult(p, value)
 				}
-			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				controlsDisabled := state.Loading || s.busy
-				if state.Result == nil {
-					recheck := ui.ButtonBase(c.Key("workspace-repair-recheck")).Row().Gap(7).Height(34).Padding(0, 14).Radius(20).Label("重新检查").Tooltip("重新检查").Disabled(controlsDisabled)
-					recheck.Background(p.soft).Children(func() {
-						icon(c, "refresh", 16, p.muted)
-						label(c, "重新检查", 12, p.text).NoWrap()
-					})
-					if recheck.Clicked() && !controlsDisabled {
-						s.requestWorkspaceRepairPreview(state)
-					}
-				}
-				closeButton := ui.ButtonBase(c.Key("workspace-repair-cancel")).Row().Gap(7).Height(34).Padding(0, 14).Radius(20).Label("关闭").Tooltip("关闭").Disabled(controlsDisabled)
-				closeButton.Background(p.soft).Children(func() {
-					icon(c, "close", 16, p.muted)
-					label(c, "关闭", 12, p.text).NoWrap()
-				})
-				if closeButton.Clicked() && !controlsDisabled {
-					s.dismissWorkspaceRepair()
-				}
-				if state.Result == nil {
-					canConfirm := state.Preview != nil && state.Preview.CanRepair && !state.Loading && !s.busy && state.Error == "" &&
-						(!state.Preview.RequiresRemoteReuseConfirmation || state.ReuseRemoteBranch) &&
-						(!state.Preview.RequiresSharedBranchConfirmation || state.ShareCheckedOutBranch)
-					button := ui.ButtonBase(c.Key("workspace-repair-confirm")).Row().Gap(7).Height(34).Padding(0, 16).Radius(20).Label("确认修复").Tooltip("确认修复").Disabled(!canConfirm)
-					button.Background(p.blue).Children(func() {
-						icon(c, "build", 17, p.surface)
-						label(c, "确认修复", 13, p.surface).NoWrap()
-					})
-					if button.Clicked() && canConfirm {
-						s.confirmWorkspaceRepair()
-					}
+			})
+			ui.DynamicOn(preview, func(value *workspace.WorkspaceRepairPreview) {
+				if value != nil {
+					renderWorkspaceRepairPreview(p, value, reuseRemote, shareBranch, busy)
 				}
 			})
 		})
+		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.NoShrink(true), style.Wrap(true)).Children(func() {
+			awaitResult := func() bool { return result() == nil }
+			ui.Show(awaitResult, func() {
+				action("workspace-repair-recheck", "refresh", "重新检查", p, false).
+					Disabled(busy).OnClick(func() { s.requestWorkspaceRepairPreview(state) })
+			})
+			action("workspace-repair-cancel", "close", "关闭", p, false).Disabled(busy).AutoFocus().
+				OnClick(func() { open.Set(false) })
+			ui.Show(awaitResult, func() {
+				lifecyclePrimary("workspace-repair-confirm", "build", "确认修复", p.blue, p.surface).Disabled(func() bool {
+					value := preview()
+					return value == nil || !value.CanRepair || busy() || state.Error != "" || !current() ||
+						value.RequiresRemoteReuseConfirmation && !reuseRemote.Get() ||
+						value.RequiresSharedBranchConfirmation && !shareBranch.Get()
+				}).OnClick(s.confirmWorkspaceRepair)
+			})
+		})
 	})
+	ui.Watch(func() bool { return open.Get() && current() }, func(on, _ bool) {
+		if !on && s.workspaceUnit.state.workspaceRepair == state {
+			s.dismissWorkspaceRepair()
+		}
+	})
+}
+
+func renderWorkspaceRepairResult(p palette, repaired *workspace.WorkspaceRepairResult) {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(10), style.Gap(6), style.Background(p.soft), style.Radius(8)).Children(func() {
+		label(repaired.ServiceName, 13, p.text).Style(style.FontWeight(600), style.Wrap(true))
+		label(repaired.Message, 12, p.text).Style(style.Wrap(true)).Selectable()
+		if repaired.BackupPath != "" {
+			label("原目录备份："+repaired.BackupPath, 11, p.muted).Style(style.Wrap(true)).Selectable()
+		}
+		if len(repaired.Warnings) > 0 {
+			label("警告：\n"+strings.Join(repaired.Warnings, "\n"), 11, p.amber).Style(style.Wrap(true)).Selectable()
+		}
+	})
+}
+
+func renderWorkspaceRepairPreview(p palette, preview *workspace.WorkspaceRepairPreview, reuseRemote, shareBranch *ui.Signal[bool], busy func() bool) {
+	actual := "未检测到"
+	if preview.ActualBranch != nil && strings.TrimSpace(*preview.ActualBranch) != "" {
+		actual = *preview.ActualBranch
+	} else if preview.Issue == "DETACHED_HEAD" {
+		actual = "Detached HEAD"
+	}
+	expected := firstNonEmpty(strings.TrimSpace(preview.ExpectedBranch), "未提供")
+	ui.Column().Style(style.Width(style.Fill), style.Padding(10), style.Gap(6), style.Background(p.soft), style.Radius(8)).Children(func() {
+		label(preview.ServiceName, 13, p.text).Style(style.FontWeight(600), style.Wrap(true))
+		label(workspaceHealthIssueLabel(preview.Issue), 11, p.amber).Style(style.Wrap(true))
+		label("路径："+preview.WorkspacePath, 11, p.muted).Style(style.Wrap(true)).Selectable()
+		label("实际分支："+actual+" · 期望分支："+expected, 11, p.muted).Style(style.Wrap(true)).Selectable()
+		if preview.Remote != "" {
+			remoteState := "不存在"
+			if preview.RemoteBranchExists {
+				remoteState = "存在"
+			}
+			label(fmt.Sprintf("远程分支：%s/%s（%s）", preview.Remote, expected, remoteState), 11, p.muted).Style(style.Wrap(true)).Selectable()
+		}
+		label(preview.Message, 12, p.text).Style(style.Wrap(true)).Selectable()
+		if preview.BackupPath != "" {
+			label("原目录会保留为备份："+preview.BackupPath, 11, p.muted).Style(style.Wrap(true)).Selectable()
+		}
+		if preview.RunsBootstrap {
+			label("修复后将执行 Bootstrap。", 11, p.muted).Style(style.Wrap(true))
+		}
+		if len(preview.Steps) > 0 {
+			ui.Divider()
+			for index, step := range preview.Steps {
+				label(fmt.Sprintf("%d. %s", index+1, step), 11, p.text).Style(style.Wrap(true))
+			}
+		}
+	})
+	if preview.RequiresRemoteReuseConfirmation {
+		ui.Row().Style(style.Width(style.Fill), style.Padding(7, 8), style.Gap(8), style.Align(style.Center), style.Background(p.amberBg), style.Radius(8)).Children(func() {
+			caption := "确认复用远程分支 " + preview.Remote + "/" + preview.ExpectedBranch
+			ui.Checkbox(reuseRemote, "").Key("workspace-repair-remote-reuse").Label(caption).Style(style.NoShrink(true)).Disabled(busy)
+			label(caption, 11, p.amber).Style(style.Wrap(true), style.Grow(1))
+		})
+	}
+	if preview.RequiresSharedBranchConfirmation {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(8), style.Gap(5), style.Background(p.amberBg), style.Radius(8)).Children(func() {
+			label("以下 Worktree 已检出同一分支：", 11, p.amber).Style(style.Wrap(true))
+			for _, path := range preview.OccupiedWorktreePaths {
+				label(path, 11, p.muted).Style(style.Wrap(true)).Selectable()
+			}
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				const caption = "我了解多个 Worktree 将共享同一分支"
+				ui.Checkbox(shareBranch, "").Key("workspace-repair-shared-branch").Label(caption).Style(style.NoShrink(true)).Disabled(busy)
+				label(caption, 11, p.amber).Style(style.Wrap(true), style.Grow(1))
+			})
+		})
+	}
 }

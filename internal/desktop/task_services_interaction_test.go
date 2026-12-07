@@ -12,6 +12,7 @@ import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/production"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	code "github.com/egoist/mygo/ui/editor"
 )
@@ -43,15 +44,32 @@ func activateTaskServicesFixture(t *testing.T, s *app, page, environment string)
 	return nil, nil
 }
 
-func renderTaskServicesWithDialog(c *ui.Context, s *app, p palette) {
-	s.renderTaskServices(c, p)
-	s.renderTaskServiceDialog(c, p)
+func renderTaskServicesWithDialog(s *app, p palette) {
+	s.renderTaskServices(p)
+	renderTaskServicesInteractionDialog(s, p)
+}
+
+func renderTaskServicesInteractionDialog(s *app, p palette) {
+	desktopLayer(s.desktopState(), func() *taskServiceDialog {
+		if v := s.taskServicesUnit.current; v != nil {
+			return v.dialog
+		}
+		return nil
+	}, func() { s.renderTaskServiceDialog(p) })
 }
 
 func newTaskServicesTester(s *app, width, height int) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		renderTaskServicesWithDialog(c, s, setTheme(c, false))
-	}, width, height)
+	tester := ui.NewTester(func() {
+		renderTaskServicesWithDialog(s, setTheme(false))
+	}, float32(width), float32(height))
+	tester.Frame()
+	return tester
+}
+
+func resizeTaskServicesTester(tester *ui.Tester, width, height float32) {
+	tester.Resize(width, height)
+	// Element.Size publishes the viewport dimensions after the resize frame.
+	tester.Frame()
 }
 
 func taskServiceOpenTarget(row *taskServiceRow, source string) string {
@@ -138,8 +156,8 @@ func TestTaskServicesEnvironmentTabsAndDialogActions(t *testing.T) {
 					{Name: row.environment + "-two", Namespace: "fp", CreatedTime: "2026-11-01 10:11:12"},
 				}
 			}
-			tester := ui.NewTester(func(c *ui.Context) {
-				renderTaskServicesWithDialog(c, s, setTheme(c, dark))
+			tester := ui.NewTester(func() {
+				renderTaskServicesWithDialog(s, setTheme(dark))
 			}, 1200, 650)
 			if _, ok := tester.Find("Second service PROD"); ok {
 				t.Fatal("hidden PROD row rendered under UAT")
@@ -197,14 +215,15 @@ func TestTaskServicesTableScrollKeepsColumnsAndToolbarAligned(t *testing.T) {
 				{Name: "third-pod", Version: "v2.3.4"},
 			}
 			var createdTextWidth float32
-			tester := ui.NewTester(func(c *ui.Context) {
-				p := setTheme(c, dark)
-				createdTextWidth, _ = c.MeasureText(0, ui.Span{Text: created, Size: 12})
-				ui.Row(c).Fill().Padding(inset).Children(func() {
-					ui.Box(c).Width(sidebar).Shrink(0)
-					ui.Column(c).Grow(1).FillHeight().MinWidth(0).Label(paneLabel).Children(func() { s.renderTaskServices(c, p) })
+			tester := ui.NewTester(func() {
+				c := ui.Current()
+				p := setTheme(dark)
+				createdTextWidth = c.ShapeText(created, style.FontSize(12), 0).Width
+				ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(inset)).Children(func() {
+					ui.Box().Style(style.Width(sidebar), style.NoShrink(true))
+					ui.Column().Style(style.Grow(1), style.Height(style.Fill), style.MinWidth(0)).Label(paneLabel).Children(func() { s.renderTaskServices(p) })
 				})
-				s.renderTaskServiceDialog(c, p)
+				renderTaskServicesInteractionDialog(s, p)
 			}, sidebar+2*inset+1260, height)
 			tester.SetLocale("en-US")
 			columns := [...]struct{ heading, value string }{
@@ -223,16 +242,16 @@ func TestTaskServicesTableScrollKeepsColumnsAndToolbarAligned(t *testing.T) {
 			} {
 				t.Run(layout.name, func(t *testing.T) {
 					if float32(layout.width) < taskServiceTableMinWidth {
-						v.scroll.X = 0
+						v.scroll.ScrollTo(0, v.scroll.Y())
 					}
-					tester.SetSize(sidebar+2*inset+layout.width, height)
+					resizeTaskServicesTester(tester, float32(sidebar+2*inset+layout.width), height)
 					pane, ok := tester.Find(paneLabel)
 					wantPane := ui.Rect{X: sidebar + inset, Y: inset, W: float32(layout.width), H: height - 2*inset}
 					if !ok || pane != wantPane {
 						t.Fatalf("service content pane = %+v, want %+v", pane, wantPane)
 					}
 					wantMaxX := max(0, taskServiceTableMinWidth-pane.W)
-					if v.scroll.MaxX < wantMaxX-1 || v.scroll.MaxX > wantMaxX+1 || v.scroll.X != 0 {
+					if v.scroll.MaxX() < wantMaxX-1 || v.scroll.MaxX() > wantMaxX+1 || v.scroll.X() != 0 {
 						t.Fatalf("scroll range = %+v, want start at zero with MaxX %.1f", v.scroll, wantMaxX)
 					}
 
@@ -242,7 +261,7 @@ func TestTaskServicesTableScrollKeepsColumnsAndToolbarAligned(t *testing.T) {
 						toolbarRects[i] = taskServicesBoundsWithin(t, tester, pane, control)
 					}
 					rowLabel := taskServiceOpenTarget(row, "row")
-					rowBounds := taskServicesBoundsWithin(t, tester, pane, rowLabel)
+					rowBounds := taskServicesVisibleRowBounds(t, tester, pane, rowLabel)
 					if rowBounds.W != pane.W {
 						t.Fatalf("visible row bounds = %+v, want pane width %.1f", rowBounds, pane.W)
 					}
@@ -297,10 +316,10 @@ func TestTaskServicesTableScrollKeepsColumnsAndToolbarAligned(t *testing.T) {
 									label string
 									want  ui.Rect
 								}{{column.heading, baselineHeaders[i]}, {column.value, baselineCells[i]}} {
-									item.want.X -= v.scroll.X
+									item.want.X -= v.scroll.X()
 									if item.want.X >= pane.X && item.want.X+item.want.W <= pane.X+pane.W {
 										if got, found := tester.Find(item.label); !found || got != item.want {
-											t.Errorf("column element %q at scroll %.1f = %+v, want %+v", item.label, v.scroll.X, got, item.want)
+											t.Errorf("column element %q at scroll %.1f = %+v, want %+v", item.label, v.scroll.X(), got, item.want)
 										}
 									}
 								}
@@ -310,8 +329,8 @@ func TestTaskServicesTableScrollKeepsColumnsAndToolbarAligned(t *testing.T) {
 						if layout.name == "narrow" {
 							captureDesktopTestFrame(t, tester, fmt.Sprintf("task-service-pod-readiness-narrow-dark-%t", dark))
 						}
-						tester.ScrollWith(ui.Shift, pane.X+pane.W/2, rowBounds.Y+rowBounds.H/2, 0, taskServiceTableMinWidth)
-						if v.scroll.X != v.scroll.MaxX || v.scroll.Y != 0 {
+						tester.Wheel(ui.Point{X: pane.Center().X, Y: rowBounds.Center().Y}, 0, taskServiceTableMinWidth, true, ui.Shift)
+						if v.scroll.X() != v.scroll.MaxX() || v.scroll.Y() != 0 {
 							t.Fatalf("Shift-wheel did not scroll the table sideways: %+v", v.scroll)
 						}
 						assertScrolled()
@@ -338,9 +357,12 @@ func TestTaskServicesTableScrollKeepsColumnsAndToolbarAligned(t *testing.T) {
 					}
 					taskServicesAssertRightEdge(t, pane, "操作", taskServicesBoundsWithin(t, tester, pane, "操作"))
 					taskServicesAssertRightEdge(t, pane, "刷新", refresh)
-					if err := tester.Click(detail); err != nil {
-						t.Fatal(err)
+					action, found := tester.Find(detail)
+					visibleAction := action.Intersect(pane)
+					if !found || visibleAction.W <= 0 || visibleAction.H <= 0 {
+						t.Fatal("the visible portion of the Pod details action is missing")
 					}
+					tester.ClickAt(visibleAction.Center())
 					if v.dialog == nil || v.dialog.row != row || v.dialog.kind != taskServicePodsDetail {
 						t.Fatal("Pod details click did not open the selected service")
 					}
@@ -360,6 +382,16 @@ func taskServicesBoundsWithin(t *testing.T, tester *ui.Tester, parent ui.Rect, l
 	return bounds
 }
 
+func taskServicesVisibleRowBounds(t *testing.T, tester *ui.Tester, pane ui.Rect, label string) ui.Rect {
+	t.Helper()
+	bounds, found := tester.Find(label)
+	visible := bounds.Intersect(pane)
+	if !found || visible.W != pane.W || visible.H <= 0 {
+		t.Fatalf("row %q bounds %+v (found %t) do not fill the pane %+v", label, bounds, found, pane)
+	}
+	return visible
+}
+
 func taskServicesAssertRightEdge(t *testing.T, pane ui.Rect, label string, bounds ui.Rect) {
 	t.Helper()
 	want := pane.X + pane.W - taskServiceRowInset
@@ -370,7 +402,11 @@ func taskServicesAssertRightEdge(t *testing.T, pane ui.Rect, label string, bound
 
 func taskServicesActionGroupBounds(t *testing.T, tester *ui.Tester, row ui.Rect, name string, actions ...string) ui.Rect {
 	t.Helper()
-	group := taskServicesBoundsWithin(t, tester, row, name)
+	bounds, found := tester.Find(name)
+	group := bounds.Intersect(row)
+	if !found || group.H <= 0 || group.H != bounds.H || group.W <= 0 || bounds.X+bounds.W > row.X+row.W+.5 {
+		t.Fatalf("action group %q at %+v (found %t) does not fit the row %+v", name, bounds, found, row)
+	}
 	right := group.X
 	for _, action := range actions {
 		bounds := taskServicesBoundsWithin(t, tester, group, action)
@@ -419,7 +455,9 @@ func TestTaskServicesGenbuActionsFollowTaskScope(t *testing.T) {
 			if s.genbuApprovals == nil || s.genbuApprovals.source.row != row || v.dialog != nil {
 				t.Fatal("approval action did not open independently for the selected service")
 			}
-			s.selectTaskServicesEnvironment(v, "prod")
+			if err := tester.Click("PROD 环境"); err != nil {
+				t.Fatal(err)
+			}
 			if s.genbuApprovals != nil {
 				t.Fatal("previous environment's approval dialog survived the environment switch")
 			}
@@ -435,7 +473,7 @@ func TestTaskServicesGenbuActionsFollowTaskScope(t *testing.T) {
 			prodRow := v.visibleRows()[0]
 			assertProdGroups := func(pane ui.Rect) {
 				t.Helper()
-				bounds := taskServicesBoundsWithin(t, tester, pane, taskServiceOpenTarget(prodRow, "row"))
+				bounds := taskServicesVisibleRowBounds(t, tester, pane, taskServiceOpenTarget(prodRow, "row"))
 				runtime := taskServicesActionGroupBounds(t, tester, bounds, "运行操作", taskServiceOpenTarget(prodRow, "detail"))
 				config := taskServicesActionGroupBounds(t, tester, bounds, "配置操作", "查看 "+prodRow.name+" prod 配置")
 				if runtime.X+runtime.W >= config.X {
@@ -454,12 +492,13 @@ func TestTaskServicesGenbuActionsFollowTaskScope(t *testing.T) {
 				t.Fatal("a blocked PROD operation displaced the read dialog")
 			}
 			s.closeTaskServiceDialog(v, read)
-			tester.SetSize(480, 650)
-			tester.ScrollWith(ui.Shift, 240, 110, 0, float32(taskServiceTableMinWidth))
-			if v.scroll.X <= 0 {
+			s.refreshDesktop()
+			resizeTaskServicesTester(tester, 480, 650)
+			tester.Wheel(ui.Point{X: 240, Y: 110}, 0, taskServiceTableMinWidth, true, ui.Shift)
+			if v.scroll.X() <= 0 {
 				t.Fatal("narrow PROD table could not scroll to its rightmost actions")
 			}
-			beforeEnvironmentSwitch := v.scroll.X
+			beforeEnvironmentSwitch := v.scroll.X()
 			root := ui.Rect{W: 480, H: 650}
 			actionsHeading := taskServicesBoundsWithin(t, tester, root, "操作")
 			taskServicesAssertRightEdge(t, root, "操作", actionsHeading)
@@ -472,7 +511,7 @@ func TestTaskServicesGenbuActionsFollowTaskScope(t *testing.T) {
 			if err := tester.Click("UAT 环境"); err != nil {
 				t.Fatal(err)
 			}
-			if v.scroll.X != beforeEnvironmentSwitch || taskServicesBoundsWithin(t, tester, root, "操作") != actionsHeading {
+			if v.scroll.X() != beforeEnvironmentSwitch || taskServicesBoundsWithin(t, tester, root, "操作") != actionsHeading {
 				t.Fatal("switching environments changed the table columns or horizontal scroll")
 			}
 			if _, found := tester.Find(edit); found != (page == "tasks") {
@@ -489,9 +528,9 @@ func TestTaskServicesResizeSettlesColumnsBeforeMouseInput(t *testing.T) {
 	v, row := activateTaskServicesFixture(t, s, "tasks", "uat")
 	tester := newTaskServicesTester(s, 1000, 650)
 	for _, width := range []int{1400, 700, 940, 1200} {
-		tester.SetSize(width, 650)
+		resizeTaskServicesTester(tester, float32(width), 650)
 		bounds, ok := tester.Find("Second service UAT")
-		if !ok || bounds.W != float32(width) || v.scroll.MaxX != max(0, taskServiceTableMinWidth-float32(width)) {
+		if !ok || bounds.W != max(float32(width), taskServiceTableMinWidth) || v.scroll.MaxX() != max(0, taskServiceTableMinWidth-float32(width)) {
 			t.Fatal("resized table did not settle", bounds, width)
 		}
 		if err := tester.Click("查看 Second service uat Pod 明细"); err != nil {
@@ -567,7 +606,7 @@ func TestTaskServicesDialogDismissesByCloseBackdropAndEscape(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "backdrop":
-				tester.ClickAt(5, 5)
+				tester.ClickAt(ui.Point{X: 5, Y: 5})
 			case "escape":
 				tester.Key(0, ui.KeyEscape)
 			}
@@ -616,27 +655,25 @@ func TestTaskServicesDialogScrollingIsIsolatedFromServiceList(t *testing.T) {
 	s := taskServicesDesktopFixture(t)
 	addTaskServiceRows(t, s, 14)
 	v, _ := activateTaskServicesFixture(t, s, "tasks", "uat")
-	var pageBounds ui.Rect
-	tester := ui.NewTester(func(c *ui.Context) {
-		renderTaskServicesWithDialog(c, s, setTheme(c, false))
-		pageBounds = v.canvas.Bounds(c)
-	}, 800, 640)
-	initialBounds := pageBounds
+	tester := newTaskServicesTester(s, 800, 640)
+	initialBounds := v.canvas.Bounds()
 	header, _ := tester.Find("运行版本")
-	tester.ScrollWith(ui.Shift, 420, 500, 0, 120)
-	tester.Scroll(420, 500, 0, 150)
-	if v.scroll.X <= 0 || v.scroll.Y <= 0 {
+	tester.Wheel(ui.Point{X: 420, Y: 500}, 0, 120, true, ui.Shift)
+	tester.Scroll(ui.Point{X: 420, Y: 500}, 0, 150)
+	if v.scroll.X() <= 0 || v.scroll.Y() <= 0 {
 		t.Fatal("service table did not scroll on both axes before opening the dialog")
 	}
-	if scrolledHeader, ok := tester.Find("运行版本"); !ok || scrolledHeader.X != header.X-v.scroll.X || scrolledHeader.Y != header.Y {
+	if scrolledHeader, ok := tester.Find("运行版本"); !ok || scrolledHeader.X != header.X-v.scroll.X() || scrolledHeader.Y != header.Y {
 		t.Fatalf("header must move horizontally and stay pinned vertically: %+v -> %+v", header, scrolledHeader)
 	}
-	pageScroll := v.scroll
+	pageScroll := ui.Point{X: v.scroll.X(), Y: v.scroll.Y()}
 	row := v.rows[8]
 	row.pods = make([]production.RuntimePod, 80)
 	for index := range row.pods {
 		row.pods[index] = production.RuntimePod{Name: fmt.Sprintf("pod-%02d", index), Namespace: "fp", Version: "v1", Phase: "Running", Ready: true}
 	}
+	s.refreshDesktop()
+	tester.Frame()
 	if err := tester.Click(taskServiceOpenTarget(row, "count")); err != nil {
 		t.Fatal(err)
 	}
@@ -644,8 +681,8 @@ func TestTaskServicesDialogScrollingIsIsolatedFromServiceList(t *testing.T) {
 	if detail == nil || detail.row != row {
 		t.Fatal("scrolled service count did not open its Pod dialog")
 	}
-	if pageBounds != initialBounds || v.scroll != pageScroll {
-		t.Fatalf("opening the modal changed the underlying page geometry or scroll: bounds %+v -> %+v, scroll %+v -> %+v", initialBounds, pageBounds, pageScroll, v.scroll)
+	if bounds, scroll := v.canvas.Bounds(), (ui.Point{X: v.scroll.X(), Y: v.scroll.Y()}); bounds != initialBounds || scroll != pageScroll {
+		t.Fatalf("opening the modal changed the underlying page geometry or scroll: bounds %+v -> %+v, scroll %+v -> %+v", initialBounds, bounds, pageScroll, scroll)
 	}
 	firstPod, ok := tester.Find("pod-00")
 	if !ok {
@@ -655,15 +692,15 @@ func TestTaskServicesDialogScrollingIsIsolatedFromServiceList(t *testing.T) {
 	if !ok {
 		t.Fatal("modal did not render its Pod table header")
 	}
-	tester.Scroll(podHeader.X+podHeader.W/2, podHeader.Y+podHeader.H/2, 260, 0)
-	tester.Scroll(firstPod.X+firstPod.W/2, firstPod.Y+firstPod.H/2, 0, 420)
-	if detail.vertical.Y <= 0 {
+	tester.Scroll(podHeader.Center(), 260, 0)
+	tester.Scroll(firstPod.Center(), 0, 420)
+	if detail.vertical.Y() <= 0 {
 		t.Fatal("Pod rows did not scroll inside the modal")
 	}
-	if detail.horizontal.X <= 0 {
+	if detail.horizontal.X() <= 0 {
 		t.Fatal("wide Pod columns did not scroll inside the modal")
 	}
-	if v.scroll != pageScroll || pageBounds != initialBounds {
+	if scroll := (ui.Point{X: v.scroll.X(), Y: v.scroll.Y()}); scroll != pageScroll || v.canvas.Bounds() != initialBounds {
 		t.Fatal("modal scrolling changed the service list's scroll or bounds")
 	}
 }
@@ -682,7 +719,7 @@ func TestTaskServicesPodDialogFollowsWindowSize(t *testing.T) {
 	if detail == nil || !ok {
 		t.Fatal("Pod dialog did not open")
 	}
-	tester.SetSize(1920, 1080)
+	tester.Resize(1920, 1080)
 	large, ok := tester.Find("关闭")
 	// The close button is anchored to the centered panel's top-right corner.
 	wantX := initial.X + 960*(1+0.85)/2
@@ -691,11 +728,11 @@ func TestTaskServicesPodDialogFollowsWindowSize(t *testing.T) {
 		t.Fatalf("after resize: close button at %+v, want %.1f, %.1f", large, wantX, wantY)
 	}
 	timestamp, ok := tester.Find(created)
-	if !ok || timestamp.W <= 0 || timestamp.X+timestamp.W > large.X+large.W || detail.horizontal.MaxX > 1 {
+	if !ok || timestamp.W <= 0 || timestamp.X+timestamp.W > large.X+large.W || detail.horizontal.MaxX() > 1 {
 		t.Fatalf("wide Pod dialog clipped the last column: %+v", timestamp)
 	}
-	tester.SetSize(960, 760)
-	if small, ok := tester.Find("关闭"); !ok || small != initial || v.dialog != detail || detail.horizontal.MaxX <= 0 {
+	tester.Resize(960, 760)
+	if small, ok := tester.Find("关闭"); !ok || small != initial || v.dialog != detail || detail.horizontal.MaxX() <= 0 {
 		t.Fatalf("after shrinking: Pod dialog did not return to its original layout: %+v", small)
 	}
 }
@@ -718,6 +755,7 @@ func TestTaskServicesConfigDialogNamespacePopupAndEscapePrecedence(t *testing.T)
 		t.Fatal("the first request offered a namespace control or needed manual input")
 	}
 	s.finishTaskServiceConfig(v, detail, "", application.ActionResult{}, &production.ServiceConfigNamespaceError{Candidates: []string{"config-a", "config-b"}})
+	s.refreshDesktop()
 	tester.Frame()
 	if err := tester.Click("选择 namespace"); err != nil {
 		t.Fatal(err)
@@ -738,6 +776,7 @@ func TestTaskServicesConfigDialogNamespacePopupAndEscapePrecedence(t *testing.T)
 	}
 	const source = "password=test-original\r\nserver.port=8080"
 	s.finishTaskServiceConfig(v, detail, "config-b", taskServicesConfigDialogResult(row, "config-b", source), nil)
+	s.refreshDesktop()
 	tester.Frame()
 	view := detail.config.preview.view
 	if !detail.config.loaded || view == nil || !view.ReadOnly || view.Buffer.OriginalText() != source {
@@ -798,6 +837,7 @@ func TestTaskServicesConfigDialogRetriesOrdinaryErrors(t *testing.T) {
 	awaitTaskServicesConfigDialogRead(t, calls, row, "")
 	detail := v.dialog
 	s.finishTaskServiceConfig(v, detail, "", application.ActionResult{}, errors.New("读取配置超时"))
+	s.refreshDesktop()
 	tester.Frame()
 	if tester.HasText("选择 namespace") || !tester.HasText("读取配置超时") {
 		t.Fatal("ordinary error did not render its diagnostic")
@@ -807,6 +847,7 @@ func TestTaskServicesConfigDialogRetriesOrdinaryErrors(t *testing.T) {
 	}
 	awaitTaskServicesConfigDialogRead(t, calls, row, "")
 	s.finishTaskServiceConfig(v, detail, "", taskServicesConfigDialogResult(row, "", "secret=test-original\n"), nil)
+	s.refreshDesktop()
 	tester.Frame()
 	if !detail.config.loaded || detail.config.preview.view == nil || tester.HasText("选择 namespace") || tester.HasText("重试") {
 		t.Fatal("successful retry did not display config directly")
@@ -828,6 +869,7 @@ func TestTaskServicesConfigDialogFollowsWindowSize(t *testing.T) {
 	detail.config.loaded = true
 	detail.config.error = ""
 	detail.config.text = "server.port=8080\n"
+	s.refreshDesktop()
 	tester.Frame()
 	preview := detail.config.preview.view
 	if preview == nil {
@@ -836,7 +878,7 @@ func TestTaskServicesConfigDialogFollowsWindowSize(t *testing.T) {
 	sizes := [][2]int{{1100, 820}, {1920, 1080}, {960, 760}}
 	var initialPreview ui.Rect
 	for i, size := range sizes {
-		tester.SetSize(size[0], size[1])
+		tester.Resize(float32(size[0]), float32(size[1]))
 		if v.dialog != detail || detail.config.preview.view != preview {
 			t.Fatalf("window %v: resize replaced the dialog or config editor", size)
 		}
@@ -877,6 +919,7 @@ func TestTaskServicesConfigFindEscapeKeepsDialogOpen(t *testing.T) {
 	}
 	const source = "# 本地测试配置\r\nserver.port=8080\r\ncredential=test-original"
 	s.finishTaskServiceConfig(v, detail, "", taskServicesConfigDialogResult(row, "", source), nil)
+	s.refreshDesktop()
 	tester.Frame()
 	tester.Frame()
 	preview := detail.config.preview.view
@@ -888,7 +931,7 @@ func TestTaskServicesConfigFindEscapeKeepsDialogOpen(t *testing.T) {
 		t.Fatalf("config preview language = %v, want Properties with highlighting", language)
 	}
 	for _, kind := range []code.TokenKind{code.TokenProperty, code.TokenString, code.TokenComment} {
-		if preview.Theme.Tokens[kind].Color == (ui.Color{}) {
+		if preview.Theme.Tokens[kind].Color == (style.Color{}) {
 			t.Fatalf("config preview theme is missing the color for token kind %v", kind)
 		}
 	}

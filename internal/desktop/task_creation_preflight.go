@@ -169,7 +169,6 @@ func (s *app) startTaskCreationPreflight(action application.Action) {
 		return
 	}
 	backend, win := s.backend, s.win
-	win.Invalidate()
 	go s.runTaskCreationPreflight(backend, win, request)
 }
 
@@ -194,7 +193,7 @@ func (s *app) runTaskCreationPreflight(backend application.Backend, win *mygo.Wi
 		return
 	}
 	updateDone := make(chan struct{})
-	win.Update(func() {
+	s.postDesktop(win, func() {
 		defer close(updateDone)
 		s.finishTaskCreationPreflight(request, result, err)
 	})

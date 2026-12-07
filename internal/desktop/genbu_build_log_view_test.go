@@ -8,6 +8,7 @@ import (
 	"silverwing-go/internal/production"
 
 	"github.com/egoist/mygo/ui"
+	code "github.com/egoist/mygo/ui/editor"
 )
 
 func TestGenbuBuildLogFollowAndReadingPosition(t *testing.T) {
@@ -22,17 +23,21 @@ func TestGenbuBuildLogFollowAndReadingPosition(t *testing.T) {
 		t.Fatal("build log should follow its last line by default")
 	}
 	d.loaded, d.text, d.logError = true, genbuBuildLogViewSample(0, 160), ""
-	dark := false
-	tester := ui.NewTester(func(c *ui.Context) {
-		s.renderGenbuReadDialogs(c, setTheme(c, dark))
-	}, 980, 650)
+	tester := ui.NewTester(func() {
+		ui.Current().SetThemes(nativeDesktopTheme(false), nativeDesktopTheme(true))
+		s.renderGenbuReadDialogs(desktopPalette)
+	}, float32(980), float32(650))
 	tester.Frame()
 	view := d.preview.view
 	if view == nil {
 		t.Fatal("build log preview is missing")
 	}
 	buffer := view.Buffer
-	if language := buffer.Language(); language == nil || language.Name != genbuBuildLogLanguage.Name || language.Highlighter == nil {
+	language := buffer.Language()
+	if language == nil || language.Name != genbuBuildLogLanguage.Name {
+		t.Fatal("the read-only log editor did not identify the build log language")
+	}
+	if _, background := language.Tokenizer.(code.HighlighterFunc); !background {
 		t.Fatal("the read-only log editor did not enable background highlighting")
 	}
 	lightInfo := view.Theme.Tokens[buildLogInfo].Color
@@ -48,6 +53,7 @@ func TestGenbuBuildLogFollowAndReadingPosition(t *testing.T) {
 	}
 	assertLastLineVisible()
 	d.text = genbuBuildLogViewSample(0, 180)
+	s.publishGenbuReadDialogs()
 	tester.Frame()
 	assertLastLineVisible()
 
@@ -56,12 +62,13 @@ func TestGenbuBuildLogFollowAndReadingPosition(t *testing.T) {
 		t.Fatal("cannot find the log editor")
 	}
 	logCenterX, logCenterY := logBounds.X+logBounds.W/2, logBounds.Y+logBounds.H/2
-	tester.Scroll(logCenterX, logCenterY, 0, -180)
+	tester.Scroll(ui.Point{X: logCenterX, Y: logCenterY}, 0, -180)
 	if d.followTail {
 		t.Fatal("scrolling up did not pause following")
 	}
 	readingY := view.ScrollY()
 	d.text = genbuBuildLogViewSample(0, 185)
+	s.publishGenbuReadDialogs()
 	tester.Frame()
 	if view.ScrollY() != readingY {
 		t.Fatal("the log update moved the reading position after scrolling up")
@@ -74,7 +81,7 @@ func TestGenbuBuildLogFollowAndReadingPosition(t *testing.T) {
 	}
 	assertLastLineVisible()
 
-	tester.ClickAt(logBounds.X+logBounds.W-4, logCenterY)
+	tester.ClickAt(ui.Point{X: logBounds.X + logBounds.W - 4, Y: logCenterY})
 	if d.followTail {
 		t.Fatal("scrolling up using the scrollbar did not pause following")
 	}
@@ -112,7 +119,8 @@ func TestGenbuBuildLogFollowAndReadingPosition(t *testing.T) {
 	readingLine := buffer.Line(view.LineAt(view.ScrollY()))
 
 	d.text = genbuBuildLogViewSample(7, 187) + "[INFO] BUILD SUCCESS\r\n"
-	dark = true
+	tester.SetDark(true)
+	s.publishGenbuReadDialogs()
 	tester.Frame()
 	if d.preview.view != view || d.preview.view.Buffer != buffer {
 		t.Fatal("refresh discarded the live editor or its buffer")
@@ -138,10 +146,16 @@ func TestGenbuBuildLogFollowAndReadingPosition(t *testing.T) {
 		t.Fatal("checking did not resume following the log tail")
 	}
 	assertLastLineVisible()
-	tester.ClickAt(logCenterX, logCenterY)
+	tester.ClickAt(ui.Point{X: logCenterX, Y: logCenterY})
 	tester.Key(ui.Cmd, ui.KeyF)
 	if d.followTail || !tester.HasText("Find") {
 		t.Fatal("the find keyboard shortcut did not open the finder and pause following")
+	}
+	d.text = ""
+	s.publishGenbuReadDialogs()
+	tester.Frame()
+	if tester.HasText("构建日志内容") || !tester.HasText("该 Tag 暂无构建日志。") {
+		t.Fatal("an empty refresh retained the previous log in the visible editor")
 	}
 }
 

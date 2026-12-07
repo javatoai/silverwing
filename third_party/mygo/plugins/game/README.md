@@ -20,4 +20,4 @@ for _, pad := range gamepad.Pads() {
 }
 ```
 
-See [the documentation](https://github.com/egoist/mygo/blob/main/docs/plugins/game.md).
+See [the documentation](../../docs/plugins/game.md).

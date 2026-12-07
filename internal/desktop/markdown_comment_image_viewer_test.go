@@ -49,10 +49,10 @@ func TestMarkdownImageClickSelectsOriginalOnlyForComments(t *testing.T) {
 					}
 				}
 			}
-			tester := ui.NewTester(func(context *ui.Context) {
-				theme := setTheme(context, false)
-				state.renderMarkdownPreview(context, theme, owner)
-				state.renderMarkdownBitmapViewer(context, theme)
+			tester := ui.NewTester(func() {
+				theme := setTheme(false)
+				state.renderMarkdownPreview(theme, owner)
+				state.renderMarkdownBitmapViewer(theme)
 			}, 640, 520)
 			if err := tester.Click("Markdown 图片：本地示例"); err != nil {
 				t.Fatal(err)

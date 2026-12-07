@@ -9,15 +9,12 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
-	"github.com/egoist/mygo/ui"
 )
 
-// TestPreloadAllFrames: the preload script runs in the top frame only,
-// unless PreloadAllFrames asks for the iframes too.
 func TestPreloadAllFrames(t *testing.T) {
 	for _, all := range []bool{false, true} {
 		w := NewWindow(WindowOptions{Hidden: true, URL: "https://example.com/", Page: PageOptions{PreloadScript: "window.sniff = 1", PreloadAllFrames: all}})
-		fw := fb.Windows()[len(fb.Windows())-1]
+		fw := fakeWindow(w)
 		i := slices.IndexFunc(fw.Opts.UserScripts, func(s platform.UserScript) bool { return s.Source == "window.sniff = 1" })
 		if i < 0 || fw.Opts.UserScripts[i].AllFrames != all {
 			t.Errorf("PreloadAllFrames %v: scripts %+v", all, fw.Opts.UserScripts)
@@ -36,7 +33,7 @@ func TestPage(t *testing.T) {
 		PreloadScript: "window.preloaded = true", UserAgent: "agent", UserAgentSuffix: " MyApp/1.2 ", ZoomFactor: 1.5, DevTools: DevToolsEnabled,
 	}})
 	t.Cleanup(w.Destroy)
-	fw := fb.Windows()[len(fb.Windows())-1]
+	fw := fakeWindow(w)
 	p := w.Page()
 	if p == nil || p.Window() != w {
 		t.Fatalf("Page %v", p)
@@ -73,8 +70,8 @@ func TestPage(t *testing.T) {
 
 func TestPageProcessIDAfterClose(t *testing.T) {
 	w := NewWindow(WindowOptions{Hidden: true, URL: "https://example.com/"})
-	fb.Windows()[len(fb.Windows())-1].SetProcessID(7)
-	fb.Windows()[len(fb.Windows())-1].SetGPUProcessID(8)
+	fakeWindow(w).SetProcessID(7)
+	fakeWindow(w).SetGPUProcessID(8)
 	p := w.Page()
 	if got := p.ProcessID(); got != 7 {
 		t.Fatalf("ProcessID %d, want 7", got)
@@ -162,8 +159,6 @@ func TestPageThemeColor(t *testing.T) {
 	}
 }
 
-// Only the page's bridge tells the theme color, not another frame, which
-// lacks its secret.
 func TestPageThemeColorNeedsSecret(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{Hidden: true})
 	onMain(func() { fw.H.Message(`{"t":"theme-color","v":"#ff0000ff"}`) })
@@ -216,58 +211,6 @@ func TestPageAudio(t *testing.T) {
 		t.Errorf("a closed window's page: IsAudible %v, IsAudioMuted %v", p.IsAudible(), p.IsAudioMuted())
 	}
 	p.SetAudioMuted(false) // does nothing
-}
-
-// TestPageBackgroundThrottling passes BackgroundThrottling to the platform,
-// for a window's page and a web view's: ThrottlingOn, the zero value,
-// leaves the page to the web view.
-func TestPageBackgroundThrottling(t *testing.T) {
-	for _, tt := range []struct {
-		throttling BackgroundThrottling
-		off        bool
-	}{{ThrottlingOn, false}, {ThrottlingOff, true}} {
-		w := NewWindow(WindowOptions{Hidden: true, Page: PageOptions{BackgroundThrottling: tt.throttling}})
-		fw := fb.Windows()[len(fb.Windows())-1]
-		if got := fw.Opts.NoBackgroundThrottling; got != tt.off {
-			t.Errorf("window with throttling %d: NoBackgroundThrottling %v, want %v", tt.throttling, got, tt.off)
-		}
-		w.Destroy()
-	}
-	w, _, s := contentWindow(t, func(c *ui.Context) {})
-	for _, throttling := range []BackgroundThrottling{ThrottlingOff, ThrottlingOn} {
-		if _, err := w.NewWebView(WebViewOptions{Page: PageOptions{BackgroundThrottling: throttling}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if views := s.WebViews(); len(views) != 2 || !views[0].Opts.NoBackgroundThrottling || views[1].Opts.NoBackgroundThrottling {
-		t.Errorf("web views %d: BackgroundThrottling not applied", len(views))
-	}
-}
-
-// TestPageAutoplay passes Autoplay to the platform, for a window's page and
-// a web view's: AutoplayUserGesture, the zero value, leaves the page to
-// the web view's policy.
-func TestPageAutoplay(t *testing.T) {
-	for _, tt := range []struct {
-		autoplay Autoplay
-		allow    bool
-	}{{AutoplayUserGesture, false}, {AutoplayAllow, true}} {
-		w := NewWindow(WindowOptions{Hidden: true, Page: PageOptions{Autoplay: tt.autoplay}})
-		fw := fb.Windows()[len(fb.Windows())-1]
-		if got := fw.Opts.Autoplay; got != tt.allow {
-			t.Errorf("window with autoplay %d: Autoplay %v, want %v", tt.autoplay, got, tt.allow)
-		}
-		w.Destroy()
-	}
-	w, _, s := contentWindow(t, func(c *ui.Context) {})
-	for _, autoplay := range []Autoplay{AutoplayAllow, AutoplayUserGesture} {
-		if _, err := w.NewWebView(WebViewOptions{Page: PageOptions{Autoplay: autoplay}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if views := s.WebViews(); len(views) != 2 || !views[0].Opts.Autoplay || views[1].Opts.Autoplay {
-		t.Errorf("web views %d: Autoplay not applied", len(views))
-	}
 }
 
 func TestPageCapture(t *testing.T) {
@@ -339,8 +282,6 @@ func TestPageCapture(t *testing.T) {
 	p.SetCaptureState(CaptureMicrophone, CaptureMuted) // does nothing
 }
 
-// TestPagePictureInPicture passes PictureInPicture to the backend, and
-// moves the page's video into picture in picture and back.
 func TestPagePictureInPicture(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{Hidden: true, Page: PageOptions{PictureInPicture: true}})
 	if !fw.Opts.PictureInPicture {
@@ -372,4 +313,56 @@ func TestPagePictureInPicture(t *testing.T) {
 		t.Error("a closed window's page: IsPictureInPictureActive true")
 	}
 	p.TogglePictureInPicture() // does nothing
+}
+
+// TestPageAutoplay passes Autoplay to the platform, for a window's page and
+// a web view's: AutoplayUserGesture, the zero value, leaves the page to
+// the web view's policy.
+func TestPageAutoplay(t *testing.T) {
+	for _, tt := range []struct {
+		autoplay Autoplay
+		allow    bool
+	}{{AutoplayUserGesture, false}, {AutoplayAllow, true}} {
+		w := NewWindow(WindowOptions{Hidden: true, Page: PageOptions{Autoplay: tt.autoplay}})
+		fw := fakeWindow(w)
+		if got := fw.Opts.Autoplay; got != tt.allow {
+			t.Errorf("window with autoplay %d: Autoplay %v, want %v", tt.autoplay, got, tt.allow)
+		}
+		w.Destroy()
+	}
+	w, _, s := contentWindow(t, func() {})
+	for _, autoplay := range []Autoplay{AutoplayAllow, AutoplayUserGesture} {
+		if _, err := w.NewWebView(WebViewOptions{Page: PageOptions{Autoplay: autoplay}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if views := s.WebViews(); len(views) != 2 || !views[0].Opts.Autoplay || views[1].Opts.Autoplay {
+		t.Errorf("web views %d: Autoplay not applied", len(views))
+	}
+}
+
+// TestPageBackgroundThrottling passes BackgroundThrottling to the platform,
+// for a window's page and a web view's: ThrottlingOn, the zero value,
+// leaves the page to the web view.
+func TestPageBackgroundThrottling(t *testing.T) {
+	for _, tt := range []struct {
+		throttling BackgroundThrottling
+		off        bool
+	}{{ThrottlingOn, false}, {ThrottlingOff, true}} {
+		w := NewWindow(WindowOptions{Hidden: true, Page: PageOptions{BackgroundThrottling: tt.throttling}})
+		fw := fakeWindow(w)
+		if got := fw.Opts.NoBackgroundThrottling; got != tt.off {
+			t.Errorf("window with throttling %d: NoBackgroundThrottling %v, want %v", tt.throttling, got, tt.off)
+		}
+		w.Destroy()
+	}
+	w, _, s := contentWindow(t, func() {})
+	for _, throttling := range []BackgroundThrottling{ThrottlingOff, ThrottlingOn} {
+		if _, err := w.NewWebView(WebViewOptions{Page: PageOptions{BackgroundThrottling: throttling}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if views := s.WebViews(); len(views) != 2 || !views[0].Opts.NoBackgroundThrottling || views[1].Opts.NoBackgroundThrottling {
+		t.Errorf("web views %d: BackgroundThrottling not applied", len(views))
+	}
 }

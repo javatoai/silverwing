@@ -7,12 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestQRToolClipboardRoundTripClearsStaleResults(t *testing.T) {
-	s, state, tester := qrToolTester(t)
+	s, state, tester, _ := qrToolTester(t)
 	q := &state.qrTool
 	click := func(label string) {
 		t.Helper()
@@ -43,7 +44,7 @@ func TestQRToolClipboardRoundTripClearsStaleResults(t *testing.T) {
 		t.Fatalf("quiet zone pixel in the dark theme = %v", got)
 	}
 	for _, size := range [][2]int{{900, 480}, {1120, 900}, {420, 600}} {
-		tester.SetSize(size[0], size[1])
+		tester.Resize(float32(size[0]), float32(size[1]))
 		preview, previewVisible := tester.Find("二维码预览")
 		button, buttonVisible := tester.Find("复制图片")
 		gap := button.Y - (preview.Y + preview.H)
@@ -93,7 +94,7 @@ func TestQRToolClipboardRoundTripClearsStaleResults(t *testing.T) {
 }
 
 func TestQRToolRejectsCompletionAfterModeChange(t *testing.T) {
-	s, state, tester := qrToolTester(t)
+	s, state, tester, windowContext := qrToolTester(t)
 	q := &state.qrTool
 	started := make(chan context.Context, 1)
 	release := make(chan struct{})
@@ -105,7 +106,7 @@ func TestQRToolRejectsCompletionAfterModeChange(t *testing.T) {
 		}
 	}()
 	stale := &qrToolImage{}
-	s.startQRToolWork(state, ui.Services{}, qrGenerate, func(ctx context.Context) qrToolReply {
+	s.startQRToolWork(state, windowContext, qrGenerate, func(ctx context.Context) qrToolReply {
 		started <- ctx
 		<-release
 		return qrToolReply{image: stale}
@@ -121,7 +122,7 @@ func TestQRToolRejectsCompletionAfterModeChange(t *testing.T) {
 	if ctx.Err() != context.Canceled || q.work != request {
 		t.Fatal("mode change must cancel the worker and retain its occupied slot until completion")
 	}
-	s.startQRToolWork(state, ui.Services{}, qrDecode, func(context.Context) qrToolReply {
+	s.startQRToolWork(state, windowContext, qrDecode, func(context.Context) qrToolReply {
 		return qrToolReply{text: "overlapping worker"}
 	})
 	if q.work != request {
@@ -136,9 +137,9 @@ func TestQRToolRejectsCompletionAfterModeChange(t *testing.T) {
 }
 
 func TestQRToolDropsQueuedSuccessOnInputEdit(t *testing.T) {
-	s, state, tester := qrToolTester(t)
+	s, state, tester, windowContext := qrToolTester(t)
 	q := &state.qrTool
-	s.startQRToolWork(state, ui.Services{}, qrGenerate, func(context.Context) qrToolReply {
+	s.startQRToolWork(state, windowContext, qrGenerate, func(context.Context) qrToolReply {
 		return qrToolReply{image: &qrToolImage{}}
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -156,21 +157,23 @@ func TestQRToolDropsQueuedSuccessOnInputEdit(t *testing.T) {
 	}
 }
 
-func qrToolTester(t *testing.T) (*app, *toolPageState, *ui.Tester) {
+func qrToolTester(t *testing.T) (*app, *toolPageState, *ui.Tester, *ui.Context) {
 	t.Helper()
 	s := &app{page: "tools"}
 	state := s.ensureToolState()
 	state.activeTab = qrToolTab
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, true)
-		ui.Column(c).Fill().Padding(12).Children(func() { s.renderQRTool(c, p, state) })
+	var windowContext *ui.Context
+	tester := ui.NewTester(func() {
+		windowContext = ui.Current()
+		p := setTheme(true)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() { s.renderQRTool(p, state) })
 	}, 900, 480)
 	t.Cleanup(func() {
 		if err := s.toolsUnit.closeDeveloperToolJobs(context.Background()); err != nil {
 			t.Errorf("close QR tool jobs: %v", err)
 		}
 	})
-	return s, state, tester
+	return s, state, tester, windowContext
 }
 
 func waitForQRTool(t *testing.T, s *app, tester *ui.Tester) {

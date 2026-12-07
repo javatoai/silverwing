@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	md "github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -14,9 +15,9 @@ func TestStructuredEditorFillsRowHeightUnlessContentOnly(t *testing.T) {
 		state := NewEditorState(Document{ID: "layout", Source: "short"})
 		defer state.Close()
 		var bounds ui.Rect
-		ui.NewTester(func(c *ui.Context) {
-			ui.Row(c).Fill().Children(func() {
-				MarkdownEditor(c, state, EditorOptions{ReaderOptions: ReaderOptions{ContentOnly: contentOnly}}).Grow(1).Draw(func(_ *ui.Painter, r ui.Rect) { bounds = r })
+		ui.NewTester(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				MarkdownEditor(state, EditorOptions{ReaderOptions: ReaderOptions{ContentOnly: contentOnly}}).Style(s.Grow(1)).Draw(func(_ *ui.Painter, r ui.Rect) { bounds = r })
 			})
 		}, 700, 400)
 		if !contentOnly && bounds.H != 400 || contentOnly && bounds.H >= 400 {
@@ -45,7 +46,7 @@ func TestStructuredRemovingAddressLabelDoesNotRecreateAutolink(t *testing.T) {
 			state := NewEditorState(Document{ID: "remove", Source: source})
 			defer state.Close()
 			state.native.Focus()
-			view := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, state, EditorOptions{}).Fill() }, 700, 500)
+			view := ui.NewTester(func() { MarkdownEditor(state, EditorOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 700, 500)
 			if err := view.Click(fixture.visible); err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +83,7 @@ func TestStructuredRemovedAddressInTableCopiesItsVisibleLabel(t *testing.T) {
 	const source = "| A | B |\n|---|---|\n| [someone@example.com](https://target.example) | right |"
 	state := NewEditorState(Document{ID: "remove-table", Source: source})
 	defer state.Close()
-	view := ui.NewTester(func(c *ui.Context) { MarkdownEditor(c, state, EditorOptions{}).Fill() }, 700, 500)
+	view := ui.NewTester(func() { MarkdownEditor(state, EditorOptions{}).Style(s.Width(s.Fill), s.Height(s.Fill)) }, 700, 500)
 	if err := view.Click("someone@example.com"); err != nil {
 		t.Fatal(err)
 	}
@@ -114,24 +115,24 @@ func TestStructuredPublicLinkDragDoesNotOpenPopoverOrNavigate(t *testing.T) {
 	state := NewEditorState(Document{ID: "drag-public", Source: source})
 	defer state.Close()
 	navigated := 0
-	view := ui.NewTester(func(c *ui.Context) {
-		MarkdownEditor(c, state, EditorOptions{ReaderOptions: ReaderOptions{OnNavigate: func(LinkTarget) { navigated++ }}}).Fill()
+	view := ui.NewTester(func() {
+		MarkdownEditor(state, EditorOptions{ReaderOptions: ReaderOptions{OnNavigate: func(LinkTarget) { navigated++ }}}).Style(s.Width(s.Fill), s.Height(s.Fill))
 	}, 700, 500)
 	box, ok := view.Find("LinkText")
 	if !ok {
 		t.Fatal("missing link label")
 	}
 	x, y := box.X+box.W*.15, box.Y+box.H/2
-	view.Press(x, y)
-	view.Move(box.X+box.W*.85, y)
-	view.Release(box.X+box.W*.85, y)
+	view.Press(ui.Point{X: x, Y: y}, 0)
+	view.MoveTo(ui.Point{X: box.X + box.W*.85, Y: y})
+	view.Release(ui.Point{X: box.X + box.W*.85, Y: y})
 	a, z := state.native.Selection()
 	if a == z || view.HasText("编辑链接") || navigated != 0 || state.Snapshot().Source != source {
 		t.Fatalf("public drag activated a link: %d:%d navigated=%d texts=%v", a, z, navigated, view.Texts())
 	}
-	if err := view.ClickWith(ui.Super, "LinkText"); err != nil {
-		t.Fatal(err)
-	}
+	point := ui.Point{X: box.X + box.W/2, Y: box.Y + box.H/2}
+	view.Press(point, ui.Super)
+	view.Release(point)
 	if navigated != 1 || view.HasText("编辑链接") {
 		t.Fatalf("command click failed: navigated=%d texts=%v", navigated, view.Texts())
 	}

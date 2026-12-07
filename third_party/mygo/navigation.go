@@ -119,6 +119,27 @@ func (t *Tabs) SetBadge(i int, text string) {
 	})
 }
 
+// SetTitle changes the title of tab i, which the tab bar shows and
+// assistive technology reads. While the tab's window is at the root of
+// its stack it also retitles the bar at the top of the page: a title
+// coming to an untitled tab shows that bar, as at NewTabs, and "" takes
+// it away. In both it overrides an earlier Window.SetTitle on the tab's
+// window. On Android a title of "" takes the bar's Window.SetBarItems
+// buttons with it, as an untitled tab has no bar for them. On desktops
+// it changes nothing: a tab's window has a title of its own
+// (Window.SetTitle).
+func (t *Tabs) SetTitle(i int, title string) {
+	onMain(func() {
+		if i < 0 || i >= len(t.items) {
+			return
+		}
+		t.items[i].Title = title
+		if t.native != nil {
+			t.native.SetTitle(i, title)
+		}
+	})
+}
+
 // OnSelect calls fn on the main thread when the user chooses another tab,
 // with its index.
 func (t *Tabs) OnSelect(fn func(i int)) (off func()) { return t.onSelect.add(fn, false) }
@@ -126,8 +147,9 @@ func (t *Tabs) OnSelect(fn func(i int)) (off func()) { return t.onSelect.add(fn,
 // Push shows child over w, as phones go deeper into an app: the system's
 // stack of screens, with a bar at the top holding child's title and a
 // back button (and on iOS a swipe from the left edge) that takes it away
-// again, which closes it. child is made Hidden. On desktops, which have
-// no such stack, child shows as a window.
+// again, which closes it. child is made Hidden. Set child's
+// WindowOptions.HideTabsWhenPushed to hide the bar of tabs meanwhile.
+// On desktops, which have no such stack, child shows as a window.
 func (w *Window) Push(child *Window) {
 	onMain(func() {
 		if w.native == nil || child.native == nil {

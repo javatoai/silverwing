@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	markdownui "silverwing-go/internal/ui/markdown"
 )
@@ -17,12 +18,12 @@ func TestMarkdownLiveCodePresentationAndLanguagePlacement(t *testing.T) {
 			t.Run(fmt.Sprintf("%d-dark-%t", width, dark), func(t *testing.T) {
 				state := markdownui.NewEditorState(markdownui.Document{ID: "live-code-visual", Source: source})
 				t.Cleanup(state.Close)
-				view := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
-					ui.Column(c).Fill().Padding(16).Background(p.bg).Children(func() {
-						markdownui.MarkdownEditor(c, state, markdownui.EditorOptions{}).Grow(1)
+				view := ui.NewTester(func() {
+					p := setTheme(dark)
+					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Background(p.bg)).Children(func() {
+						markdownui.MarkdownEditor(state, markdownui.EditorOptions{}).Style(s.Grow(1))
 					})
-				}, width, 480)
+				}, float32(width), 480)
 				card, ok := view.Find("Code, sql")
 				language, hasLanguage := view.Find("代码语言")
 				if !ok || !hasLanguage || language.X < card.X+card.W/2 || language.X+language.W > card.X+card.W || language.Y < card.Y || language.Y > card.Y+50 {

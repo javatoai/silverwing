@@ -1,7 +1,7 @@
 plugins {
-    id("com.android.application") version "8.12.0" apply false
-    id("com.android.library") version "8.12.0" apply false
-    id("org.jetbrains.kotlin.android") version "2.1.20" apply false
+    id("com.android.application") version "8.13.2" apply false
+    id("com.android.library") version "8.13.2" apply false
+    id("org.jetbrains.kotlin.android") version "2.2.21" apply false
 }
 
 // The native modules' libraries: their build sets only their namespace and
@@ -23,6 +23,9 @@ subprojects {
                 // C, which a module builds with externalNativeBuild, builds
                 // for the ABIs that Go does, with the NDK that builds Go.
                 providers.gradleProperty("mygoAbis").orNull?.let { ndk { abiFilters += it.split(',').filter { a -> a.isNotEmpty() } } }
+                // Linked for 16 KB pages, which Android 15 and later devices
+                // may have: what NDK r28 does by default, and r27 when asked.
+                externalNativeBuild { cmake { arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON" } }
             }
             providers.gradleProperty("mygoNdk").orNull?.let { dir ->
                 ndkPath = dir
@@ -44,6 +47,8 @@ subprojects {
         }
     }
     plugins.withId("org.jetbrains.kotlin.android") {
-        extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension> { jvmToolchain(17) }
+        extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension> {
+            compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
+        }
     }
 }

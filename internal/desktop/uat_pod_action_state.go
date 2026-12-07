@@ -37,7 +37,7 @@ type uatPodActionDialog struct {
 	tagQuery               string
 	tagsError, tagsKeyword string
 	tagsLoaded             bool
-	tagScroll              ui.ScrollState
+	tagScroll              *ui.ScrollState
 	preview                *application.CLIUATOperationResult
 	previewRequest         *genbuReadRequest
 	failure                string
@@ -200,6 +200,7 @@ func (s *app) uatPodActionCurrent(d *uatPodActionDialog) bool {
 }
 
 func (s *app) openUATPodAction(d *uatPodActionDialog) {
+	defer s.refreshDesktop()
 	if s.busy || s.taskServicesUnit.stopped || s.taskServicesUnit.uatWriteRunning() ||
 		(d.operation != uatRelease && d.operation != uatRestart) || !d.current() {
 		return
@@ -231,12 +232,16 @@ func (s *app) closeUATPodAction(d *uatPodActionDialog) {
 }
 
 func (s *app) searchUATTags(d *uatPodActionDialog, keyword string, page int, initial bool) {
+	defer s.refreshDesktop()
 	if !s.uatPodActionCurrent(d) || d.pinned != "" || d.operation != uatRelease || d.previewRequest != nil ||
 		d.receipt != "" || s.taskServicesUnit.uatWriteRunning() {
 		return
 	}
 	d.tagsKeyword, d.tagsError, d.tagsLoaded, d.tags = keyword, "", false, production.GenbuTagPage{}
-	d.tagScroll = ui.ScrollState{}
+	if d.tagScroll == nil {
+		d.tagScroll = ui.NewScrollState()
+	}
+	d.tagScroll.ScrollTo(0, 0)
 	s.readUATTagPage(d, keyword, page, func(result application.ActionResult, err error) {
 		s.finishUATTagSearch(d, initial, result, err)
 	})
@@ -301,6 +306,7 @@ func latestUATBetaTag(items []production.GenbuTagItem) string {
 }
 
 func (s *app) previewUATPodAction(d *uatPodActionDialog) {
+	defer s.refreshDesktop()
 	if !s.uatPodActionCurrent(d) || s.busy || s.taskServicesUnit.uatWriteRunning() || d.previewRequest != nil || d.receipt != "" {
 		return
 	}
@@ -344,6 +350,7 @@ func (d *uatPodActionDialog) matches(data application.CLIUATOperationResult, tag
 }
 
 func (s *app) submitUATPodAction(d *uatPodActionDialog, preview *application.CLIUATOperationResult) {
+	defer s.refreshDesktop()
 	unit := &s.taskServicesUnit
 	if !s.uatPodActionCurrent(d) || preview == nil || d.receipt != "" || !d.matches(*preview, strings.TrimSpace(d.tag)) {
 		return
@@ -373,7 +380,7 @@ func (s *app) dispatchUATWrite(action application.Action, finish func(applicatio
 		// Navigation cancels the reads only. A dispatched write still needs its receipt.
 		result, err := backend.Dispatch(context.Background(), action)
 		if !win.IsDestroyed() {
-			win.Update(func() {
+			s.postDesktop(win, func() {
 				if !win.IsDestroyed() {
 					finish(result, err)
 				}

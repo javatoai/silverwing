@@ -56,11 +56,11 @@ func taskServiceConfigPreviewFixture(edit *taskServiceConfigEditView) *applicati
 }
 
 func newTaskServiceConfigEditTester(s *app, width, height int) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.renderTaskServiceDialog(c, p)
-		s.renderConfirmationDialog(c, p)
-	}, width, height)
+	return ui.NewTester(func() {
+		p := setTheme(false)
+		renderTaskServicesInteractionDialog(s, p)
+		s.renderConfirmationDialog(p)
+	}, float32(width), float32(height))
 }
 
 func recordTaskServiceConfigReadActions(t *testing.T, s *app) <-chan application.Action {
@@ -115,7 +115,7 @@ func TestTaskServiceConfigEditorListsAndReadsSingleExactFileAutomatically(t *tes
 		tester.HasText(source.Name) || tester.HasText(source.UpdateTime) || tester.HasText("重试读取配置") {
 		t.Fatal("the single-file editor did not show just the comparison after loading")
 	}
-	if _, ok := tester.Access("选择配置文件"); ok {
+	if _, ok := tester.AccessNamed("选择配置文件"); ok {
 		t.Fatal("the single-file editor rendered a file selector")
 	}
 }
@@ -163,13 +163,13 @@ func TestTaskServiceConfigEditorProtectsLeftAndPreservesExactDraftBytes(t *testi
 		!tester.HasText("原配置（只读）") || !tester.HasText("修改后配置") {
 		t.Fatal("native editor is missing its read-only left or editable right pane")
 	}
-	tester.ClickAt(left.Bounds.X+90, left.Bounds.Y+10)
+	tester.ClickAt(ui.Point{X: left.Bounds.X + 90, Y: left.Bounds.Y + 10})
 	tester.Type("blocked")
 	if edit.diff.Old.OriginalText() != "alpha=旧\r\nbeta=尾\n  \r" || edit.draftDirty() {
 		t.Fatal("typing on the original pane changed content")
 	}
 	draft := edit.diff.New
-	tester.ClickAt(right.Bounds.X+90, right.Bounds.Y+10)
+	tester.ClickAt(ui.Point{X: right.Bounds.X + 90, Y: right.Bounds.Y + 10})
 	tester.Key(0, ui.KeyEnd)
 	tester.Type("蓝")
 	if edit.draftText() != "\ufeffalpha=旧蓝\r\nbeta=尾\n  \r" || edit.diff.New != draft || !edit.draftDirty() {
@@ -190,7 +190,7 @@ func TestTaskServiceConfigEditDirtyCloseRequiresConfirmation(t *testing.T) {
 				case "Escape":
 					tester.Key(0, ui.KeyEscape)
 				case "backdrop":
-					tester.ClickAt(2, 2)
+					tester.ClickAt(ui.Point{X: 2, Y: 2})
 				default:
 					if err := tester.Click(trigger); err != nil {
 						t.Fatal(err)
@@ -301,7 +301,7 @@ func TestTaskServiceConfigEditIgnoresStaleDraftVersionAndKeepsDraftOnReload(t *t
 	expectTaskServiceConfigRead(t, calls, dialog.row, "task.services.config-source", edit.file)
 	s.finishTaskServiceConfigSource(v, dialog, edit.file, application.ActionResult{}, errors.New("配置原文暂时不可用"))
 	tester = newTaskServiceConfigEditTester(s, 700, 550)
-	if button, ok := tester.Access("提交配置审批"); !ok || !button.Disabled || tester.HasText("重新读取原配置") {
+	if button, ok := tester.AccessNamed("提交配置审批"); !ok || !button.Disabled || tester.HasText("重新读取原配置") {
 		t.Fatal("a failed stale read offered a duplicate reload or made the stale draft submittable")
 	}
 	if err := tester.Click("重试读取配置"); err != nil {
@@ -326,7 +326,7 @@ func TestTaskServiceConfigEditNoChangeDoesNotOfferSubmission(t *testing.T) {
 	s, v, dialog := taskServiceConfigEditFixture(t, "uat")
 	edit := bindTaskServiceConfigFixture(dialog, "")
 	tester := newTaskServiceConfigEditTester(s, 700, 550)
-	if button, ok := tester.Access("提交配置审批"); !ok || !button.Disabled {
+	if button, ok := tester.AccessNamed("提交配置审批"); !ok || !button.Disabled {
 		t.Fatal("an unchanged config can be submitted")
 	}
 	edit.diff.New.Set("new text")
@@ -335,7 +335,7 @@ func TestTaskServiceConfigEditNoChangeDoesNotOfferSubmission(t *testing.T) {
 	s.syncTaskServiceConfigDraft(v, dialog)
 	s.finishTaskServiceConfigPreview(v, dialog, edit.diff.New, edit.diff.New.Version(), application.ActionResult{Data: preview}, nil)
 	tester = newTaskServiceConfigEditTester(s, 700, 550)
-	if button, ok := tester.Access("提交配置审批"); !ok || !button.Disabled || !tester.HasText("配置内容无变更。") {
+	if button, ok := tester.AccessNamed("提交配置审批"); !ok || !button.Disabled || !tester.HasText("配置内容无变更。") {
 		t.Fatal("the no-change preview opened an approval path")
 	}
 }

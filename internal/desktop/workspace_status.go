@@ -215,6 +215,7 @@ func (s *app) finishWorkspaceGitStatus(state *workspaceGitState, request *worksp
 		state.taskKey = ""
 		return
 	}
+	defer s.refreshDesktop()
 	if err != nil {
 		s.failWorkspaceGitStatus(request.task, err)
 		return

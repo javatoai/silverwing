@@ -151,7 +151,7 @@ object HostImpl : HostCalls {
             // and would hold it until one comes.
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 Os.setenv("MYGO_RESOURCES", dir, true)
-                MyGoNative.start()
+                MyGoNative.start(ctx)
             }
         }.start()
     }
@@ -200,11 +200,30 @@ object HostImpl : HostCalls {
         return r
     }
 
-    /** Whether the app has something on screen, which the splash waits for. */
+    /**
+     * Whether the app has something on screen in the Activity, which the
+     * splash waits for (MyGoActivity.holdSplash).
+     */
     @Volatile var drew = false
 
+    /**
+     * A new Activity shows the app's windows, and waits anew for something
+     * on screen (drew), as for none yet: a surface Go draws on is made anew
+     * with it, empty until Go's first frame on it, while a web view keeps
+     * the page it showed. The Activity is not attached yet: what shows is
+     * what is visible under the root.
+     */
+    fun activityCreated() {
+        val shown = windows.values.filter { w ->
+            generateSequence(w.view) { it.parent as? View }.takeWhile { it !== root }.all { it.visibility == View.VISIBLE }
+        }
+        drew = shown.isNotEmpty() && shown.all { it is WebWindow && it.pageShown }
+    }
+
+    /** Go presented its first frame on a window's surface, as it was made or made anew. */
     override fun firstFrame(c: FirstFrameCall) {
         drew = true
+        surface(c.id)?.drawn()
     }
 
     override fun appInfo(): AppInfoReply {
@@ -236,7 +255,7 @@ object HostImpl : HostCalls {
     override fun theme(): ThemeReply {
         val r = ThemeReply()
         val c = (activity ?: app).resources.configuration
-        r.dark = c.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        r.dark = (if (nightMode != 0) nightMode else c.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val accent = if (Build.VERSION.SDK_INT >= 31) app.getColor(android.R.color.system_accent1_600) else themeColor(android.R.attr.colorAccent)
         r.accent = argbToRGBA(accent)
         r.reduceMotion = Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
@@ -247,8 +266,27 @@ object HostImpl : HostCalls {
         return r
     }
 
+    /**
+     * Below Android 12, the night mode the app chose
+     * (Configuration.UI_MODE_NIGHT_YES or _NO), or 0 to follow the system's.
+     * UiModeManager.setApplicationNightMode does it from Android 12 on.
+     */
+    var nightMode = 0
+
     override fun setAppearance(c: SetAppearanceCall) {
-        if (Build.VERSION.SDK_INT < 31) return
+        if (Build.VERSION.SDK_INT < 31) {
+            nightMode = when (c.source) {
+                "dark" -> Configuration.UI_MODE_NIGHT_YES
+                "light" -> Configuration.UI_MODE_NIGHT_NO
+                else -> 0
+            }
+            // After the call, as the system's change would come.
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                val a = activity as? MyGoActivity
+                if (a != null) a.nightModeChanged() else Go.send(Event.themeChanged())
+            }
+            return
+        }
         val ui = app.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
         ui.setApplicationNightMode(
             when (c.source) {
@@ -329,15 +367,16 @@ object HostImpl : HostCalls {
     override fun showTabs(c: ShowTabsCall) = Navigation.showTabs(c.id)
     override fun selectTab(c: SelectTabCall) { Navigation.tabs[c.id]?.select(c.index.toInt()) }
     override fun setTabBadge(c: SetTabBadgeCall) = Navigation.setBadge(c.id, c.index.toInt(), c.badge)
+    override fun setTabTitle(c: SetTabTitleCall) = Navigation.setTabTitle(c.id, c.index.toInt(), c.title)
     override fun closeTabs(c: CloseTabsCall) = Navigation.closeTabs(c.id)
     override fun pushWindow(c: PushWindowCall) {
         val p = windows[c.parent] ?: return
         val w = windows[c.child] ?: return
-        Navigation.push(w, p, c.title, c.animated)
+        Navigation.push(w, p, c.title, c.animated, c.hideTabs)
         updateBack()
     }
     override fun setStack(c: SetStackCall): SetStackReply {
-        windows[c.id]?.let { Navigation.setStack(it, c.titles) }
+        windows[c.id]?.let { Navigation.setStack(it, c.titles, c.hideTabs) }
         return SetStackReply()
     }
     override fun stackShown(c: StackShownCall) {}
@@ -659,6 +698,29 @@ object HostImpl : HostCalls {
         return r
     }
 
+    /**
+     * Gives the configuration of a's resources the night mode the app chose,
+     * below Android 12, as AppCompat's setDefaultNightMode does there: the
+     * Activity takes changes of uiMode itself, so it is not made again.
+     * Returns whether the mode changed.
+     */
+    fun applyNightMode(a: Activity): Boolean {
+        if (Build.VERSION.SDK_INT >= 31) return false
+        val res = a.resources
+        val now = res.configuration
+        // The system's own resources keep the system's mode.
+        val want = if (nightMode != 0) nightMode else android.content.res.Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        if (now.uiMode and Configuration.UI_MODE_NIGHT_MASK == want) return false
+        val c = Configuration(now)
+        c.uiMode = want or (now.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv())
+        @Suppress("DEPRECATION")
+        res.updateConfiguration(c, res.displayMetrics)
+        // The theme resolved its DayNight parent in the old mode.
+        val style = a.packageManager.getActivityInfo(a.componentName, 0).themeResource
+        if (style != 0) a.theme.applyStyle(style, true)
+        return true
+    }
+
     // The system's bars and the screen.
 
     private var barStyle = "auto"
@@ -867,11 +929,15 @@ object HostImpl : HostCalls {
     private fun surface(id: Long) = windows[id] as? SurfaceWindow
 
     override fun requestFrame(c: RequestFrameCall) { surface(c.id)?.requestFrame() }
+    // Choreographer ticks at the display's rate: the content draws nothing
+    // on the refreshes between the frames it asked for.
+    override fun setFrameRate(c: SetFrameRateCall) {}
     override fun setTextInput(c: SetTextInputCall) { surface(c.id)?.setTextInput(c) }
     override fun setCursor(c: SetCursorCall) { surface(c.id)?.setCursor(c.cursor) }
     override fun accessibilityChanged(c: AccessibilityChangedCall) { surface(c.id)?.accessibilityChanged(c.focus) }
     override fun announce(c: AnnounceCall) { (front()?.view ?: root).announceForAccessibility(c.text) }
     override fun showMenu(c: ShowMenuCall) { surface(c.id)?.showMenu(c) }
+    override fun hideMenu(c: HideMenuCall) { surface(c.id)?.hideMenu() }
     override fun setBackAvailable(c: SetBackAvailableCall) {
         surface(c.id)?.backAvailable = c.on
         updateBack()
@@ -881,6 +947,7 @@ object HostImpl : HostCalls {
     override fun textMetrics(c: TextMetricsCall): TextMetricsReply = Text.metrics(c)
     override fun measureText(c: MeasureTextCall): MeasureTextReply = Text.measure(c)
     override fun textAdvances(c: TextAdvancesCall): TextAdvancesReply = Text.advances(c)
+    override fun measureTextRun(c: MeasureTextRunCall): MeasureTextRunReply = Text.measureRun(c)
     override fun drawText(c: DrawTextCall): DrawTextReply = Text.draw(c)
     override fun registerFont(c: RegisterFontCall): RegisterFontReply = Text.register(c)
 }

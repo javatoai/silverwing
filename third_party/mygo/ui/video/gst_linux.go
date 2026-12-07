@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -60,6 +61,14 @@ var (
 	gstAppSinkIsEOS          func(sink uintptr) bool
 	gObjectGetProperty       func(obj uintptr, name string, v *gValue)
 	gValueDupBoxed           func(v *gValue) uintptr
+	gValueGetInt             func(v *gValue) int32
+	gstMessageGetStructure   func(msg uintptr) uintptr
+	gstStructureHasName      func(s uintptr, name string) bool
+	gstStructureGetString    func(s uintptr, field string) uintptr
+	gstStructureGetValue     func(s uintptr, field string) uintptr
+	gstStructureGetName      func(s uintptr) uintptr
+	gstValueGetCaps          func(v uintptr) uintptr
+	gstCapsGetStructure      func(caps uintptr, index uint32) uintptr
 	gstBufferGetVideoMeta    func(buf uintptr) uintptr
 	gstVideoInfoNew          func() uintptr
 	gstVideoInfoFromCaps     func(info, caps uintptr) bool
@@ -71,6 +80,10 @@ var (
 	gValueSetObject          func(v *gValue, obj uintptr)
 	gValueSetDouble          func(v *gValue, d float64)
 	gValueSetBoolean         func(v *gValue, b bool)
+	gValueSetUint64          func(v *gValue, n uint64)
+	gValueGetFlags           func(v *gValue) uint32
+	gValueSetFlags           func(v *gValue, f uint32)
+	gTypeFromName            func(name string) uintptr
 	gErrorFree               func(err uintptr)
 	gFree                    func(p uintptr)
 )
@@ -80,7 +93,12 @@ const (
 	gstStatePaused  = 3
 	gstStatePlaying = 4
 
-	gstFormatTime = 3
+	gstStateChangeAsync = 2
+
+	gstFormatTime    = 3
+	gstFormatPercent = 5
+
+	gstBufferingDownload = 1
 
 	gstSeekFlagFlush    = 1
 	gstSeekFlagAccurate = 2
@@ -90,10 +108,13 @@ const (
 	gstMessageEOS             = 1 << 0
 	gstMessageError           = 1 << 1
 	gstMessageBuffering       = 1 << 5
+	gstMessageElement         = 1 << 15
 	gstMessageDurationChanged = 1 << 18
 	gstMessageAsyncDone       = 1 << 21
 
 	gTypeBoolean = 5 << 2
+	gTypeInt     = 6 << 2
+	gTypeUint64  = 11 << 2
 	gTypeDouble  = 15 << 2
 	gTypeString  = 16 << 2
 	gTypeObject  = 20 << 2
@@ -103,9 +124,21 @@ const (
 	// gstMessageTypeOffset is where a GstMessage keeps its type, after
 	// its GstMiniObject (GST_MESSAGE_TYPE).
 	gstMessageTypeOffset = 64
+	// gstMessageSrcOffset is where it keeps its source, after its type
+	// and timestamp (GST_MESSAGE_SRC).
+	gstMessageSrcOffset = gstMessageTypeOffset + 16
 	// gstBufferPTSOffset is where a GstBuffer keeps its PTS, after its
 	// GstMiniObject and pool (GST_BUFFER_PTS).
 	gstBufferPTSOffset = 72
+)
+
+// Asked for a download's buffering, as a buffering message of one may be
+// stale (downloadBuffering).
+var (
+	gstMessageParseBufferingStats func(msg uintptr, mode, avgIn, avgOut *int32, left *int64)
+	gstQueryNewBuffering          func(format int32) uintptr
+	gstQueryParseBufferingPercent func(query uintptr, busy, percent *int32)
+	gstElementQuery               func(el, query uintptr) bool
 )
 
 // gValue is a GValue: its type, and two words of value.
@@ -150,6 +183,10 @@ func loadGStreamer() error {
 		purego.RegisterLibFunc(&gstBusTimedPopFiltered, gst, "gst_bus_timed_pop_filtered")
 		purego.RegisterLibFunc(&gstMessageParseError, gst, "gst_message_parse_error")
 		purego.RegisterLibFunc(&gstMessageParseBuffering, gst, "gst_message_parse_buffering")
+		purego.RegisterLibFunc(&gstMessageParseBufferingStats, gst, "gst_message_parse_buffering_stats")
+		purego.RegisterLibFunc(&gstQueryNewBuffering, gst, "gst_query_new_buffering")
+		purego.RegisterLibFunc(&gstQueryParseBufferingPercent, gst, "gst_query_parse_buffering_percent")
+		purego.RegisterLibFunc(&gstElementQuery, gst, "gst_element_query")
 		purego.RegisterLibFunc(&gstMiniObjectUnref, gst, "gst_mini_object_unref")
 		purego.RegisterLibFunc(&gstObjectUnref, gst, "gst_object_unref")
 		purego.RegisterLibFunc(&gstElementSeek, gst, "gst_element_seek")
@@ -168,6 +205,14 @@ func loadGStreamer() error {
 		purego.RegisterLibFunc(&gstAppSinkIsEOS, app, "gst_app_sink_is_eos")
 		purego.RegisterLibFunc(&gObjectGetProperty, gobject, "g_object_get_property")
 		purego.RegisterLibFunc(&gValueDupBoxed, gobject, "g_value_dup_boxed")
+		purego.RegisterLibFunc(&gValueGetInt, gobject, "g_value_get_int")
+		purego.RegisterLibFunc(&gstMessageGetStructure, gst, "gst_message_get_structure")
+		purego.RegisterLibFunc(&gstStructureHasName, gst, "gst_structure_has_name")
+		purego.RegisterLibFunc(&gstStructureGetString, gst, "gst_structure_get_string")
+		purego.RegisterLibFunc(&gstStructureGetValue, gst, "gst_structure_get_value")
+		purego.RegisterLibFunc(&gstStructureGetName, gst, "gst_structure_get_name")
+		purego.RegisterLibFunc(&gstValueGetCaps, gst, "gst_value_get_caps")
+		purego.RegisterLibFunc(&gstCapsGetStructure, gst, "gst_caps_get_structure")
 		purego.RegisterLibFunc(&gstBufferGetVideoMeta, video, "gst_buffer_get_video_meta")
 		purego.RegisterLibFunc(&gstVideoInfoNew, video, "gst_video_info_new")
 		purego.RegisterLibFunc(&gstVideoInfoFromCaps, video, "gst_video_info_from_caps")
@@ -179,6 +224,10 @@ func loadGStreamer() error {
 		purego.RegisterLibFunc(&gValueSetObject, gobject, "g_value_set_object")
 		purego.RegisterLibFunc(&gValueSetDouble, gobject, "g_value_set_double")
 		purego.RegisterLibFunc(&gValueSetBoolean, gobject, "g_value_set_boolean")
+		purego.RegisterLibFunc(&gValueSetUint64, gobject, "g_value_set_uint64")
+		purego.RegisterLibFunc(&gValueGetFlags, gobject, "g_value_get_flags")
+		purego.RegisterLibFunc(&gValueSetFlags, gobject, "g_value_set_flags")
+		purego.RegisterLibFunc(&gTypeFromName, gobject, "g_type_from_name")
 		purego.RegisterLibFunc(&gErrorFree, glib, "g_error_free")
 		purego.RegisterLibFunc(&gFree, glib, "g_free")
 		gstInit(0, 0)
@@ -194,6 +243,37 @@ func setProperty(obj uintptr, name string, t uintptr, set func(*gValue)) {
 	set(&v)
 	gObjectSetProperty(obj, name, &v)
 	gValueUnset(&v)
+}
+
+// gstPlayFlagDownload is playbin's flag that buffers a progressive
+// stream in a file (GST_PLAY_FLAG_DOWNLOAD), and downloadRing the most of
+// the stream that file holds, as a ring.
+const (
+	gstPlayFlagDownload = 1 << 7
+	downloadRing        = 32 << 20
+)
+
+// downloads has the playbin buffer a video over HTTP in a file, of at
+// most downloadRing bytes, which its demuxer then reads where it asks
+// (pull mode), rather than as it comes (push mode). Reading it as it came,
+// GStreamer's Matroska demuxer failed the first seek in a short WebM now
+// and then, "Could not demultiplex stream": it seeks for the index at the
+// file's end, and seeks again for the picture before the first seek has
+// flushed. Its MP4 demuxer did not seek in a fragmented MP4 at all. The
+// playbin buffers so a file, in the user's cache directory, which it
+// removes as it stops, not HLS, which it streams as before.
+func (e *gstEngine) downloads() {
+	t := gTypeFromName("GstPlayFlags")
+	if t == 0 {
+		return
+	}
+	var v gValue
+	gValueInit(&v, t)
+	gObjectGetProperty(e.pipe, "flags", &v)
+	gValueSetFlags(&v, gValueGetFlags(&v)|gstPlayFlagDownload)
+	gObjectSetProperty(e.pipe, "flags", &v)
+	gValueUnset(&v)
+	setProperty(e.pipe, "ring-buffer-max-size", gTypeUint64, func(v *gValue) { gValueSetUint64(v, downloadRing) })
 }
 
 // gstEngine plays a video with a playbin.
@@ -222,9 +302,22 @@ type gstEngine struct {
 	// percent is how full a stream's buffer is, below 100 while it
 	// waits for data.
 	buffering bool
+	// noDecoder is the media type of the video GStreamer has no decoder
+	// for, as "video/x-av1", which playbin leaves out, playing the
+	// sound: the video fails as it prerolls with no video.
+	noDecoder string
 	// pending are a seek, and a rate, asked for before the pipeline
-	// could take them, once it prerolled (prerolled).
-	prerolled  bool
+	// could take them, once it prerolled (prerolled), or while it
+	// prerolls again, after a seek (seeking) or a change of its state
+	// that it completes later (changing), as from playing to paused, once
+	// it did. A seek waits for those, as a seek asked for while another
+	// goes is dropped by matroskademux reading a stream (HTTP, in push
+	// mode), and as the pipeline's ASYNC_DONE tells neither which it ends.
+	prerolled bool
+	seeking   bool
+	changing  bool
+	// playing is whether the pipeline was last asked to play.
+	playing    bool
 	seekTo     time.Duration
 	seekSet    bool
 	rate       float64
@@ -270,6 +363,9 @@ func newEngine(s source) (media.Engine, error) {
 		setProperty(e.pipe, "audio-filter", gTypeObject, func(v *gValue) { gValueSetObject(v, st) })
 	}
 	setProperty(e.pipe, "uri", gTypeString, func(v *gValue) { gValueSetString(v, uri) })
+	if strings.HasPrefix(uri, "http://") || strings.HasPrefix(uri, "https://") {
+		e.downloads()
+	}
 	e.bus = gstElementGetBus(e.pipe)
 	gstElementSetState(e.pipe, gstStatePaused)
 	e.done.Add(2)
@@ -338,6 +434,17 @@ func (e *gstEngine) pull() {
 		}
 		gstMiniObjectUnref(s)
 	}
+}
+
+// sinkHadPicture is whether a picture reached the sink, which pull may
+// not have taken yet, as the last of a short video that ended meanwhile.
+func (e *gstEngine) sinkHadPicture() bool {
+	s := lastSample(e.sink)
+	if s == 0 {
+		return false
+	}
+	gstMiniObjectUnref(s)
+	return true
 }
 
 // lastSample returns a reference to the sample a sink holds last, or 0.
@@ -456,7 +563,7 @@ func le64(b []byte) uint64 { return uint64(le32(b)) | uint64(le32(b[4:]))<<32 }
 // an error, a stream's buffering.
 func (e *gstEngine) messages() {
 	defer e.done.Done()
-	const types = gstMessageEOS | gstMessageError | gstMessageBuffering | gstMessageDurationChanged | gstMessageAsyncDone
+	const types = gstMessageEOS | gstMessageError | gstMessageBuffering | gstMessageDurationChanged | gstMessageAsyncDone | gstMessageElement
 	for {
 		select {
 		case <-e.quit:
@@ -477,15 +584,38 @@ func (e *gstEngine) handle(msg uintptr, kind uint32) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	switch kind {
+	case gstMessageElement:
+		t := missingDecoder(msg)
+		if !strings.HasPrefix(t, "video/") {
+			return // another element's message, or a missing decoder of sound, which plays without
+		}
+		e.noDecoder = t
 	case gstMessageAsyncDone:
 		// Prerolled, after loading or a seek: a seek the pipeline did
-		// not take yet goes now.
+		// not take yet goes now, the last of those asked for meanwhile.
 		first := !e.prerolled
-		e.prerolled = true
+		e.prerolled, e.seeking, e.changing = true, false, false
+		if first && e.noDecoder != "" && e.videoStreams() == 0 {
+			// The sound plays, and no picture comes.
+			e.state, e.err = media.Failed, errors.New("video: GStreamer has no decoder for "+e.noDecoder)
+			gstElementSetState(e.pipe, gstStatePaused)
+			break
+		}
 		if e.seekSet || first && e.rate != 1 {
 			e.seekLocked(e.seekTo)
 		}
+		// It plays once it settled (applyState).
+		e.applyState()
 	case gstMessageEOS:
+		if e.state == media.Loading && !e.sinkHadPicture() {
+			// It played to its end, and no picture reached the sink, as
+			// for a file of sound alone, or one whose frames GStreamer's AVI
+			// demuxer dropped: it never was ready, and fails, as with
+			// AVFoundation. One that loops would play again with none.
+			e.state, e.err = media.Failed, errors.New("video: the system played the video to its end without a picture")
+			e.applyState()
+			break
+		}
 		if e.loop {
 			e.seekLocked(0)
 		} else {
@@ -505,10 +635,14 @@ func (e *gstEngine) handle(msg uintptr, kind uint32) {
 			gFree(debug)
 		}
 		e.state, e.err = media.Failed, errors.New("video: "+text)
+		e.seeking, e.changing = false, false
 	case gstMessageBuffering:
 		var percent int32
 		gstMessageParseBuffering(msg, &percent)
 		e.buffering = percent < 100
+		if busy, ok := downloadBuffering(msg); ok {
+			e.buffering = busy
+		}
 		switch {
 		case e.buffering && e.state == media.Ready:
 			e.state = media.Buffering
@@ -522,6 +656,68 @@ func (e *gstEngine) handle(msg uintptr, kind uint32) {
 	if e.wake != nil {
 		go e.wake()
 	}
+}
+
+// downloadBuffering reports whether the element that posted a buffering
+// message of a download, as the playbin's download buffer of a video over
+// HTTP, buffers now, which the message may no longer tell: that element
+// works the message out under its lock and posts it after, so the threads
+// that write what came and read what the demuxer asks for can post theirs
+// in the wrong order, the last a stale one under 100%, as when a demuxer
+// reads the end of a short file the instant all of it came. It posts no
+// other, and a video taken as buffering for good would never play.
+func downloadBuffering(msg uintptr) (busy, ok bool) {
+	var mode, in, out int32
+	var left int64
+	gstMessageParseBufferingStats(msg, &mode, &in, &out, &left)
+	src := *(*uintptr)(unsafe.Add(cptr(msg), gstMessageSrcOffset))
+	if mode != gstBufferingDownload || src == 0 {
+		return false, false
+	}
+	q := gstQueryNewBuffering(gstFormatPercent)
+	defer gstMiniObjectUnref(q)
+	if !gstElementQuery(src, q) {
+		return false, false
+	}
+	var b, percent int32
+	gstQueryParseBufferingPercent(q, &b, &percent)
+	return b != 0, true
+}
+
+// missingDecoder is the media type of a missing-plugin message of a
+// decoder, as "video/x-av1", or "" for another message. Its structure
+// tells it, as its text is translated.
+func missingDecoder(msg uintptr) string {
+	s := gstMessageGetStructure(msg)
+	if s == 0 || !gstStructureHasName(s, "missing-plugin") {
+		return ""
+	}
+	if t := gstStructureGetString(s, "type"); t == 0 || goString((*byte)(cptr(t))) != "decoder" {
+		return ""
+	}
+	v := gstStructureGetValue(s, "detail")
+	if v == 0 {
+		return ""
+	}
+	caps := gstValueGetCaps(v)
+	if caps == 0 {
+		return ""
+	}
+	cs := gstCapsGetStructure(caps, 0)
+	if cs == 0 {
+		return ""
+	}
+	return goString((*byte)(cptr(gstStructureGetName(cs))))
+}
+
+// videoStreams is the video streams the playbin decodes (n-video).
+func (e *gstEngine) videoStreams() int32 {
+	var v gValue
+	gValueInit(&v, gTypeInt)
+	gObjectGetProperty(e.pipe, "n-video", &v)
+	n := gValueGetInt(&v)
+	gValueUnset(&v)
+	return n
 }
 
 // cptr is the pointer of an address of C memory, which Go's collector
@@ -538,15 +734,32 @@ func goString(p *byte) string {
 
 // applyState plays the pipeline when the player plays it, unless a
 // stream fills its buffer.
+//
+// It plays only once it settled: prerolled, with no seek or change of its
+// state under way, whose end applies it again (handle). A pipeline asked
+// to play while it prerolls goes on to play by itself once it prerolled,
+// on a thread of GStreamer's, and a pause asked for meanwhile, as a
+// player paused as soon as it shows its first picture is, could leave it
+// waiting for good for a preroll that never came, its seeks with it.
 func (e *gstEngine) applyState() {
 	if e.closed {
 		return
 	}
+	if e.wantPlay && !e.buffering && e.state != media.Ended && e.state != media.Failed {
+		if e.prerolled && !e.seeking && !e.changing {
+			e.setState(gstStatePlaying)
+		}
+		return
+	}
+	e.setState(gstStatePaused)
+}
 
-	if e.wantPlay && !e.buffering && e.state != media.Ended {
-		gstElementSetState(e.pipe, gstStatePlaying)
-	} else {
-		gstElementSetState(e.pipe, gstStatePaused)
+// setState asks the pipeline for state, noting a change it completes
+// later.
+func (e *gstEngine) setState(state int32) {
+	e.playing = state == gstStatePlaying
+	if gstElementSetState(e.pipe, state) == gstStateChangeAsync {
+		e.changing = true
 	}
 }
 
@@ -602,7 +815,7 @@ func (e *gstEngine) Position() time.Duration {
 	if e.closed {
 		return time.Duration(e.lastPosNs)
 	}
-	if !e.prerolled && e.seekSet {
+	if e.seeking || e.seekSet && (!e.prerolled || e.changing) {
 		return e.seekTo
 	}
 	var p int64
@@ -641,19 +854,26 @@ func (e *gstEngine) Seek(d time.Duration) {
 }
 
 // seekLocked seeks the pipeline to d at the rate, or keeps d for once it
-// prerolled.
+// prerolled, or prerolled again: of the seeks asked for meanwhile, as a
+// slider dragged asks for them, the last goes.
+//
+// A pipeline that plays pauses first: one seeking as it plays prerolls
+// again and goes on to play by itself, as one asked to play while it
+// prerolls does (applyState). It plays again once the seek ended.
 func (e *gstEngine) seekLocked(d time.Duration) {
-
 	if e.closed {
 		return
 	}
 	e.seekTo, e.seekSet = d, true
 	e.lastPosNs = int64(d)
-	if !e.prerolled {
+	if e.playing {
+		e.setState(gstStatePaused)
+	}
+	if !e.prerolled || e.seeking || e.changing {
 		return
 	}
 	if gstElementSeek(e.pipe, e.rate, gstFormatTime, gstSeekFlagFlush|gstSeekFlagAccurate, gstSeekTypeSet, int64(d), gstSeekTypeNone, -1) {
-		e.seekSet = false
+		e.seekSet, e.seeking = false, true
 	}
 }
 

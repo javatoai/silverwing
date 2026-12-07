@@ -11,6 +11,7 @@ import (
 	"silverwing-go/internal/application"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -134,19 +135,52 @@ func (f *codexDesktopSidebarFixture) noCall(t *testing.T) {
 }
 
 func (f *codexDesktopSidebarFixture) sidebarTester(compact, dark bool) *ui.Tester {
-	width := 960
+	width := float32(960)
 	if !compact {
 		width = 1440
 	}
-	return ui.NewTester(func(c *ui.Context) {
-		f.app.beginOverflowMenuFrame()
-		defer f.app.endOverflowMenuFrame()
-		p := setTheme(c, dark)
-		ui.Row(c).Fill().AlignItems(ui.Stretch).Background(p.bg).Children(func() {
-			f.app.sidebar(c, p, compact)
+	return ui.NewTester(func() {
+		p := setTheme(dark)
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch), style.Background(p.bg)).Children(func() {
+			f.app.sidebar(p, compact)
 		})
-		f.app.renderConfirmationDialog(c, p)
+		f.app.renderConfirmationDialog(p)
 	}, width, 760)
+}
+
+func TestCodexDesktopSidebarVisibility(t *testing.T) {
+	f := newCodexDesktopSidebarFixture(t)
+	running := application.CodexDesktopStatus{State: "running", Identity: "visible"}
+	f.replyStatus(t, f.takeCall(t, "status"), running)
+	f.app.settingsUnit.state.configJSON = `{"sidebarVisibility":{"services":false}}`
+	view := f.sidebarTester(true, false)
+	icon, found := view.Find("Codex 正在运行")
+	if !found {
+		t.Fatal("missing Codex sidebar icon")
+	}
+	view.MoveTo(icon.Center())
+	if !view.HasText("重启 Codex") {
+		t.Fatal("missing Codex actions before hiding the entry")
+	}
+
+	f.app.settingsUnit.state.configJSON = `{"sidebarVisibility":{"services":false,"codexDesktop":false}}`
+	f.app.refreshDesktop()
+	view.Frame()
+	if _, found := view.Find("Codex 正在运行"); found || view.HasText("重启 Codex") || view.HasText("停止 Codex") {
+		t.Fatal("disabling Codex visibility left its sidebar controls")
+	}
+	if _, found := view.Find("设置"); !found {
+		t.Fatal("disabling Codex visibility hid Settings")
+	}
+
+	view.MoveTo(ui.Point{X: 400, Y: 80})
+	f.app.settingsUnit.state.configJSON = `{"sidebarVisibility":{"services":false,"codexDesktop":true}}`
+	f.app.refreshDesktop()
+	view.Frame()
+	if _, found := view.Find("Codex 正在运行"); !found || view.HasText("重启 Codex") {
+		t.Fatal("enabling Codex visibility did not restore the icon with its menu closed")
+	}
+	f.noCall(t)
 }
 
 func TestCodexDesktopSidebarPollingYieldsToManualDetection(t *testing.T) {
@@ -162,21 +196,29 @@ func TestCodexDesktopSidebarPollingYieldsToManualDetection(t *testing.T) {
 	periodic := f.takeCall(t, "status")
 
 	v := f.sidebarTester(true, false)
-	if err := v.Click("启动 Codex"); err != nil {
+	if err := v.Click("Codex 未运行"); err != nil {
 		t.Fatal(err)
 	}
 	manual := f.takeCall(t, "status")
 	if periodic.ctx.Err() != context.Canceled {
 		t.Fatal("manual detection did not retire the pending timer read")
 	}
-	if err := v.Click("正在检测 Codex…"); err != nil {
-		t.Fatal(err)
+	detecting, visible := v.Find("正在检测 Codex…")
+	if !visible {
+		t.Fatal("manual detection did not show progress")
 	}
+	v.ClickAt(detecting.Center())
 	f.noCall(t)
+	v.MoveTo(ui.Point{X: 400, Y: 80})
 	f.replyStatus(t, manual, application.CodexDesktopStatus{State: "running", Identity: "external"})
 	v.Frame()
+	icon, found := v.Find("Codex 正在运行")
+	if !found || v.HasText("重启 Codex") || v.HasText("停止 Codex") {
+		t.Fatal("primary click should update the icon without opening the actions")
+	}
+	v.MoveTo(icon.Center())
 	if !v.HasText("重启 Codex") || !v.HasText("停止 Codex") {
-		t.Fatal("stale stopped icon did not detect the external launch")
+		t.Fatal("hover did not expose running actions after detecting the external launch")
 	}
 	f.noCall(t)
 
@@ -189,7 +231,7 @@ func TestCodexDesktopSidebarPollingYieldsToManualDetection(t *testing.T) {
 	f.noCall(t)
 }
 
-func TestCodexDesktopSidebarClickAfterExternalExitDoesNotStart(t *testing.T) {
+func TestCodexDesktopSidebarRefreshAndExplicitStartAfterExternalExit(t *testing.T) {
 	f := newCodexDesktopSidebarFixture(t)
 	f.replyStatus(t, f.takeCall(t, "status"), application.CodexDesktopStatus{State: "running", Identity: "old"})
 	v := f.sidebarTester(true, false)
@@ -199,11 +241,47 @@ func TestCodexDesktopSidebarClickAfterExternalExitDoesNotStart(t *testing.T) {
 	stopped := application.CodexDesktopStatus{State: "stopped"}
 	f.replyStatus(t, f.takeCall(t, "status"), stopped)
 	v.Frame()
+	if err := v.Click("Codex 未运行"); err != nil {
+		t.Fatal(err)
+	}
+	v.MoveTo(ui.Point{X: 400, Y: 80})
+	f.replyStatus(t, f.takeCall(t, "status"), stopped)
+	v.Frame()
+	if f.app.codexDesktop.action != "" || v.HasText("启动 Codex") || !v.Focused("Codex 未运行") {
+		t.Fatal("clicking the stopped icon should refresh and keep focus on the icon")
+	}
+	v.Key(0, ui.KeyEnter)
+	f.replyStatus(t, f.takeCall(t, "status"), stopped)
+	v.Frame()
+	if f.app.codexDesktop.action != "" || v.HasText("启动 Codex") {
+		t.Fatal("pressing Enter on the stopped icon should only refresh")
+	}
 	f.noCall(t)
+
+	v.Key(0, ui.KeyDown)
+	f.replyStatus(t, f.takeCall(t, "status"), stopped)
+	v.Frame()
+	if !v.Focused("启动 Codex") {
+		t.Fatal("Down arrow did not focus the start action")
+	}
+	v.Key(0, ui.KeyEscape)
+	if v.HasText("启动 Codex") || !v.Focused("Codex 未运行") {
+		t.Fatal("Escape did not return focus to the Codex icon")
+	}
+
+	icon, found := v.Find("Codex 未运行")
+	if !found {
+		t.Fatal("stopped icon is missing")
+	}
+	v.MoveTo(icon.Center())
+	start, found := v.Find("启动 Codex")
+	if !found || start.X < icon.X+icon.W || v.HasText("重启 Codex") || v.HasText("停止 Codex") || v.HasText("重新检测") {
+		t.Fatal("stopped hover should show only Start to the right of the icon")
+	}
+	v.MoveTo(start.Center())
 	if err := v.Click("启动 Codex"); err != nil {
 		t.Fatal(err)
 	}
-	f.replyStatus(t, f.takeCall(t, "status"), stopped)
 	f.takeCall(t, "start").reply <- codexDesktopSidebarTestReply{}
 	f.replyStatus(t, f.takeCall(t, "status"), application.CodexDesktopStatus{State: "running", Identity: "new"})
 	v.Frame()
@@ -226,13 +304,13 @@ func TestCodexDesktopSidebarPlacementAndConfirmation(t *testing.T) {
 				if !ok || !settingsFound || row.Y+row.H+4 != settings.Y {
 					t.Fatalf("Codex %+v is not directly above Settings %+v", row, settings)
 				}
-				v.Move(row.X+row.W/2, row.Y+row.H/2)
+				v.MoveTo(row.Center())
 				hoverRestart, hoverRestartFound := v.Find("重启 Codex")
 				hoverStop, hoverStopFound := v.Find("停止 Codex")
 				if !hoverRestartFound || !hoverStopFound || hoverRestart.X < row.X+row.W || hoverStop.X != hoverRestart.X || hoverStop.Y < hoverRestart.Y+hoverRestart.H {
 					t.Fatalf("unexpected right-side panel: restart=%+v stop=%+v", hoverRestart, hoverStop)
 				}
-				v.Move(400, 80)
+				v.MoveTo(ui.Point{X: 400, Y: 80})
 				for i := 0; i < 12 && !v.Focused("Codex 正在运行"); i++ {
 					v.Key(0, ui.KeyTab)
 				}
@@ -252,8 +330,8 @@ func TestCodexDesktopSidebarPlacementAndConfirmation(t *testing.T) {
 					t.Fatal("Codex menu did not focus its first item")
 				}
 				v.Key(0, ui.KeyEscape)
-				if v.HasText("重启 Codex") || v.HasText("停止 Codex") || !v.Focused("Codex 正在运行") {
-					t.Fatal("Escape did not close the panel and restore focus to its trigger")
+				if restart, stop, trigger := v.HasText("重启 Codex"), v.HasText("停止 Codex"), v.Focused("Codex 正在运行"); restart || stop || !trigger {
+					t.Fatalf("Escape left restart=%t stop=%t and trigger focus=%t", restart, stop, trigger)
 				}
 				v.Key(0, ui.KeyDown)
 				f.replyStatus(t, f.takeCall(t, "status"), status)
@@ -271,16 +349,7 @@ func TestCodexDesktopSidebarPlacementAndConfirmation(t *testing.T) {
 				}
 				f.noCall(t)
 
-				if err := v.Click("Codex 正在运行"); err != nil {
-					t.Fatal(err)
-				}
-				f.replyStatus(t, f.takeCall(t, "status"), status)
-				v.Frame()
-				clickedRestart, clickedRestartFound := v.Find("重启 Codex")
-				clickedStop, clickedStopFound := v.Find("停止 Codex")
-				if !clickedRestartFound || !clickedStopFound || clickedRestart != hoverRestart || clickedStop != hoverStop {
-					t.Fatalf("click did not open the same panel as hover: restart=%+v stop=%+v", clickedRestart, clickedStop)
-				}
+				v.MoveTo(row.Center())
 				if err := v.Click("停止 Codex"); err != nil {
 					t.Fatal(err)
 				}
@@ -317,7 +386,7 @@ func TestCodexDesktopSidebarHoverActions(t *testing.T) {
 				t.Fatal("hover actions must start hidden")
 			}
 			center := trigger.Y + trigger.H/2
-			v.Move(trigger.X+trigger.W/2, center)
+			v.MoveTo(trigger.Center())
 			restart, hasRestart := v.Find("重启 Codex")
 			stop, hasStop := v.Find("停止 Codex")
 			if !hasRestart || !hasStop || restart.X < trigger.X+trigger.W || stop.X != restart.X || stop.Y < restart.Y+restart.H {
@@ -326,15 +395,15 @@ func TestCodexDesktopSidebarHoverActions(t *testing.T) {
 			if v.Focused("重启 Codex") || v.Focused("停止 Codex") {
 				t.Fatal("hover moved keyboard focus")
 			}
-			v.Move(trigger.X+trigger.W+1, center)
-			v.Move(restart.X+restart.W/2, restart.Y+restart.H/2)
-			v.Move(stop.X+stop.W/2, stop.Y+stop.H/2)
+			v.MoveTo(ui.Point{X: trigger.X + trigger.W + 1, Y: center})
+			v.MoveTo(restart.Center())
+			v.MoveTo(stop.Center())
 			if !v.HasText("重启 Codex") || !v.HasText("停止 Codex") {
 				t.Fatal("actions closed when moving the pointer from the icon")
 			}
 			captureDesktopTestFrame(t, v, fmt.Sprintf("codex-hover-actions-compact-%t", compact))
 			f.noCall(t)
-			v.Move(stop.X+stop.W+36, center)
+			v.MoveTo(ui.Point{X: stop.X + stop.W + 36, Y: center})
 			if v.HasText("重启 Codex") || v.HasText("停止 Codex") {
 				t.Fatal("hover panel did not hide when the pointer left")
 			}
@@ -342,7 +411,7 @@ func TestCodexDesktopSidebarHoverActions(t *testing.T) {
 				{"重启 Codex", "restart", "running"},
 				{"停止 Codex", "close", "stopped"},
 			} {
-				v.Move(trigger.X+trigger.W/2, center)
+				v.MoveTo(trigger.Center())
 				if err := v.Click(operation.label); err != nil {
 					t.Fatal(err)
 				}
@@ -365,10 +434,11 @@ func TestCodexDesktopSidebarHoverActions(t *testing.T) {
 				f.replyStatus(t, f.takeCall(t, "status"), next)
 				v.Frame()
 			}
-			v.Move(trigger.X+trigger.W/2, center)
-			if v.HasText("重启 Codex") || v.HasText("停止 Codex") {
-				t.Fatal("stopped Codex exposed lifecycle actions on hover")
+			v.MoveTo(trigger.Center())
+			if !v.HasText("启动 Codex") || v.HasText("重启 Codex") || v.HasText("停止 Codex") {
+				t.Fatal("stopped Codex should expose only Start on hover")
 			}
+			captureDesktopTestFrame(t, v, fmt.Sprintf("codex-stopped-hover-compact-%t", compact))
 			f.noCall(t)
 		})
 	}
@@ -382,6 +452,10 @@ func TestCodexDesktopSidebarUnknownAndConfirmedOperationDrain(t *testing.T) {
 	if err := v.Click("无法检测 Codex"); err != nil {
 		t.Fatal(err)
 	}
+	v.MoveTo(ui.Point{X: 400, Y: 80})
+	f.replyStatus(t, f.takeCall(t, "status"), unknown)
+	v.Frame()
+	v.Key(0, ui.KeyDown)
 	f.replyStatus(t, f.takeCall(t, "status"), unknown)
 	v.Frame()
 	if !v.HasText(unknown.Message) {
@@ -393,6 +467,11 @@ func TestCodexDesktopSidebarUnknownAndConfirmedOperationDrain(t *testing.T) {
 	running := application.CodexDesktopStatus{State: "running", Identity: "installed"}
 	f.replyStatus(t, f.takeCall(t, "status"), running)
 	v.Frame()
+	icon, found := v.Find("Codex 正在运行")
+	if !found {
+		t.Fatal("retry did not restore the running icon")
+	}
+	v.MoveTo(icon.Center())
 	if err := v.Click("重启 Codex"); err != nil {
 		t.Fatal(err)
 	}
@@ -404,11 +483,8 @@ func TestCodexDesktopSidebarUnknownAndConfirmedOperationDrain(t *testing.T) {
 		t.Fatal("stale restart confirmation did not close after the process changed")
 	}
 	f.noCall(t)
-	if err := v.Click("Codex 正在运行"); err != nil {
-		t.Fatal(err)
-	}
-	f.replyStatus(t, f.takeCall(t, "status"), next)
-	v.Frame()
+	v.MoveTo(ui.Point{X: 400, Y: 80})
+	v.MoveTo(icon.Center())
 	if err := v.Click("重启 Codex"); err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/editor"
@@ -33,9 +34,13 @@ func taskNavigationFixture() *app {
 }
 
 func taskNavigationTester(s *app, width, height int) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.taskIndex(c, setTheme(c, s.dark)) })
-	}, width, height)
+	return ui.NewTester(func() {
+		p := setTheme(s.dark)
+		shell := s.desktopState()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			ui.DynamicOn(func() string { return shell.route.Get().page }, func(string) { s.taskIndex(p) })
+		})
+	}, float32(width), float32(height))
 }
 
 func navigationClick(t *testing.T, tester *ui.Tester, label string) {
@@ -116,7 +121,7 @@ func TestTaskNavigationControlsPreserveCurrentDraft(t *testing.T) {
 	if !found {
 		t.Fatal("selected pinned task is missing")
 	}
-	tester.Move(row.X+row.W/2, row.Y+row.H/2)
+	tester.MoveTo(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2})
 	navigationChooseTaskMenu(t, tester, "修复超时", "取消置顶")
 	if s.taskIsPinned(s.taskUnit.state.tasks[2]) || s.taskUnit.state.selected != 2 || !slices.Equal(s.taskNavigationFor().value.Recent, legacyRecent) {
 		t.Fatal("unpinning changed the current task or legacy navigation data")
@@ -212,26 +217,26 @@ func TestTaskNavigationCategorySwitchPreservesScroll(t *testing.T) {
 		}
 	}
 	tester := taskNavigationTester(s, 240, 400)
-	tester.Scroll(100, 220, 0, 600)
+	tester.Scroll(ui.Point{X: 100, Y: 220}, 0, 600)
 	active := s.taskIndexBrowsingFor(false)
-	activeY := active.scroll.Y
+	activeY := active.scroll.Y()
 	if activeY <= 0 {
 		t.Fatal("active fixture did not scroll")
 	}
 	navigationClick(t, tester, "查看归档")
-	tester.Scroll(100, 220, 0, 350)
+	tester.Scroll(ui.Point{X: 100, Y: 220}, 0, 350)
 	archived := s.taskIndexBrowsingFor(true)
-	archivedY := archived.scroll.Y
+	archivedY := archived.scroll.Y()
 	if archivedY <= 0 {
 		t.Fatal("archive fixture did not scroll")
 	}
 	navigationClick(t, tester, "查看归档")
-	if active.scroll.Y != activeY {
-		t.Fatalf("returning to active tasks moved the saved scroll: got %v, want %v", active.scroll.Y, activeY)
+	if active.scroll.Y() != activeY {
+		t.Fatalf("returning to active tasks moved the saved scroll: got %v, want %v", active.scroll.Y(), activeY)
 	}
 	navigationClick(t, tester, "查看归档")
-	if archived.scroll.Y != archivedY {
-		t.Fatalf("returning to archived tasks moved the saved scroll: got %v, want %v", archived.scroll.Y, archivedY)
+	if archived.scroll.Y() != archivedY {
+		t.Fatalf("returning to archived tasks moved the saved scroll: got %v, want %v", archived.scroll.Y(), archivedY)
 	}
 }
 
@@ -250,6 +255,7 @@ func TestTaskNavigationCategorySwitchRestoresSelectedTaskByIdentity(t *testing.T
 	// A refreshed snapshot can give both saved selections new indices.
 	refreshed := []task{tasks[2], tasks[3], tasks[4], tasks[0], tasks[5], tasks[1]}
 	s.taskUnit.replaceTasks(refreshed, 4)
+	s.refreshDesktop()
 	tester.Frame()
 	navigationClick(t, tester, "查看归档")
 	if s.page != "tasks" || s.taskUnit.currentTask().id != "task-ui" {
@@ -291,8 +297,8 @@ func TestTaskNavigationRejectedSelectionKeepsRouteAndDraft(t *testing.T) {
 			case "archive":
 				navigationClick(t, tester, "查看归档")
 			case "sidebar":
-				sidebar := ui.NewTester(func(c *ui.Context) {
-					s.sidebar(c, setTheme(c, false), false)
+				sidebar := ui.NewTester(func() {
+					s.sidebar(setTheme(false), false)
 				}, 180, 600)
 				for _, item := range s.sidebarNavigationItems() {
 					if item.page == "tasks" {
@@ -382,18 +388,19 @@ func TestTaskNavigationCreationRevealsTargetOnce(t *testing.T) {
 			tester := taskNavigationTester(s, 240, 400)
 			action := application.Action{Kind: kind, TaskID: target.id}
 			s.applyTaskSnapshotSelection(action, application.ActionResult{Data: map[string]any{"taskDirectoryName": target.id}})
+			s.refreshDesktop()
 			tester.Frame()
 			bounds, found := tester.Find(target.title)
-			if !found || bounds.Y < 80 || bounds.Y+bounds.H > 352 || active.scroll.Y <= 0 || active.revealTaskKey != "" {
+			if !found || bounds.Y < 80 || bounds.Y+bounds.H > 352 || active.scroll.Y() <= 0 || active.revealTaskKey != "" {
 				t.Fatalf("new task was not scrolled into view exactly once: bounds=%+v found=%t scroll=%+v reveal=%q", bounds, found, active.scroll, active.revealTaskKey)
 			}
 			if s.taskUnit.currentTask().id != target.id || active.search != "" || archived.search != "归档查询" || len(s.taskNavigationFor().value.Recent) != 0 {
 				t.Fatal("lifecycle reveal failed to isolate filters or created a fake visit")
 			}
-			tester.Scroll(100, 220, 0, 2000)
-			position := active.scroll.Y
+			tester.Scroll(ui.Point{X: 100, Y: 220}, 0, 2000)
+			position := active.scroll.Y()
 			tester.Frame()
-			if position != active.scroll.Y {
+			if position != active.scroll.Y() {
 				t.Fatal("a later frame scrolled back to the selected task after the user moved away")
 			}
 		})

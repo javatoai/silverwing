@@ -3,6 +3,7 @@ package desktop
 import (
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/domain"
 )
@@ -48,7 +49,7 @@ var settingsSearchEntries = []settingsSearchEntry{
 	{platformConnectionsPage, "Genbu 连接", "genbu 玄武 启用 构建 发布 登录 状态 CLI 可执行文件 命令路径 genbuExecutablePath"},
 	{platformConnectionsPage, "Dragon 连接", "dragon 青龙 启用 提测审批 登录 状态 CLI 可执行文件 命令路径 dragonExecutablePath"},
 	{"basic", "界面主题", "外观 浅色 深色 系统 theme"}, {"basic", "折叠工作空间导航", "最左侧 图标 宽度"},
-	{"tool-visibility", "侧边栏展示", "导航 需求 生产发布 服务 入口"},
+	{"tool-visibility", "侧边栏展示", "导航 需求 生产发布 服务 Codex 代理启动 入口"},
 	{"tool-visibility", "研发工具", "快捷工具 JSON 日期时间 时间戳 文本对比 diff 杀端口 端口占用 Base64 二维码 文字计数"},
 	{"task-area", "任务详情工具栏", "Git 路径 提交 推送 终端 Git 工具组 路径工具组"}, {"task-area", "工作区卡片工具栏", "Git 路径 打开文件夹 Git 工具组 路径工具组"}, {"task-area", "需求链接和需求编号复制", "复制图标 信息复制"},
 	{"task-paths", "任务目录", "任务根目录 taskRoot 工作区根目录 临时工作区 Tag 生产发布"},
@@ -67,16 +68,17 @@ var settingsSearchEntries = []settingsSearchEntry{
 	{"cli-meegle", "默认 Sprint 团队空间", "meego meegle 默认迭代 default sprint team space"},
 	{"proxy", "网络代理", "proxy http https socks5 协议 代理主机 端口 认证 账号 密码 例外 目标 测试 清除"},
 	{"config-backup", "配置与备份", "配置源码 手动备份 手动恢复 导入 导出 预览 ZIP backup"},
-	{"app-data", "数据目录", "应用数据目录 home 存储 打开 复制 路径"}, {"logs", "日志与诊断", "日志 错误 清理 复制 导出 diagnostics"},
-	{"about", "关于", "版本 release github 仓库"},
+	{"app-data", "数据目录", "应用数据目录 home 存储 打开 复制 路径"}, {"logs", diagnosticsSettingsSection, "日志 错误 清理 复制 导出 diagnostics"},
+	{"about", aboutSettingsSection, "版本 release github 仓库"},
 }
 
 func settingsSearch(query string) []settingsSearchEntry {
-	var results []settingsSearchEntry
+	var exact, results []settingsSearchEntry
 	words := strings.Fields(strings.ToLower(query))
 	if len(words) == 0 {
 		return results
 	}
+	titleQuery := strings.Join(words, " ")
 	for _, entry := range settingsSearchEntries {
 		section, _ := settingsSectionForPage(entry.page)
 		text := strings.ToLower(section.name + " " + entry.title + " " + entry.aliases)
@@ -89,10 +91,14 @@ func settingsSearch(query string) []settingsSearchEntry {
 			}
 		}
 		if matches {
-			results = append(results, entry)
+			if strings.EqualFold(entry.title, titleQuery) {
+				exact = append(exact, entry)
+			} else {
+				results = append(results, entry)
+			}
 		}
 	}
-	return results
+	return append(exact, results...)
 }
 
 func (s *app) openSettingsSearchResult(entry settingsSearchEntry) {
@@ -101,84 +107,59 @@ func (s *app) openSettingsSearchResult(entry settingsSearchEntry) {
 	}
 }
 
-type settingsRevealKey struct{}
-type settingsRevealState struct {
-	active, pending bool
-	target          string
-	epoch           uint64
-	scroll          *ui.ScrollState
-	viewport, last  ui.Rect
-	stable, ready   bool
-	interaction     uint64
-}
-
-func settingsReveal(c *ui.Context, e ui.Element, p palette, title string) ui.Element {
-	state := ui.Local(c.Root(), settingsRevealKey{}, func() settingsRevealState { return settingsRevealState{} })
-	if state.active && title != "" && state.target == title {
-		e.Background(p.selected).Radius(4)
-		if !state.pending || state.scroll == nil || !state.ready {
-			return e
-		}
-		if state.scroll.InteractionVersion() != state.interaction {
-			state.pending = false
-			return e
-		}
-		bounds := e.Bounds()
-		if bounds.H <= 0 || state.viewport.H <= 0 || !state.stable || bounds != state.last {
-			state.last, state.stable = bounds, bounds.H > 0
-			c.Invalidate()
-			return e
-		}
-		state.scroll.Y = max(float32(0), state.scroll.Y+bounds.Y-state.viewport.Y-12)
-		state.pending = false
-		c.Invalidate()
-	}
-	return e
-}
-
-func (s *app) renderSettingsContent(c *ui.Context, p palette, reveal *settingsRevealState) {
+func (s *app) renderSettingsContent(p palette, view *settingsView) {
 	state := &s.settingsUnit.state
 	if state.settingsContentScrolls == nil {
 		state.settingsContentScrolls = make(map[string]*ui.ScrollState)
 	}
-	contentKey := s.settingsContentKey()
-	scroll := state.settingsContentScrolls[contentKey]
+	key := s.settingsContentKey()
+	scroll := state.settingsContentScrolls[key]
 	if scroll == nil {
-		scroll = &ui.ScrollState{}
-		state.settingsContentScrolls[contentKey] = scroll
+		scroll = ui.NewScrollState()
+		state.settingsContentScrolls[key] = scroll
 	}
-	reveal.ready = !s.busy && s.pageLocalReadReady()
-	if state.settingsPage == "cli-tools" && s.toolsUnit.state.cliJobs != nil {
-		if s.toolsUnit.state.cliJobs.requests["status:"+s.currentSettingsCLITool()] != nil {
-			reveal.ready = false
+	bottom := func() float32 {
+		if view.reveal.Get().title != "" {
+			return 96
+		}
+		return 0
+	}
+	content := ui.ScrollView().Key("settings-content-"+key).Style(style.Grow(1), style.MinHeight(0), style.Gap(14), style.Padding(0), style.PaddingBottom(bottom)).TrackScroll(scroll)
+	stopReveal := func() {
+		if target := view.reveal.Peek(); target.pending {
+			view.markRevealHandled(target)
 		}
 	}
-	if reveal.scroll != scroll {
-		reveal.scroll = scroll
-		reveal.interaction = scroll.InteractionVersion()
-	}
-	bottom := float32(0)
-	if reveal.target != "" {
-		bottom = 96
-	} // Leave the target clear of transient bottom notifications.
-	content := ui.Scroll(c.Key("settings-content-"+contentKey)).Grow(1).MinHeight(0).Gap(14).Padding(0, 0, bottom, 0).TrackScroll(scroll)
-	reveal.viewport = content.Bounds()
-	content.HandleInput(func(event ui.InputEvent) bool {
-		if event.Kind == ui.InputScroll || event.Kind == ui.InputPointerDown {
-			state.settingsSearchPending, reveal.pending = false, false
-		}
+	content.OnScroll(func(ui.ScrollEvent) bool {
+		stopReveal()
 		return false
 	})
-	// Keyboard/text events belong to the focused child, not its Scroll ancestor.
-	// Entering content transfers control to the user before any delayed reveal.
-	if content.FocusWithin() {
-		state.settingsSearchPending, reveal.pending = false, false
+	content.OnPointer(func(event ui.PointerEvent) {
+		if event.Kind == ui.PointerPress {
+			stopReveal()
+		}
+	})
+	interaction := ui.Untrack(scroll.InteractionVersion)
+	ui.Watch(scroll.InteractionVersion, func(current, _ uint64) {
+		if current != interaction {
+			interaction = current
+			stopReveal()
+		}
+	})
+	ui.Watch(content.FocusWithin, func(focused, _ bool) {
+		if focused {
+			stopReveal()
+		}
+	})
+	if settingsSearchWholePage(state.settingsPage) {
+		ui.Watch(view.reveal.Get, func(target, _ settingsRevealTarget) {
+			if target.pending && target.ready && !view.revealHandled(target) {
+				scroll.ScrollTo(0, 0)
+				view.markRevealHandled(target)
+			}
+		})
 	}
-	if reveal.pending && settingsSearchWholePage(state.settingsPage) {
-		scroll.Y = 0
-		reveal.pending = false
-	}
-	content.Children(func() { s.settingsPageContent(c, p) })
+	content.Children(func() { s.settingsPageContent(p) })
 }
 
 func settingsSearchWholePage(page string) bool {

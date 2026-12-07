@@ -36,6 +36,7 @@ func (s *app) queueTagAction(action application.Action) bool {
 }
 
 func (s *app) queueTagActionWindow(action application.Action, win tagGenbuAutoProbeWindow) bool {
+	defer s.refreshDesktop()
 	backend, ok := s.backend.(application.TagJobBackend)
 	if !tagJobAction(action.Kind) || !ok || win == nil || win.IsDestroyed() {
 		s.lastError = "Tag 执行后端或窗口不可用。"
@@ -147,7 +148,7 @@ func (s *app) startNextTagJobCommand(scope application.TagJobScope, view *tagDes
 			return
 		}
 		updated := make(chan struct{})
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			defer close(updated)
 			if worker.ctx.Err() != nil || win.IsDestroyed() {
 				return

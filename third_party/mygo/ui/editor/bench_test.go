@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,11 +24,11 @@ func bigGo(n int) string {
 	return b.String()
 }
 
-func newBenchEditor(b *testing.B, text string, wrap bool) (*State, *ui.Tester) {
+func newBenchEditor(b *testing.B, text string, wrap bool) (*State, *tester) {
 	st := &State{Buffer: NewBuffer(text), SoftWrap: wrap}
 	st.Buffer.SetLanguage(LanguageNamed("go"))
-	tt := ui.NewTester(func(c *ui.Context) {
-		View(c, st).Fill().AutoFocus()
+	tt := newTester(func() {
+		focus(View(st).Style(fillStyle))
 	}, 1200, 800)
 	tt.SetScale(2)
 	// Highlight the whole text first, as an idle editor has.
@@ -82,8 +83,8 @@ func BenchmarkCodeEditorOpen(b *testing.B) {
 	for b.Loop() {
 		st := &State{Buffer: NewBuffer(text)}
 		st.Buffer.SetLanguage(LanguageNamed("go"))
-		tt := ui.NewTester(func(c *ui.Context) {
-			View(c, st).Fill()
+		tt := newTester(func() {
+			View(st).Style(fillStyle)
 		}, 1200, 800)
 		tt.SetScale(2)
 		tt.Frame()
@@ -101,8 +102,8 @@ func BenchmarkDiffViewerScroll(b *testing.B) {
 	d := &DiffState{Old: NewBuffer(old), New: NewBuffer(strings.Join(lines, "\n")), ExpandUnchanged: true}
 	d.Old.SetLanguage(LanguageNamed("go"))
 	d.New.SetLanguage(LanguageNamed("go"))
-	tt := ui.NewTester(func(c *ui.Context) {
-		DiffView(c, d).Fill()
+	tt := newTester(func() {
+		DiffView(d).Style(fillStyle)
 	}, 1400, 800)
 	tt.SetScale(2)
 	tt.Frame()
@@ -122,8 +123,8 @@ func BenchmarkDiffViewerType(b *testing.B) {
 		lines[i] += " // changed"
 	}
 	d := &DiffState{Old: NewBuffer(old), New: NewBuffer(strings.Join(lines, "\n")), Editable: true}
-	tt := ui.NewTester(func(c *ui.Context) {
-		DiffView(c, d).Fill()
+	tt := newTester(func() {
+		DiffView(d).Style(fillStyle)
 	}, 1400, 800)
 	tt.SetScale(2)
 	tt.Frame()
@@ -147,7 +148,7 @@ func BenchmarkDiffViewerType(b *testing.B) {
 // newFitBench shows a diff of two versions of a Go file of about n lines,
 // a change every 50 lines, as high as its content in a scrolling list
 // under a header, as an app listing a change's files shows it.
-func newFitBench(n int, layout DiffLayout, wrap bool) *ui.Tester {
+func newFitBench(n int, layout DiffLayout, wrap bool) *tester {
 	old := bigGo(n)
 	lines := strings.Split(old, "\n")
 	for i := 10; i < len(lines); i += 50 {
@@ -156,10 +157,10 @@ func newFitBench(n int, layout DiffLayout, wrap bool) *ui.Tester {
 	d := &DiffState{Old: NewBuffer(old), New: NewBuffer(strings.Join(lines, "\n")), Layout: layout, Wrap: wrap, FitContent: true}
 	d.Old.SetLanguage(LanguageNamed("go"))
 	d.New.SetLanguage(LanguageNamed("go"))
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Scroll(c).Fill().Children(func() {
-			ui.Box(c).Height(200)
-			DiffView(c, d).FillWidth()
+	tt := newTester(func() {
+		ui.ScrollView().Style(fillStyle).Children(func() {
+			ui.Box().Style(style.Height(200))
+			DiffView(d).Style(style.Width(style.Fill))
 		})
 	}, 1400, 800)
 	tt.SetScale(2)
@@ -227,8 +228,8 @@ func BenchmarkDiffFitFrame(b *testing.B) {
 func BenchmarkDiffDeletedFileScroll(b *testing.B) {
 	d := &DiffState{Old: NewBuffer(bigGo(20_000)), New: NewBuffer(""), Layout: DiffUnified}
 	d.Old.SetLanguage(LanguageNamed("go"))
-	tt := ui.NewTester(func(c *ui.Context) {
-		DiffView(c, d).Fill()
+	tt := newTester(func() {
+		DiffView(d).Style(fillStyle)
 	}, 1400, 800)
 	tt.SetScale(2)
 	tt.Frame()
@@ -299,6 +300,74 @@ func benchNote(n int) (string, []Replacement) {
 	return b.String(), rs
 }
 
+// BenchmarkCodeEditorTypeBlocks types in 10,000 lines and renders the
+// frame, with blocks moved through edits or set again in every build.
+// The folded mode also exercises the unchanged folds on each layout.
+// The stand-in mode hides whole lines with empty replacements, sets both
+// replacements and blocks every build, and types in adjacent visible text.
+func BenchmarkCodeEditorTypeBlocks(b *testing.B) {
+	for _, mode := range []string{"source", "moved", "set", "set-folded", "set-stand-in"} {
+		b.Run(mode, func(b *testing.B) {
+			standIn := mode == "set-stand-in"
+			text, _ := benchNote(10_000)
+			var bs []Block
+			for line := 0; line < 10_000; line += 4 {
+				bs = append(bs, tall(line, false, 20, "Block"))
+			}
+			st := &State{Buffer: NewBuffer(text)}
+			if standIn {
+				var rs []Replacement
+				for _, block := range bs {
+					rs = append(rs, hide(st.Buffer.Offset(Pos{Line: block.Line}), st.Buffer.Offset(Pos{Line: block.Line + 1})))
+				}
+				st.SetReplacements(rs)
+			}
+			tt := newTester(func() {
+				if mode == "set" || mode == "set-folded" || standIn {
+					st.SetBlocks(bs)
+				}
+				if standIn {
+					// SetBlocks syncs edits first. Use moved ranges, not stale
+					// byte offsets after typing before later replacements.
+					st.SetReplacements(st.Replacements())
+				}
+				focus(View(st).Style(fillStyle))
+			}, 1200, 800)
+			tt.SetScale(2)
+			tt.Frame()
+			if mode != "source" {
+				st.SetBlocks(bs)
+			}
+			if mode == "set-folded" {
+				st.ed.folds = []fold{{100, 200}, {8_000, 8_100}}
+			}
+			pos := Pos{Line: 5_000}
+			if standIn {
+				pos.Line++
+				pos.Col = 1
+			}
+			mid := st.Buffer.Offset(pos)
+			st.Select(mid, mid)
+			tt.Frame()
+			tt.Frame()
+			if standIn {
+				if _, ok := st.ed.standIn(pos.Line - 1); !ok || st.ed.view.heights.isHidden(pos.Line) {
+					b.Fatal("the benchmark needs a stand-in beside the visible typing line")
+				}
+			}
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				if i%2 == 0 {
+					tt.Type("x")
+				} else {
+					tt.Key(0, ui.KeyBackspace)
+				}
+				tt.Frame()
+			}
+		})
+	}
+}
+
 // BenchmarkCodeEditorTypeReplacements types a character in the middle of
 // a note of 10,000 lines and renders the frame: with no replacements, as
 // its source shows; with those of a live preview, which the edits move;
@@ -308,8 +377,8 @@ func BenchmarkCodeEditorTypeReplacements(b *testing.B) {
 		b.Run(mode, func(b *testing.B) {
 			text, rs := benchNote(10_000)
 			st := &State{Buffer: NewBuffer(text)}
-			tt := ui.NewTester(func(c *ui.Context) {
-				View(c, st).Fill().AutoFocus()
+			tt := newTester(func() {
+				focus(View(st).Style(fillStyle))
 			}, 1200, 800)
 			tt.SetScale(2)
 			tt.Frame()

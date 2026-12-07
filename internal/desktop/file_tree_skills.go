@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"maps"
 	"path/filepath"
 
 	"github.com/egoist/mygo/ui"
@@ -24,8 +25,20 @@ func skillFileTreeRows(tree []*skillTreeNode, expanded map[string]bool) []FileTr
 	return rows
 }
 
-func (s *app) renderSkillsFileTree(c *ui.Context, p palette, state *skillsBrowserState) {
-	rows := skillFileTreeRows(makeSkillTree(state.files), state.expanded)
+func (s *app) renderSkillsFileTree(p palette, state *skillsBrowserState) {
+	if state.expanded == nil {
+		state.expanded = make(map[string]bool)
+	}
+	skillFileTreeRows(makeSkillTree(state.files), state.expanded)
+	changes := s.desktopState().changes
+	directory := state.selectedDirectory
+	read := func() FileTreeData {
+		changes.Get()
+		expanded := maps.Clone(state.expanded)
+		rows := skillFileTreeRows(makeSkillTree(state.files), expanded)
+		return FileTreeData{Rows: rows, Expanded: expanded, Selected: state.treeSelected, Opened: state.selectedPath,
+			Empty: "此 Skill 没有可浏览的文件。", SuppressTooltip: s.dialogOpen || s.overflowMenus != nil && s.overflowMenus.openKey != ""}
+	}
 	if state.trees == nil {
 		state.trees = make(map[string]*FileTreeState)
 	}
@@ -40,26 +53,28 @@ func (s *app) renderSkillsFileTree(c *ui.Context, p palette, state *skillsBrowse
 		}
 	}
 	copyFile := func(path string) {
-		s.act("skills.files/copy", "", "", "", "", "", map[string]any{"directoryName": state.selectedDirectory, "relativePath": path})
+		if state.selectedDirectory == directory {
+			s.act("skills.files/copy", "", "", "", "", "", map[string]any{"directoryName": directory, "relativePath": path})
+		}
 	}
-	FileTree(c, p, FileTreeProps{
-		Key:  "skills-file-tree-" + state.selectedDirectory,
-		Root: FileTreeRow{ID: "@root", Name: state.selectedDirectory, Path: filepath.Join(state.root, state.selectedDirectory), Directory: true},
-		Rows: rows, Expanded: state.expanded, Selected: state.treeSelected, Opened: state.selectedPath,
-		State: state.trees[state.selectedDirectory], Empty: "此 Skill 没有可浏览的文件。",
-		SuppressTooltip: s.dialogOpen || s.overflowMenus != nil && s.overflowMenus.openKey != "",
+	FileTree(p, FileTreeProps{
+		Key:   "skills-file-tree-" + state.selectedDirectory,
+		Root:  FileTreeRow{ID: "@root", Name: state.selectedDirectory, Path: filepath.Join(state.root, state.selectedDirectory), Directory: true},
+		State: state.trees[directory], Read: read,
 		OnInput: func(input FileTreeInput) {
+			defer s.refreshDesktop()
+			view := read()
 			switch input.Kind {
 			case FileTreeToggle:
-				state.expanded[input.Row.ID] = !state.expanded[input.Row.ID]
+				state.expanded[input.Row.ID] = !view.Expanded[input.Row.ID]
 			case FileTreeSelect, FileTreeActivate:
-				state.treeSelected, state.treeAnchor = fileTreeSelection(fileTreeVisibleRows(rows, state.expanded), state.treeSelected, state.treeAnchor, input.Row.ID, input.Modifiers)
+				state.treeSelected, state.treeAnchor = fileTreeSelection(fileTreeVisibleRows(view.Rows, view.Expanded), state.treeSelected, state.treeAnchor, input.Row.ID, input.Modifiers)
 				if input.Kind != FileTreeActivate || input.Modifiers&(ui.Ctrl|ui.Super|ui.Shift) != 0 {
 					return
 				}
 				if input.Row.Directory {
 					if input.ClickCount == 1 {
-						state.expanded[input.Row.ID] = !state.expanded[input.Row.ID]
+						state.expanded[input.Row.ID] = !view.Expanded[input.Row.ID]
 					}
 					return
 				}
@@ -73,26 +88,28 @@ func (s *app) renderSkillsFileTree(c *ui.Context, p palette, state *skillsBrowse
 			}
 		},
 		ContextMenu: func(row FileTreeRow, menu *ui.Menu) {
-			if !row.Directory && menu.Item("复制文件").IconSVG(icons["copy"]).Disabled(s.backend == nil).Chosen() {
-				copyFile(row.ID)
+			if !row.Directory {
+				menu.Item("复制文件").Icon(menuIcon("copy")).Disabled(s.backend == nil).OnClick(func() { copyFile(row.ID) })
 			}
 		},
 		RowActionWidth: 22,
 		RowActions: func(row FileTreeRow) {
-			if fileTreeIconButton(c, p, "skill-tree-copy-"+state.selectedDirectory+"-"+row.ID, "copy", "复制文件").Clicked() {
+			fileTreeIconButton(p, "skill-tree-copy-"+state.selectedDirectory+"-"+row.ID, "copy", "复制文件").OnClick(func() {
 				copyFile(row.ID)
-			}
+			})
 		},
 		RootActionWidth: 44,
 		RootActions: func() {
-			if fileTreeIconButton(c, p, "skill-tree-refresh-"+state.selectedDirectory, "refresh", "刷新 Skill 文件").Clicked() {
-				s.requestSkillsFiles(state.selectedDirectory)
-			}
-			if fileTreeIconButton(c, p, "skill-tree-collapse-"+state.selectedDirectory, "collapse-folders", "收起全部文件夹").Clicked() {
-				for directory := range state.expanded {
-					state.expanded[directory] = false
+			fileTreeIconButton(p, "skill-tree-refresh-"+state.selectedDirectory, "refresh", "刷新 Skill 文件").OnClick(func() {
+				s.requestSkillsFiles(directory)
+				s.refreshDesktop()
+			})
+			fileTreeIconButton(p, "skill-tree-collapse-"+state.selectedDirectory, "collapse-folders", "收起全部文件夹").OnClick(func() {
+				for folder := range read().Expanded {
+					state.expanded[folder] = false
 				}
-			}
+				s.refreshDesktop()
+			})
 		},
 	})
 }

@@ -3,7 +3,9 @@ package desktop
 import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/workspace"
+	"slices"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,16 +18,11 @@ type taskBranchInfoCopyOption struct {
 	Key, Label, Text, Message string
 }
 
-func taskBranchInfoManifest(t task) domain.TaskManifest {
+func (s *app) taskBranchInfoCopyOptions(t task) []taskBranchInfoCopyOption {
 	manifest := domain.TaskManifest{RequirementLink: t.requirementURL}
 	for _, item := range t.workspaces {
-		manifest.Services = append(manifest.Services, domain.ServiceWorkspace{ServiceName: item.Name, Branch: item.Branch})
+		manifest.Services = append(manifest.Services, domain.ServiceWorkspace{ServiceName: item.Name, Branch: s.workspaceDisplayBranch(item, item.Branch)})
 	}
-	return manifest
-}
-
-func taskBranchInfoCopyOptions(t task) []taskBranchInfoCopyOption {
-	manifest := taskBranchInfoManifest(t)
 	return []taskBranchInfoCopyOption{
 		{Key: "services", Label: "服务名称", Text: workspace.FormatTaskServices(manifest, false), Message: "已复制"},
 		{Key: "branches", Label: "服务与分支", Text: workspace.FormatTaskBranchInfo(manifest, false), Message: "已复制"},
@@ -42,43 +39,74 @@ func (s *app) openTaskBranchInfo(t task) {
 		return
 	}
 	s.taskUnit.state.taskBranchInfo = &taskBranchInfoState{TaskID: t.id, TaskPath: t.path, TaskCreatedAt: t.createdAt, Open: true}
+	s.refreshDesktop()
 }
 
-func (s *app) renderTaskBranchInfoDialog(c *ui.Context, p palette) {
+func (s *app) renderTaskBranchInfoDialog(p palette) {
+	c := ui.Current()
 	state := s.taskUnit.state.taskBranchInfo
 	t := s.taskUnit.currentTask()
 	if !taskBranchInfoMatches(state, t, s.page, s.tab) {
 		s.taskUnit.state.taskBranchInfo = nil
 		return
 	}
-	options := taskBranchInfoCopyOptions(t)
-	ui.DialogBase(c.Key("task-branch-info-dialog"), &state.Open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.34))
-		width, height := c.Size()
-		panel.Width(minFloat32(1040, maxFloat32(0, width-32))).Height(minFloat32(440, maxFloat32(0, height-32))).Padding(20).Gap(12).Background(p.surface).Border(1, p.line).Radius(16)
-		panel.Children(func() {
-			label(c, "分支信息", 17, p.text).FontWeight(600).Shrink(0)
-			ui.Row(c).FillWidth().Grow(1).MinHeight(0).Gap(12).AlignItems(ui.Stretch).Children(func() {
-				for _, option := range options {
-					ui.Column(c.Key("task-branch-info-cell-"+option.Key)).Grow(1).MinWidth(0).MinHeight(0).Padding(10).Gap(6).
-						Background(p.soft).Border(1, p.line).Radius(10).Label("分支信息区域 · " + option.Key).Children(func() {
-						ui.Row(c).FillWidth().MinWidth(0).AlignItems(ui.Center).Gap(6).Shrink(0).Children(func() {
-							label(c, option.Label, 11, p.text).FontWeight(600).Grow(1).MinWidth(0).SingleLine().Tooltip(option.Label)
-							if iconButton(c, "copy", "copy", "复制"+option.Label, p).Clicked() {
-								s.copyTextToClipboard(c.Services(), option.Text, option.Message)
+
+	size := c.Size()
+	changed := s.desktopState().changes
+	open := ui.NewSignal(true)
+	current := func() bool {
+		return s.taskUnit.state.taskBranchInfo == state && taskBranchInfoMatches(state, s.taskUnit.currentTask(), s.page, s.tab)
+	}
+	options := ui.NewMemoFunc(func() []taskBranchInfoCopyOption {
+		changed.Get()
+		return s.taskBranchInfoCopyOptions(s.taskUnit.currentTask())
+	}, slices.Equal)
+
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.34)))
+		panel.Key("task-branch-info-dialog").Style(
+			style.Width(func() style.Length { return style.Px(min(1040, max(1, size.Get().Width-32))) }),
+			style.Height(func() style.Length { return style.Px(min(440, max(1, size.Get().Height-32))) }),
+			style.Padding(20), style.Gap(12), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(16),
+		)
+		label("分支信息", 17, p.text).Style(style.FontWeight(600), style.NoShrink(true))
+		ui.Row().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Gap(12), style.Align(style.Stretch)).Children(func() {
+			for index, option := range options.Peek() {
+				ui.Column().Key("task-branch-info-cell-"+option.Key).Style(
+					style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(10), style.Gap(6),
+					style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(10),
+				).Label("分支信息区域 · " + option.Key).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Align(style.Center), style.Gap(6), style.NoShrink(true)).Children(func() {
+						label(option.Label, 11, p.text).Style(style.FontWeight(600), style.Grow(1), style.MinWidth(0), style.SingleLine(true)).Tooltip(option.Label)
+						iconButton("copy", "copy", "复制"+option.Label, p).OnClick(func() {
+							if current() {
+								latest := options.Peek()[index]
+								s.copyTextToClipboard(c, latest.Text, latest.Message)
 							}
 						})
-						ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Label("分支信息预览 · " + option.Key).Children(func() {
-							label(c, option.Text, 12, p.text).FillWidth().MinWidth(0).Wrap().Selectable()
-						})
 					})
-				}
-			})
-			ui.Row(c).Shrink(0).Justify(ui.End).Children(func() {
-				if action(c, "task-branch-info-close", "close", "关闭", p, false) {
-					state.Open = false
-				}
-			})
+					ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0)).Label("分支信息预览 · " + option.Key).Children(func() {
+						ui.Text(func() string { return options.Get()[index].Text }).
+							Style(style.FontSize(12), style.TextColor(p.text), style.Width(style.Fill), style.MinWidth(0), style.Wrap(true)).Selectable()
+					})
+				})
+			}
 		})
+		ui.Row().Style(style.NoShrink(true), style.Justify(style.End)).Children(func() {
+			action("task-branch-info-close", "close", "关闭", p, false).OnClick(func() { open.Set(false) })
+		})
+	})
+	ui.Watch(func() bool { changed.Get(); return current() }, func(valid, _ bool) {
+		if !valid {
+			open.Set(false)
+		}
+	})
+	ui.Watch(open.Get, func(value, _ bool) {
+		if value || s.taskUnit.state.taskBranchInfo != state {
+			return
+		}
+		state.Open = false
+		s.taskUnit.state.taskBranchInfo = nil
+		s.refreshDesktop()
 	})
 }

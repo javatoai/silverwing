@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 	"silverwing-go/internal/application"
 )
 
@@ -24,13 +24,13 @@ func (s *app) requestSettingsCLIStatus(tool string, force bool) {
 	s.act("cli.status", "", "", "", "", "", map[string]any{"tool": tool, "force": force})
 }
 
-func (s *app) settingsCLIPathDiscoveryHint(c *ui.Context, p palette, tool string) {
+func (s *app) settingsCLIPathDiscoveryHint(p palette, tool string) {
 	if s.cliConfiguredPath(tool) != "" {
 		return
 	}
 	status := s.settingsUnit.state.settingsCLIStatus[tool]
 	if len(status) > 0 && !dataBool(status, "installed") || s.settingsUnit.state.settingsCLIErrors[tool] != "" {
-		label(c, "未检测到可用命令，请手动填写可执行文件路径，修改后自动保存。", 10, p.amber).Wrap()
+		label("未检测到可用命令，请手动填写可执行文件路径，修改后自动保存。", 10, p.amber).Style(style.Wrap(true))
 		return
 	}
 	// The card's help already explains automatic detection and manual paths.

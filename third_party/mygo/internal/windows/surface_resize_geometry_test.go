@@ -74,7 +74,7 @@ func TestLiveResizeKeepsPixelGeometry(t *testing.T) {
 			markerW, markerH := int(math.Round(float64(40*scale))), int(math.Round(float64(16*scale)))
 			slow := false
 			var frameErr error
-			h.draw = func() {
+			h.draw = func() bool {
 				width, height, dpi := w.surface.Size()
 				if slow {
 					time.Sleep(40 * time.Millisecond)
@@ -88,9 +88,11 @@ func TestLiveResizeKeepsPixelGeometry(t *testing.T) {
 					scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 20 * scale, Y: 20 * scale, W: 40 * scale, H: 16 * scale}, Color: scene.Color{R: 240, G: 20, B: 20, A: 255}},
 					scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 80 * scale, Y: 20 * scale, W: 24 * scale, H: 24 * scale}, Color: scene.Color{R: 20, G: 210, B: 40, A: 255}},
 					scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 20 * scale, Y: 60 * scale, W: 126 * scale, H: 18 * scale}, Src: scene.Rect{W: 126, H: 18}, Image: label})
-				if err := renderer.Render(&scene.Scene{Width: pw, Height: ph, Ops: ops}); frameErr == nil {
+				err := renderer.Render(&scene.Scene{Width: pw, Height: ph, Ops: ops})
+				if frameErr == nil {
 					frameErr = err
 				}
+				return err == nil
 			}
 			w.SetAlwaysOnTop(true)
 			w.ShowInactive()

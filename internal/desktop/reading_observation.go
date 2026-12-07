@@ -32,10 +32,7 @@ func (s *app) readingObservationInputs() readingObservationInputs {
 }
 
 func observedReadingScroll(binding readingScrollBinding) int {
-	if binding.state == nil {
-		return 0
-	}
-	return int(math.Round(float64(readingScrollCoordinate(binding.id, binding.state))))
+	return int(math.Round(float64(binding.coordinate())))
 }
 
 func (o *readingObservation) unchanged(inputs readingObservationInputs, tabs []string, scrolls map[string]readingScrollBinding) bool {

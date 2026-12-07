@@ -9,7 +9,7 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/production"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 type genbuApprovalWriteState uint8
@@ -69,6 +69,7 @@ func (s *app) confirmGenbuApproval(d *genbuApprovalsDialogState) {
 }
 
 func (s *app) submitGenbuApproval(d *genbuApprovalsDialogState, id int64, revision string) {
+	defer s.publishGenbuReadDialogs()
 	if !s.canApproveGenbuDetail(d, id, revision) {
 		return
 	}
@@ -90,6 +91,7 @@ func (s *app) submitGenbuApproval(d *genbuApprovalsDialogState, id int64, revisi
 }
 
 func (s *app) finishGenbuApproval(d *genbuApprovalsDialogState, id int64, result application.ActionResult, err error, canPresent bool) {
+	defer s.publishGenbuReadDialogs()
 	writes := s.taskServicesUnit.approvalWrites
 	if writes[id] != genbuApprovalSubmitting {
 		return
@@ -134,16 +136,16 @@ func (s *app) finishGenbuApproval(d *genbuApprovalsDialogState, id int64, result
 	}
 }
 
-func renderGenbuApprovalWriteStatus(c *ui.Context, p palette, d *genbuApprovalsDialogState, state genbuApprovalWriteState) {
+func renderGenbuApprovalWriteStatus(p palette, d *genbuApprovalsDialogState, state genbuApprovalWriteState) {
 	switch state {
 	case genbuApprovalSubmitting:
-		label(c, "正在同意审批…", 12, p.muted).Wrap().Shrink(0)
+		label("正在同意审批…", 12, p.muted).Style(style.Wrap(true), style.NoShrink(true))
 	case genbuApprovalOutcomeUnknown:
-		label(c, "审批结果待确认，请刷新详情。", 12, p.amber).Wrap().Shrink(0)
+		label("审批结果待确认，请刷新详情。", 12, p.amber).Style(style.Wrap(true), style.NoShrink(true))
 	case genbuApprovalApproved:
-		label(c, "审批已通过，请刷新详情。", 12, p.green).Wrap().Shrink(0)
+		label("审批已通过，请刷新详情。", 12, p.green).Style(style.Wrap(true), style.NoShrink(true))
 	}
 	if d.approvalError != "" {
-		label(c, d.approvalError, 12, p.danger).Wrap().Shrink(0).Selectable()
+		label(d.approvalError, 12, p.danger).Style(style.Wrap(true), style.NoShrink(true)).Selectable()
 	}
 }

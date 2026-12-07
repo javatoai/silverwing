@@ -103,7 +103,7 @@ func (s *app) dispatchIndependentSettingsConfigRead(action application.Action) b
 		return true
 	}
 	backend, win := s.backend, s.win
-	win.Invalidate()
+	s.refreshDesktop()
 	go func() {
 		defer s.completeSettingsExtensionRead(request)
 		result, err := executeSettingsExtensionRead(backend, request)
@@ -112,7 +112,7 @@ func (s *app) dispatchIndependentSettingsConfigRead(action application.Action) b
 			return
 		}
 		updated := make(chan struct{})
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			defer close(updated)
 			s.finishSettingsConfigRead(request, result, err)
 		})

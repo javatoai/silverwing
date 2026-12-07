@@ -56,6 +56,7 @@ func TestTagJobHistoryGroupsAndFocus(t *testing.T) {
 					if !s.tagBatchFocused("history-b") || view.focusBatch != "history-b" {
 						t.Fatal("appended historical check did not focus its own group")
 					}
+					publishTagTestState(s)
 					tester.Frame()
 					if view.focusBatch != "" || !tester.HasText("检查工作区") || s.tagBatchProgress("history-b").Total != 1 {
 						t.Fatal("check was omitted from group progress or native focus")
@@ -70,6 +71,7 @@ func TestTagJobHistoryGroupsAndFocus(t *testing.T) {
 					if !s.tagBatchFocused("new-build-group") || view.focusBatch != "new-build-group" {
 						t.Fatal("appended build did not focus its new history group")
 					}
+					publishTagTestState(s)
 					tester.Frame()
 					for _, group := range []string{"history-a", "history-b", "new-build-group"} {
 						if s.tagBatchProgress(group).Total != 1 {
@@ -92,6 +94,7 @@ func TestTagJobHistoryGroupsAndFocus(t *testing.T) {
 					snapshot.Items[2].Phase = application.TagJobPhaseMerging
 					snapshot.Items[2].Queued = false
 					s.acceptTagJobSnapshot(view, scope, snapshot, false)
+					publishTagTestState(s)
 					tester.Frame()
 					if view.focusBatch != "" || s.tagBatchProgress("history-a").Completed != 1 || s.tagBatchProgress("history-b").Failed != 1 || s.tagBatchProgress("new-build-group").Running != 1 {
 						t.Fatal("phase counts crossed group ownership or refocused")

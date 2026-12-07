@@ -15,11 +15,12 @@ func TestSettingsRegroupDeferredCLIHeightKeepsSearchTargetUsable(t *testing.T) {
 	enableOptionalCLIsForDesktopTest(t, s, "lark")
 	s.openSettingsSearchResult(settingsSearchEntry{"cli-lark", "Lark CLI 状态", ""})
 	s.busy = true
-	v := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1168, 854)
+	v := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1168, 854)
 	before, _ := v.Find("Lark CLI 状态")
 	request := s.replaceOptionalCLI("lark", s.optionalCLIScope("lark"), application.OptionalCLIStatus{Phase: application.OptionalCLIUnavailable, Error: strings.Repeat("synthetic delayed error ", 20)})
 	t.Cleanup(request.cancel)
 	s.busy = false
+	s.publishSettingsView()
 	v.Frame()
 	v.Frame()
 	v.Frame()
@@ -58,7 +59,7 @@ func TestSettingsProfileShowsOnlyTaskDirectory(t *testing.T) {
 	s.snapshot.ConfigJSON = `{}`
 	s.settingsUnit.state.configJSON = s.snapshot.ConfigJSON
 	s.navigateSettingsPage("task-paths", "")
-	tester := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1100, 760)
+	tester := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1100, 760)
 	for _, label := range []string{"任务目录", "尚未设置", "选择目录"} {
 		if _, found := tester.Find(label); !found {
 			t.Fatalf("profile directory settings are missing %q", label)
@@ -74,6 +75,7 @@ func TestSettingsProfileShowsOnlyTaskDirectory(t *testing.T) {
 	snapshot := s.snapshot
 	snapshot.ConfigJSON = `{"taskRoot":"C:/existing-tasks"}`
 	s.applySnapshot(snapshot)
+	s.publishSettingsView()
 	tester.Frame()
 	for _, label := range []string{"C:/existing-tasks", "更改目录"} {
 		if _, found := tester.Find(label); !found {
@@ -89,15 +91,16 @@ func TestSettingsRegroupPendingRevealYieldsToManualScroll(t *testing.T) {
 	s.settingsUnit.state.configJSON = `{}`
 	s.openSettingsSearchResult(settingsSearchEntry{"cli-lark", "Lark CLI 状态", ""})
 	s.busy = true
-	v := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1168, 854)
+	v := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1168, 854)
 	if !s.settingsUnit.state.settingsSearchPending {
 		t.Fatal("reveal consumed before data was ready")
 	}
-	v.Scroll(700, 400, 0, 160)
+	v.Scroll(ui.Point{X: 700, Y: 400}, 0, 160)
 	if s.settingsUnit.state.settingsSearchPending {
 		t.Fatal("manual scroll did not cancel delayed reveal")
 	}
 	s.busy = false
+	s.publishSettingsView()
 	v.Frame()
 	v.Frame()
 	if s.settingsUnit.state.settingsSearchPending {
@@ -112,7 +115,7 @@ func TestSettingsRegroupPendingRevealYieldsToKeyboardContent(t *testing.T) {
 	enableOptionalCLIsForDesktopTest(t, s, "lark")
 	s.openSettingsSearchResult(settingsSearchEntry{"cli-lark", "Lark CLI 状态", ""})
 	s.toolsUnit.state.cliJobs = &cliJobState{requests: map[string]*cliJobRequest{"status:lark": {tool: "lark"}}}
-	v := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1168, 854)
+	v := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1168, 854)
 	found := false
 	for range 80 {
 		v.Key(0, ui.KeyTab)
@@ -142,8 +145,8 @@ func TestSettingsRegroupMaterialsEntryPoints(t *testing.T) {
 		s := newApp(nil, Options{Page: "tasks", CapturePath: "settings-regroup-test"})
 		s.loading = false
 		s.settingsUnit.state.configJSON = `{}`
-		v := ui.NewTester(func(c *ui.Context) {
-			s.materialsUnavailable(c, setTheme(c, false), task{requirementURL: "https://project.feishu.cn/test/userstory/1"})
+		v := ui.NewTester(func() {
+			s.materialsUnavailable(setTheme(false), task{requirementURL: "https://project.feishu.cn/test/userstory/1"})
 		}, 1000, 700)
 		if err := v.Click("配置任务资料"); err != nil {
 			t.Fatal(err)
@@ -174,7 +177,7 @@ func TestSettingsRegroupExactVisibleNamesAndReveal(t *testing.T) {
 			s.snapshot.Home = t.TempDir()
 			s.settingsUnit.state.configJSON = `{}`
 			s.openSettingsSearchResult(matches[0])
-			v := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1100, 760)
+			v := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1100, 760)
 			v.Frame()
 			if s.settingsUnit.state.settingsSearchPending {
 				t.Fatal("indexed setting has no real reveal target")
@@ -212,7 +215,7 @@ func TestSettingsRegroupCLIRevealIncludesEditableCard(t *testing.T) {
 	s.loading = false
 	enableOptionalCLIsForDesktopTest(t, s, "lark")
 	s.openSettingsSearchResult(settingsSearchEntry{"cli-lark", "Lark CLI 状态", ""})
-	v := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1100, 760)
+	v := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1100, 760)
 	v.Frame()
 	for _, name := range []string{"Lark CLI 状态", "Lark CLI 可执行文件"} {
 		r, ok := v.Find(name)
@@ -238,7 +241,7 @@ func TestSettingsRegroupDefaultSprintSpaceSearch(t *testing.T) {
 				s.snapshot.Home = t.TempDir()
 				s.settingsUnit.state.configJSON = scenario.config
 				s.openSettingsSearchResult(matches[0])
-				v := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1100, 760)
+				v := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1100, 760)
 				for range 4 {
 					v.Frame()
 				}

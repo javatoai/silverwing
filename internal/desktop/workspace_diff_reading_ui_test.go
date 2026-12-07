@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/workspace"
@@ -15,9 +16,9 @@ func TestWorkspaceDiffReadingModesStayExclusive(t *testing.T) {
 			state := reviewRendererTestState(fallback)
 			state.PreviewMode = workspace.PreviewComparison
 			s := &app{}
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() {
-					s.renderWorkspaceFilePreview(c, setTheme(c, false), state, state.Preview)
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					s.renderWorkspaceFilePreview(setTheme(false), state, state.Preview)
 				})
 			}, 1000, 600)
 			if err := tester.Click("改动上下文"); err != nil {
@@ -68,14 +69,14 @@ func TestWorkspaceDiffReadingModesFitCompleteReviewPage(t *testing.T) {
 					}}}}}},
 				}
 				requiredWidths := make(map[string]float32)
-				tester := ui.NewTester(func(c *ui.Context) {
-					p := setTheme(c, dark)
+				tester := ui.NewTester(func() {
+					p := setTheme(dark)
 					for _, title := range []string{"左右对比", "HEAD 内容", "查看全部", "改动上下文", "仅看改动"} {
-						textWidth, _ := c.MeasureText(0, ui.Span{Text: title, Size: 10})
+						textWidth := ui.ShapeRichText([]ui.Span{{Text: title}}, style.FontSize(10), 0).Width
 						requiredWidths[title] = textWidth + 20
 					}
-					s.renderWorkspaceReviewPage(c, p)
-				}, width, 680)
+					s.renderWorkspaceReviewPage(p)
+				}, float32(width), 680)
 				for _, collapsed := range []bool{false, true} {
 					if collapsed {
 						if err := tester.Click("收起文件列表"); err != nil {
@@ -107,11 +108,11 @@ func TestWorkspaceDiffReadingModesStayInPreviewBounds(t *testing.T) {
 					state := reviewRendererTestState(fallback)
 					state.PreviewMode = workspace.PreviewComparison
 					s := &app{}
-					tester := ui.NewTester(func(c *ui.Context) {
-						ui.Column(c).Fill().Padding(8).Children(func() {
-							s.renderWorkspaceFilePreview(c, setTheme(c, dark), state, state.Preview)
+					tester := ui.NewTester(func() {
+						ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(8)).Children(func() {
+							s.renderWorkspaceFilePreview(setTheme(dark), state, state.Preview)
 						})
-					}, int(width), 600)
+					}, width, 600)
 					for _, mode := range []string{"查看全部", "改动上下文", "仅看改动"} {
 						if err := tester.Click(mode); err != nil {
 							t.Fatal(err)

@@ -6,6 +6,7 @@ import (
 
 	"silverwing-go/internal/editor"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -121,48 +122,6 @@ func (s *app) markdownRichFieldCurrent(state *markdownEditorState, rich *markdow
 		}
 	}
 	return false
-}
-
-func (s *app) renderMarkdownRichEditor(c *ui.Context, p palette, state *markdownEditorState, part editor.Part) {
-	rich, err := s.markdownRichField(state, part, p)
-	if err != nil {
-		label(c, err.Error(), 12, p.danger)
-		return
-	}
-	key := markdownRichFieldKey(part.ID)
-	s.observeMarkdownComposition(state, key, rich.input.composing)
-	rich.input.setZoom(state.zoom)
-	rich.input.onScroll = func(event ui.InputEvent) bool {
-		return s.handleMarkdownEditorZoomInput(state, event)
-	}
-	element := renderNativeRichTextField(c, p, markdownEditorInputKey(state, key), rich.input)
-	element = s.decorateMarkdownEditorFind(c, p, state, key, rich.model.Text(), element, rich)
-	state.editFields[key] = markdownEditFieldRef{key: key, partID: part.ID, value: rich.model.Text(), element: element, row: -1, column: -1, rich: rich}
-	rich.input.onCommand = func(c *ui.Context, event ui.InputEvent) bool {
-		return s.handleMarkdownRichCommand(c, state, rich, key, event)
-	}
-	snapshot := state.doc.Snapshot()
-	if snapshot.FocusRequest != state.lastFocusRequest && snapshot.Cursor != nil && snapshot.Cursor.Part == part.ID {
-		text := rich.model.Text()
-		position := editor.ByteToUTF16Offset(text, snapshot.Cursor.Start)
-		end := editor.ByteToUTF16Offset(text, max(snapshot.Cursor.Start, snapshot.Cursor.End))
-		rich.input.setSelection(ui.TextInputSelection{Range: ui.TextInputRange{Start: position, End: end}})
-		element.Focus()
-		state.lastFocusRequest = snapshot.FocusRequest
-	}
-	if rich.input.errorText != "" {
-		label(c, rich.input.errorText, 12, p.danger).Wrap()
-		if action(c, markdownEditorControlKey(state, key+"-discard-draft"), "undo", "丢弃未提交输入", p, false) {
-			rich.input.discardDraft()
-		}
-	}
-}
-
-func (s *app) handleMarkdownEditorZoomInput(state *markdownEditorState, event ui.InputEvent) bool {
-	if !s.materialsUnit.state.documentEditing || state != s.materialsUnit.state.markdown || !s.markdownEditorIsCurrent(state) || state.sourceMode {
-		return false
-	}
-	return s.handleMarkdownZoomInput(event)
 }
 
 func (s *app) replaceMarkdownRichText(state *markdownEditorState, rich *markdownRichFieldState, start, end int, value string) error {
@@ -289,24 +248,28 @@ func allMarkdownRichFields(state *markdownEditorState) []*markdownRichFieldState
 func markdownRichSpans(model *editor.RichBlock, p palette) []ui.Span {
 	var result []ui.Span
 	for _, run := range model.Spans() {
-		span := ui.Span{Text: run.Text, Font: markdownSansFontFamily, Size: 15, Weight: 400, Color: p.text, Italic: run.Style.Italic, Strikethrough: run.Style.Strike}
+		family := markdownSansFontFamily
+		size, weight := float32(15), 400
+		color, background := p.text, style.Color{}
 		if run.Heading > 0 {
-			span.Size = []float32{15, 28, 23, 20, 18, 16, 15}[min(run.Heading, 6)]
-			span.Weight = 650
+			size = []float32{15, 28, 23, 20, 18, 16, 15}[min(run.Heading, 6)]
+			weight = 650
 		}
 		if run.Style.Bold {
-			span.Weight = 700
+			weight = 700
 		}
 		if run.Style.Code {
-			span.Font, span.Background = "Consolas, monospace", p.soft
+			family, background = "Consolas, monospace", p.soft
 		}
 		if run.Style.Link != "" {
-			span.Color, span.Underline = p.blue, true
+			color = p.blue
 		}
 		if run.ListPrefix {
-			span.Color = p.muted
+			color = p.muted
 		}
-		result = append(result, span)
+		attr := nativeRichSpanStyle{family: family, size: size, weight: weight,
+			color: color, background: background, italic: run.Style.Italic, strike: run.Style.Strike, underline: run.Style.Link != ""}
+		result = append(result, ui.Span{Text: run.Text, Style: attr.attribute()})
 	}
 	return result
 }

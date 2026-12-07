@@ -70,7 +70,10 @@ func waitMeeglePopoverSave(t *testing.T, backend *meeglePopoverTestBackend) appl
 
 func TestMeegleProjectPopoverSelectsDirectlyAndRetainsFailures(t *testing.T) {
 	s, backend := newMeeglePopoverTestApp(t)
-	tester := ui.NewTester(func(c *ui.Context) { s.settingsMeegleProjects(c, setTheme(c, false)) }, 900, 650)
+	tester := ui.NewTester(func() {
+		s.mountSettingsView()
+		s.settingsMeegleProjects(setTheme(false))
+	}, 900, 650)
 	if err := tester.Click("添加项目空间"); err != nil {
 		t.Fatal(err)
 	}
@@ -124,6 +127,7 @@ func TestMeegleProjectPopoverSelectsDirectlyAndRetainsFailures(t *testing.T) {
 	}
 	s.busy = false
 	s.finishMeegleProjectPickerSave(action, application.ActionResult{}, errors.New("isolated failure"), nil)
+	s.publishSettingsView()
 	tester.Frame()
 	if !s.settingsUnit.state.meegleProjectCatalog.pickerOpen || !tester.HasText("isolated failure") || s.meegleProjectKeyAlreadyConfigured("beta-key") {
 		t.Fatal("failed addition did not retain retry state")
@@ -132,6 +136,7 @@ func TestMeegleProjectPopoverSelectsDirectlyAndRetainsFailures(t *testing.T) {
 	action = waitMeeglePopoverSave(t, backend)
 	s.busy = false
 	s.finishMeegleProjectPickerSave(action, application.ActionResult{}, nil, nil)
+	s.publishSettingsView()
 	tester.Frame()
 	if s.settingsUnit.state.meegleProjectCatalog.pickerOpen || !s.meegleProjectKeyAlreadyConfigured("beta-key") || !tester.Focused("添加项目空间") {
 		t.Fatalf("successful save state: open=%t configured=%t focus=%t error=%q", s.settingsUnit.state.meegleProjectCatalog.pickerOpen, s.meegleProjectKeyAlreadyConfigured("beta-key"), tester.Focused("添加项目空间"), s.settingsUnit.state.meegleProjectCatalog.pickerSaveError)
@@ -146,7 +151,7 @@ func TestMeegleProjectPopoverSelectsDirectlyAndRetainsFailures(t *testing.T) {
 	if err := tester.Click("添加项目空间"); err != nil {
 		t.Fatal(err)
 	}
-	tester.ClickAt(850, 600)
+	tester.ClickAt(ui.Point{X: 850, Y: 600})
 	if s.settingsUnit.state.meegleProjectCatalog.pickerOpen {
 		t.Fatal("outside click did not close picker")
 	}
@@ -234,7 +239,10 @@ func TestMeegleProjectCatalogAccountChangesDiscardOptions(t *testing.T) {
 
 func TestMeegleProjectPopoverNarrowEmptyAndErrorStates(t *testing.T) {
 	s, _ := newMeeglePopoverTestApp(t)
-	tester := ui.NewTester(func(c *ui.Context) { s.settingsMeegleProjects(c, setTheme(c, false)) }, 480, 600)
+	tester := ui.NewTester(func() {
+		s.mountSettingsView()
+		s.settingsMeegleProjects(setTheme(false))
+	}, 480, 600)
 	if err := tester.Click("添加项目空间"); err != nil {
 		t.Fatal(err)
 	}
@@ -247,12 +255,14 @@ func TestMeegleProjectPopoverNarrowEmptyAndErrorStates(t *testing.T) {
 		t.Fatal("missing no-results state")
 	}
 	s.settingsUnit.state.meegleProjectCatalog.loading = true
+	s.publishSettingsView()
 	tester.Frame()
 	if !tester.HasText("正在加载项目目录…") {
 		t.Fatal("missing loading state")
 	}
 	s.settingsUnit.state.meegleProjectCatalog.loading = false
 	s.settingsUnit.state.meegleProjectCatalog.error = "fixture directory failure"
+	s.publishSettingsView()
 	tester.Frame()
 	if !tester.HasText("读取失败：fixture directory failure") {
 		t.Fatal("missing retryable error state")

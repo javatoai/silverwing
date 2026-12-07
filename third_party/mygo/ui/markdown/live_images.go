@@ -6,18 +6,11 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
-
-// ImageInfo identifies one source occurrence, not every use of a destination.
-// Coordinates are normalized UTF-8 bytes and valid only at Version.
-type ImageInfo struct {
-	Start, End, Block       int
-	Version                 uint64
-	Destination, Alt, Title string
-}
 
 type editorImageHit struct {
 	info ImageInfo
@@ -414,40 +407,54 @@ func (s *EditorState) imageContinuation(block int) string {
 	return codeContinuationPrefix(s.source[max(sourceLineStart(s.source, b.Start), s.documentPrefixEnd(0)):b.Start])
 }
 
-func (s *EditorState) imageView(c *ui.Context, block int, in *parser.Inline, alt string) {
+func (s *EditorState) imageView(block int, in *parser.Inline, alt string) {
 	info := ImageInfo{Start: in.Start, End: in.End, Block: block, Version: s.snapshot.Version(), Destination: in.Dest, Alt: alt, Title: in.Title}
 	_, _, standalone := s.imageBlock(info)
 	render := func() {
 		if standalone {
-			s.codeGapBlock(c, s.imageGap(info, false))
+			s.codeGapBlock(s.imageGap(info, false))
 		} else {
-			s.imageInlineGap(c, info.Start, "在图片前插入内容")
+			s.imageInlineGap(info.Start, "在图片前插入内容")
 		}
-		box := ui.Column(c.Key(fmt.Sprintf("image-object-%d", info.Start))).MinWidth(0).MaxWidthPercent(100).AlignSelf(ui.Start).Role(ui.RoleImage).Label("图片：" + alt)
+		box := ui.Column().Key(fmt.Sprintf("image-object-%d", info.Start)).Style(style.MinWidth(0), style.MaxWidth(style.Percent(100)), style.AlignSelf(style.Start)).Role(ui.RoleImage).Label("图片：" + alt)
 		hit := &editorImageHit{info: info}
 		s.imageHits = append(s.imageHits, hit)
 		box.Draw(func(_ *ui.Painter, r ui.Rect) { hit.rect = r })
-		box.HandleInput(func(event ui.InputEvent) bool {
-			if event.Kind == ui.InputPointerDown && (event.Button == 0 || event.Button == 1) {
-				if s.opts.ReadOnly {
-					if event.Button == 0 && s.view.o.OnImageOpen != nil {
-						s.view.o.OnImageOpen(info)
-					}
-					return false
-				}
-				if event.Button == 1 {
-					s.SetSelection(info.Start, info.End)
-					s.reveal = false
-					return false
-				}
-				s.report(s.SelectImage(info))
-				if event.Button == 0 && event.Clicks == 2 && s.view.o.OnImageOpen != nil {
-					s.focusRequest = false
+		doubleClick := false
+		box.ObserveInput(func(event ui.InputEvent) {
+			if event.Kind == ui.InputPointerDown {
+				// Selecting the image can rebuild its box. Match the platform's
+				// click series by source occurrence and version across that rebuild.
+				doubleClick = event.Button == 0 && event.Clicks == 2 && s.previousImagePress == info
+			}
+		})
+		box.OnPointer(func(event ui.PointerEvent) {
+			if event.Kind != ui.PointerPress || event.Button != 0 && event.Button != 1 {
+				return
+			}
+			if s.opts.ReadOnly {
+				if event.Button == 0 && s.view.o.OnImageOpen != nil {
 					s.view.o.OnImageOpen(info)
 				}
-				return false
+				return
 			}
-			return false
+			if event.Button == 1 {
+				s.SetSelection(info.Start, info.End)
+				s.reveal = false
+				return
+			}
+			if err := s.SelectImage(info); err != nil {
+				s.report(err)
+				return
+			}
+			s.imagePress = info
+			if (event.Clicks == 2 || doubleClick) && s.view.o.OnImageOpen != nil {
+				s.focusRequest = false
+				s.view.o.OnImageOpen(info)
+			} else if s.focusRequest {
+				s.focusRequest = false
+				s.Focus()
+			}
 		})
 		box.ContextMenu(func(menu *ui.Menu) {
 			if current, selected := s.SelectedImage(); !selected || current.Start != info.Start {
@@ -456,44 +463,44 @@ func (s *EditorState) imageView(c *ui.Context, block int, in *parser.Inline, alt
 			}
 			s.menu(menu)
 			if s.view.o.ContextMenu != nil {
-				s.view.o.ContextMenu(c, menu)
+				s.view.o.ContextMenu(menu)
 			}
 		})
 		selected := min(s.anchor, s.caret) == info.Start && max(s.anchor, s.caret) == info.End
 		if selected {
-			box.Border(1, s.view.th.Link).Radius(4)
+			box.Style(style.BorderWidth(1), style.BorderColor(s.view.th.Link), style.Radius(4))
 		}
 		box.Children(func() {
 			if s.view.o.ImageContent != nil {
-				s.view.o.ImageContent(c, block, info.Start, info.End, info.Destination, alt)
+				s.view.o.ImageContent(block, info.Start, info.End, info.Destination, alt)
 			} else if s.view.o.Image != nil {
-				s.view.o.Image(c, block, info.Start, info.End, info.Destination, alt)
+				s.view.o.Image(block, info.Start, info.End, info.Destination, alt)
 			} else {
-				source := s.view.image(c, info.Destination)
-				if source != nil {
-					ui.Image(c, source).MaxWidthPercent(100).Label(alt)
-				} else {
-					ui.Text(c, firstImageLabel(alt)).Padding(12).Background(s.view.th.CodeBackground)
-				}
+				source := s.view.image(s.view.c, info.Destination)
+				ui.Show(func() bool { return source.Get() != nil }, func() {
+					ui.Image(source.Get).Style(style.MaxWidth(style.Percent(100))).Label(alt)
+				}, func() {
+					ui.Text(firstImageLabel(alt)).Style(style.Padding(12), style.Background(s.view.th.CodeBackground))
+				})
 			}
 			if selected && s.opts.ImageActions != nil {
-				s.opts.ImageActions(c, info, box)
+				s.opts.ImageActions(info, box)
 			}
 		})
 		if standalone {
-			s.codeGapBlock(c, s.imageGap(info, true))
+			s.codeGapBlock(s.imageGap(info, true))
 		} else {
-			s.imageInlineGap(c, info.End, "在图片后插入内容")
+			s.imageInlineGap(info.End, "在图片后插入内容")
 		}
 	}
 	if standalone {
-		ui.Column(c.Key(fmt.Sprintf("image-block-%d", info.Start))).WidthPercent(100).MinWidth(0).Children(render)
+		ui.Column().Key(fmt.Sprintf("image-block-%d", info.Start)).Style(style.Width(style.Percent(100)), style.MinWidth(0)).Children(render)
 	} else {
 		render()
 	}
 }
 
-func (s *EditorState) imageInlineGap(c *ui.Context, at int, label string) {
+func (s *EditorState) imageInlineGap(at int, label string) {
 	if gap := s.focusedCodeGap(); gap != nil && gap.image && gap.paragraph && gap.start == at {
 		drawn := false
 		for _, shown := range s.codeGaps {
@@ -503,14 +510,14 @@ func (s *EditorState) imageInlineGap(c *ui.Context, at int, label string) {
 			}
 		}
 		if !drawn {
-			ui.Column(c.Key("image-paragraph-position")).WidthPercent(100).Children(func() { s.codeGapBlock(c, gap) })
+			ui.Column().Key("image-paragraph-position").Style(style.Width(style.Percent(100))).Children(func() { s.codeGapBlock(gap) })
 			return
 		}
 	}
 	th := &s.view.th
 	font := ui.Font{Family: th.Font, Size: th.FontSize}
-	spans := []ui.Span{{Text: " ", Font: font.Family, Size: font.Size, Color: th.Text}}
-	el := ui.RichText(c.Key(fmt.Sprintf("image-edge-%d-%s", at, label)), spans...).Width(8).MinHeight(font.Size * th.LineHeight).LineHeight(th.LineHeight).Label(label)
+	spans := []ui.Span{{Text: " ", Style: style.Of(style.Font(font.Family), style.FontSize(font.Size), style.TextColor(th.Text))}}
+	el := ui.Spans(spans).Key(fmt.Sprintf("image-edge-%d-%s", at, label)).Style(style.Width(8), style.MinHeight(font.Size*th.LineHeight), style.LineHeight(th.LineHeight)).Label(label)
 	point := s.virtualOffset(at, false)
 	s.observe(el, spans, []int{point, point}, []int{point, point}, font, th.LineHeight, false)
 }
@@ -524,9 +531,9 @@ func firstImageLabel(alt string) string {
 
 var imageMoveIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6 3h.01M10 3h.01M6 8h.01M10 8h.01M6 13h.01M10 13h.01" stroke-linecap="round" stroke-width="2.5"/></svg>`))
 
-func (s *EditorState) ImageMoveHandle(c *ui.Context, info ImageInfo) ui.Element {
-	element := ui.ButtonBase(c).Width(28).Height(28).Label("拖动图片").Tooltip("拖动图片；Alt+↑／↓ 上下移动")
-	element.Children(func() { ui.Icon(c, imageMoveIcon).Width(16).Height(16) })
+func (s *EditorState) ImageMoveHandle(info ImageInfo) ui.Element {
+	element := ui.ButtonBase().Style(style.Width(28), style.Height(28)).Label("拖动图片").Tooltip("拖动图片；Alt+↑／↓ 上下移动")
+	element.Children(func() { ui.Icon(imageMoveIcon).Style(style.Width(16), style.Height(16)) })
 	if _, _, ok := s.imageBlock(info); ok {
 		element.Drag(imageDrag{owner: s, info: info})
 	} else {
@@ -541,12 +548,15 @@ func (s *EditorState) imageDropTargets() {
 	}
 	for _, block := range s.blocks {
 		target := max(block.start, s.sourcePrefixEnd(), s.documentPrefixEnd(0))
-		if data, over := ui.DragOver[imageDrag](block.element); over && data.owner == s && s.CanMoveImageTo(data.info, target) {
-			block.element.BorderWidth(2, 0, 0, 0).BorderColor(s.view.th.Link)
-		}
-		if data, dropped := ui.Drop[imageDrag](block.element); dropped && data.owner == s && s.CanMoveImageTo(data.info, target) {
-			s.report(s.MoveImageTo(data.info, target))
-			return
-		}
+		over := ui.NewSignal(false)
+		block.element.Style(style.When(over.Get, style.BorderWidth(2, 0, 0, 0), style.BorderColor(s.view.th.Link)))
+		block.element.OnDragOver(func(data imageDrag, active bool) {
+			over.Set(active && data.owner == s && s.CanMoveImageTo(data.info, target))
+		}).OnDrop(func(data imageDrag, _ ui.Point) {
+			over.Set(false)
+			if data.owner == s && s.CanMoveImageTo(data.info, target) {
+				s.report(s.MoveImageTo(data.info, target))
+			}
+		})
 	}
 }

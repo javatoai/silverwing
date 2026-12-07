@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -54,6 +55,7 @@ type archiveBatchDeleteState struct {
 	CurrentKey, Error, Summary                           string
 	Generation                                           uint64
 	PreviewJob                                           *archiveBatchDeletePreviewJob
+	advanceScheduled                                     bool
 }
 
 var archiveBatchPreviewSequence atomic.Uint64
@@ -61,6 +63,7 @@ var archiveBatchPreviewSequence atomic.Uint64
 // openArchiveBatchDelete starts a session-only preview for the selected
 // archived task incarnations. The caller supplies the list in execution order.
 func (s *app) openArchiveBatchDelete(selected []task) {
+	defer s.refreshDesktop()
 	if s.page != "archive" || s.busy || s.backend == nil || len(selected) == 0 {
 		return
 	}
@@ -135,7 +138,12 @@ func (s *app) startArchiveBatchDeletePreview(state *archiveBatchDeleteState) {
 }
 
 func (s *app) runArchiveBatchDeletePreview(job *archiveBatchDeletePreviewJob, items []archiveBatchDeleteItem, backend application.Backend, update func(func()), window *mygo.Window) {
-	defer close(job.done)
+	defer func() {
+		close(job.done)
+		if window != nil && !window.IsDestroyed() {
+			update(s.refreshDesktop)
+		}
+	}()
 	for _, item := range items {
 		if job.ctx.Err() != nil {
 			return
@@ -194,9 +202,7 @@ func (s *app) runArchiveBatchDeletePreview(job *archiveBatchDeletePreviewJob, it
 		if s.archiveBatchDeleteJobCurrent(job) {
 			state := job.state
 			state.PreviewLoading = false
-			if s.win != nil {
-				s.win.Invalidate()
-			}
+			s.refreshDesktop()
 		}
 	})
 }
@@ -258,9 +264,7 @@ func (s *app) expireArchiveBatchPreview(state *archiveBatchDeleteState) {
 	if state.PreviewJob != nil {
 		state.PreviewJob.cancel()
 	}
-	if s.win != nil {
-		s.win.Invalidate()
-	}
+	s.refreshDesktop()
 }
 
 func decodeArchiveBatchDeletePreview(value any) (workspace.TaskDeletePreview, error) {
@@ -323,9 +327,7 @@ func (s *app) deliverArchiveBatchDeletePreview(job *archiveBatchDeletePreviewJob
 			}
 			break
 		}
-		if s.win != nil {
-			s.win.Invalidate()
-		}
+		s.refreshDesktop()
 	})
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -471,9 +473,7 @@ func (s *app) confirmArchiveBatchDelete() {
 	state.CurrentKey = ""
 	state.Summary = ""
 	state.Error = ""
-	if s.win != nil {
-		s.win.Invalidate()
-	}
+	s.refreshDesktop()
 }
 
 func (s *app) stopArchiveBatchDeleteQueue() {
@@ -483,14 +483,11 @@ func (s *app) stopArchiveBatchDeleteQueue() {
 	}
 	state.StopRequested = true
 	state.AdvancePending = true
-	if s.win != nil {
-		s.win.Invalidate()
-	}
+	s.refreshDesktop()
 }
 
-// advanceArchiveBatchDelete intentionally starts at most one ordinary delete.
-// The action completion callback only marks the next item pending; the next
-// action is launched by a later render pass, avoiding recursive dispatch.
+// advanceArchiveBatchDelete starts at most one ordinary delete. Its completion
+// marks the next item pending and leaves dispatch to a later UI-thread callback.
 func (s *app) advanceArchiveBatchDelete() {
 	state := s.taskUnit.state.archiveBatchDelete
 	if state == nil || !state.Running || !state.AdvancePending || state.CurrentKey != "" || state.Closed {
@@ -522,25 +519,19 @@ func (s *app) advanceArchiveBatchDelete() {
 		if !valid || actual != item.Scope || archiveBatchTaskKey(current) != key {
 			item.Status = "已跳过：任务身份已变化"
 			state.AdvancePending = true
-			if s.win != nil {
-				s.win.Invalidate()
-			}
+			s.refreshDesktop()
 			return
 		}
 		if !archiveBatchItemCanDelete(*item) {
 			item.Status = "已跳过：确认状态已变化"
 			state.AdvancePending = true
-			if s.win != nil {
-				s.win.Invalidate()
-			}
+			s.refreshDesktop()
 			return
 		}
 		if !state.ExternalWindowsClosed {
 			item.Status = "已跳过：未确认外部窗口已关闭"
 			state.AdvancePending = true
-			if s.win != nil {
-				s.win.Invalidate()
-			}
+			s.refreshDesktop()
 			return
 		}
 		requestID := fmt.Sprintf("archive-batch-%d-%d", state.Generation, state.QueuePosition)
@@ -620,9 +611,7 @@ func (s *app) completeArchiveBatchDeleteItem(state *archiveBatchDeleteState, key
 		state.Error = "页面或应用配置已变化，已停止尚未开始的删除。"
 	}
 	state.AdvancePending = true
-	if s.win != nil {
-		s.win.Invalidate()
-	}
+	s.refreshDesktop()
 }
 
 func (s *app) finishArchiveBatchDeleteQueue(state *archiveBatchDeleteState, summary string) {
@@ -647,9 +636,7 @@ func (s *app) finishArchiveBatchDeleteQueue(state *archiveBatchDeleteState, summ
 	if state.Error != "" {
 		state.Summary += " · " + state.Error
 	}
-	if s.win != nil {
-		s.win.Invalidate()
-	}
+	s.refreshDesktop()
 }
 
 func (s *app) closeArchiveBatchDeleteDialog() {
@@ -662,9 +649,7 @@ func (s *app) closeArchiveBatchDeleteDialog() {
 		state.PreviewLoading = false
 		state.PreviewJob.cancel()
 	}
-	if s.win != nil {
-		s.win.Invalidate()
-	}
+	s.refreshDesktop()
 }
 
 func (s *app) observeArchiveBatchDelete() {
@@ -704,7 +689,25 @@ func (s *app) observeArchiveBatchDelete() {
 	}
 	if !state.Open && !state.Running && state.PreviewJob == nil {
 		s.taskUnit.state.archiveBatchDelete = nil
+		return
 	}
+	s.scheduleArchiveBatchDeleteAdvance(state)
+}
+
+func (s *app) scheduleArchiveBatchDeleteAdvance(state *archiveBatchDeleteState) {
+	window := s.win
+	if window == nil || window.IsDestroyed() || state.advanceScheduled ||
+		!state.Running || !state.AdvancePending || state.CurrentKey != "" ||
+		s.busy && !state.StopRequested {
+		return
+	}
+	state.advanceScheduled = true
+	s.postDesktop(window, func() {
+		state.advanceScheduled = false
+		if s.taskUnit.state.archiveBatchDelete == state && !window.IsDestroyed() {
+			s.advanceArchiveBatchDelete()
+		}
+	})
 }
 
 func (s *app) stopArchiveBatchDelete() {
@@ -734,153 +737,190 @@ func (s *app) drainArchiveBatchDelete(ctx context.Context) error {
 	}
 }
 
-func (s *app) renderArchiveBatchDelete(c *ui.Context, p palette) {
-	s.observeArchiveBatchDelete()
-	// Read this frame's stop click before dispatching the next operation.
-	defer s.advanceArchiveBatchDelete()
+func (s *app) renderArchiveBatchDelete(p palette) {
 	state := s.taskUnit.state.archiveBatchDelete
 	if state == nil || !state.Open || state.Closed {
 		return
 	}
-	ui.DialogBase(c.Key("archive-batch-delete-dialog"), &state.Open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.34))
-		width, height := c.Size()
-		panel.Width(maxFloat32(1, minFloat32(920, width-48))).MaxHeight(maxFloat32(1, minFloat32(760, height-48))).Padding(20).Gap(12).Background(p.surface).Border(1, p.line).Radius(16)
-		panel.Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				icon(c, "delete", 18, p.danger)
-				label(c, fmt.Sprintf("删除所选归档任务（%d）", len(state.Items)), 17, p.text).FontWeight(600).Grow(1)
-			})
-			label(c, "任务目录和工作区将移入系统"+systemtrash.Label()+"，本地与远程分支保留。任务资料目录默认保留，未完成逐项确认的任务会跳过。", 12, p.text).Wrap()
-			ui.Box(c).FillWidth().Padding(10, 12).Radius(9).Background(p.amberBg).Border(1, p.line).Children(func() {
-				label(c, "请先关闭 Codex、IDE 和文件管理器中打开的相关任务或目录。正在使用的文件可能导致回收失败。", 11, p.danger).Wrap()
-			})
-			ui.Checkbox(c.Key("archive-batch-delete-external"), &state.ExternalWindowsClosed, "我已关闭上述外部窗口和文件夹").FillWidth().Disabled(state.Running)
-			if state.PreviewLoading {
-				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-					ui.Spinner(c).Size(15, 15).TextColor(p.blue).Label("检查中")
-					label(c, "正在逐项检查工作区和资料目录…", 12, p.muted)
-				})
-			}
-			if !state.PreviewLoading && !state.Running && !state.Started && s.archiveBatchDeleteGlobalScopeCurrent(state) && s.archiveBatchDeleteHasPreviewFailures(state) {
-				if action(c, "archive-batch-delete-retry-preview", "refresh", "重新检查失败项", p, false) {
-					s.archiveBatchDeletePreviewRetry()
-				}
-			}
-			ui.Scroll(c.Key("archive-batch-delete-items")).FillWidth().MinHeight(0).MaxHeight(maxFloat32(1, minFloat32(450, height-360))).Padding(3).Gap(8).Children(func() {
-				for index := range state.Items {
-					s.renderArchiveBatchDeleteItem(c, p, state, index)
-				}
-			})
-			if state.Error != "" {
-				label(c, state.Error, 12, p.danger).Wrap().Selectable()
-			}
-			if state.Summary != "" {
-				label(c, state.Summary, 12, p.blue).Wrap()
-			}
-			if state.Running {
-				current := state.CurrentKey
-				status := "正在按确认顺序处理任务…"
-				if current != "" {
-					status = "正在处理：" + s.archiveBatchDeleteTaskTitle(state, current)
-				}
-				label(c, status, 12, p.muted).Wrap()
-			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if state.Running {
-					if action(c, "archive-batch-delete-stop", "close", "停止后续删除", p, false) {
-						s.stopArchiveBatchDeleteQueue()
-					}
-				} else if action(c, "archive-batch-delete-cancel", "close", "关闭", p, false) {
-					s.closeArchiveBatchDeleteDialog()
-				}
-				ready := s.archiveBatchDeleteCountReady(state)
-				confirmLabel := fmt.Sprintf("移入 %s（%d 项）", systemtrash.Label(), ready)
-				if state.Started && !state.Running {
-					confirmLabel = "本批已处理"
-				}
-				button := ui.ButtonBase(c.Key("archive-batch-delete-confirm")).Row().Gap(7).Height(34).Padding(0, 16).Radius(20).Label(confirmLabel).Tooltip(confirmLabel).Disabled(!s.archiveBatchDeleteConfirmationEnabled(state))
-				button.Background(p.danger).Children(func() {
-					icon(c, "delete", 16, ui.Hex("#FFFFFF"))
-					label(c, confirmLabel, 12, ui.Hex("#FFFFFF")).NoWrap()
-				})
-				if button.Clicked() && s.archiveBatchDeleteConfirmationEnabled(state) {
-					s.confirmArchiveBatchDelete()
-				}
+	size := ui.Current().Size()
+	changed := s.desktopState().changes
+	open := ui.NewSignal(true)
+	externalClosed := s.lifecycleCheckboxValue(&state.ExternalWindowsClosed, changed)
+	running := func() bool { changed.Get(); return state.Running }
+	previewLoading := func() bool { changed.Get(); return state.PreviewLoading }
+	close := func() {
+		if s.taskUnit.state.archiveBatchDelete == state && !state.Running {
+			open.Set(false)
+		}
+	}
+	ui.DialogBaseDismiss(open, func(backdrop, panel ui.Element) {
+		lifecyclePanel(p, backdrop, panel, "archive-batch-delete-dialog",
+			func() style.Length { return style.Px(max(1, min(920, size.Get().Width-48))) },
+			func() style.Length { return style.Px(max(1, min(760, size.Get().Height-48))) },
+		)
+		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			icon("delete", 18, p.danger)
+			label(fmt.Sprintf("删除所选归档任务（%d）", len(state.Items)), 17, p.text).Style(style.FontWeight(600), style.Grow(1))
+		})
+		label("任务目录和工作区将移入系统"+systemtrash.Label()+"，本地与远程分支保留。任务资料目录默认保留，未完成逐项确认的任务会跳过。", 12, p.text).Style(style.Wrap(true))
+		ui.Box().Style(style.Width(style.Fill), style.Padding(10, 12), style.Radius(9), style.Background(p.amberBg), style.BorderWidth(1), style.BorderColor(p.line)).Children(func() {
+			label("请先关闭 Codex、IDE 和文件管理器中打开的相关任务或目录。正在使用的文件可能导致回收失败。", 11, p.danger).Style(style.Wrap(true))
+		})
+		ui.Checkbox(externalClosed, "我已关闭上述外部窗口和文件夹").Key("archive-batch-delete-external").Style(style.Width(style.Fill)).Disabled(running)
+		ui.Show(previewLoading, func() {
+			ui.Row().Style(style.Gap(7), style.Align(style.Center)).Children(func() {
+				ui.Spinner().Style(style.Width(15), style.Height(15), style.TextColor(p.blue)).Label("检查中")
+				label("正在逐项检查工作区和资料目录…", 12, p.muted)
 			})
 		})
+		ui.Show(func() bool {
+			changed.Get()
+			return !state.PreviewLoading && !state.Running && !state.Started &&
+				s.archiveBatchDeleteGlobalScopeCurrent(state) && s.archiveBatchDeleteHasPreviewFailures(state)
+		}, func() {
+			action("archive-batch-delete-retry-preview", "refresh", "重新检查失败项", p, false).
+				OnClick(s.archiveBatchDeletePreviewRetry)
+		})
+		ui.ScrollView().Key("archive-batch-delete-items").Style(style.Width(style.Fill), style.MinHeight(0), style.Padding(3), style.Gap(8),
+			style.MaxHeight(func() style.Length { return style.Px(max(1, min(450, size.Get().Height-360))) }),
+		).Children(func() {
+			for index := range state.Items {
+				s.renderArchiveBatchDeleteItem(p, state, index)
+			}
+		})
+		ui.DynamicOn(func() string { changed.Get(); return state.Error }, func(message string) {
+			if message != "" {
+				label(message, 12, p.danger).Style(style.Wrap(true)).Selectable()
+			}
+		})
+		ui.DynamicOn(func() string { changed.Get(); return state.Summary }, func(summary string) {
+			if summary != "" {
+				label(summary, 12, p.blue).Style(style.Wrap(true))
+			}
+		})
+		ui.Show(running, func() {
+			ui.Text(func() string {
+				changed.Get()
+				if state.CurrentKey != "" {
+					return "正在处理：" + s.archiveBatchDeleteTaskTitle(state, state.CurrentKey)
+				}
+				return "正在按确认顺序处理任务…"
+			}).Style(style.FontSize(12), style.TextColor(p.muted), style.Wrap(true))
+		})
+		ui.Row().Style(style.Gap(8), style.Justify(style.End), style.NoShrink(true), style.Wrap(true)).Children(func() {
+			ui.Show(running, func() {
+				action("archive-batch-delete-stop", "close", "停止后续删除", p, false).
+					OnClick(s.stopArchiveBatchDeleteQueue)
+			}, func() {
+				action("archive-batch-delete-cancel", "close", "关闭", p, false).AutoFocus().OnClick(close)
+			})
+			confirmLabel := func() string {
+				changed.Get()
+				if state.Started && !state.Running {
+					return "本批已处理"
+				}
+				return fmt.Sprintf("移入 %s（%d 项）", systemtrash.Label(), s.archiveBatchDeleteCountReady(state))
+			}
+			lifecyclePrimary("archive-batch-delete-confirm", "delete", confirmLabel, p.danger, style.Hex("#FFFFFF")).
+				Disabled(func() bool { changed.Get(); return !s.archiveBatchDeleteConfirmationEnabled(state) }).
+				OnClick(s.confirmArchiveBatchDelete)
+		})
+	}, close)
+	ui.Watch(open.Get, func(on, _ bool) {
+		if !on && s.taskUnit.state.archiveBatchDelete == state {
+			s.closeArchiveBatchDeleteDialog()
+		}
 	})
 }
 
-func (s *app) renderArchiveBatchDeleteItem(c *ui.Context, p palette, state *archiveBatchDeleteState, index int) {
+func (s *app) renderArchiveBatchDeleteItem(p palette, state *archiveBatchDeleteState, index int) {
 	if state == nil || index < 0 || index >= len(state.Items) {
 		return
 	}
 	item := &state.Items[index]
-	ui.Column(c.Key("archive-batch-delete-item-"+fmt.Sprint(index))).FillWidth().Padding(11, 12).Gap(7).Radius(9).Background(p.soft).Border(1, p.line).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			label(c, firstNonEmpty(strings.TrimSpace(item.Task.title), item.Task.id), 13, p.text).FontWeight(600).Grow(1).Wrap()
-			statusColor := p.muted
-			if strings.Contains(item.Status, "失败") || strings.Contains(item.Status, "无法") || strings.Contains(item.Status, "进行中") {
-				statusColor = p.danger
-			} else if strings.HasPrefix(item.Status, "已回收") || strings.HasPrefix(item.Status, "已移入") {
-				statusColor = p.green
-			}
-			label(c, item.Status, 11, statusColor).Wrap()
+	changed := s.desktopState().changes
+	force := s.lifecycleCheckboxValue(&item.ForceConfirmed, changed)
+	discard := s.lifecycleCheckboxValue(&item.DiscardChanges, changed)
+	materials := s.lifecycleCheckboxValue(&item.DeleteMaterials, changed)
+	disabled := func() bool { changed.Get(); return state.Started || state.PreviewLoading }
+	status := func() string { changed.Get(); return item.Status }
+	statusColor := func() style.Color {
+		message := status()
+		switch {
+		case strings.Contains(message, "失败"), strings.Contains(message, "无法"), strings.Contains(message, "进行中"):
+			return p.danger
+		case strings.HasPrefix(message, "已回收"), strings.HasPrefix(message, "已移入"):
+			return p.green
+		default:
+			return p.muted
+		}
+	}
+	type previewIdentity struct {
+		generation uint64
+		ready      bool
+		err        string
+	}
+	ui.Column().Key("archive-batch-delete-item-"+fmt.Sprint(index)).Style(style.Width(style.Fill), style.Padding(11, 12), style.Gap(7), style.Radius(9), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			label(firstNonEmpty(strings.TrimSpace(item.Task.title), item.Task.id), 13, p.text).Style(style.FontWeight(600), style.Grow(1), style.Wrap(true))
+			ui.Text(status).Style(style.FontSize(11), style.TextColor(statusColor), style.Wrap(true))
 		})
-		label(c, item.Task.path, 11, p.muted).Wrap().Selectable()
-		if item.PreviewLoadingPlaceholder() {
-			return
-		}
-		if item.PreviewError != "" {
-			label(c, "无法安全确认："+item.PreviewError, 11, p.danger).Wrap().Selectable()
-			return
-		}
-		if !item.Previewed {
-			return
-		}
-		if !item.Preview.Force.CanForce {
-			for riskIndex, risk := range item.Preview.Risks {
-				label(c, "• "+taskDeleteRiskSummary(risk, riskIndex), 11, p.danger).Wrap().Selectable()
+		label(item.Task.path, 11, p.muted).Style(style.Wrap(true)).Selectable()
+		ui.DynamicOn(func() previewIdentity {
+			changed.Get()
+			return previewIdentity{state.Generation, item.Previewed, item.PreviewError}
+		}, func(key previewIdentity) {
+			if key.err != "" {
+				label("无法安全确认："+key.err, 11, p.danger).Style(style.Wrap(true)).Selectable()
+			} else if key.ready {
+				renderArchiveBatchDeletePreview(p, item.Preview, index, force, discard, materials, disabled)
 			}
-		}
-		if item.Preview.Force.Reason != "" {
-			label(c, item.Preview.Force.Reason, 11, p.danger).Wrap().Selectable()
-		}
-		if item.Preview.Force.CanForce {
-			label(c, "强制回收目标：", 11, p.danger).Wrap()
-			if item.Preview.Force.TaskPath != "" {
-				label(c, "任务目录："+item.Preview.Force.TaskPath, 11, p.text).Wrap().Selectable()
+		})
+		ui.DynamicOn(func() string { changed.Get(); return item.ResultText }, func(message string) {
+			if message != "" {
+				label(message, 11, p.amber).Style(style.Wrap(true)).Selectable()
 			}
-			for _, path := range item.Preview.Force.Workspaces {
-				label(c, "工作区："+path, 11, p.text).Wrap().Selectable()
-			}
-			for riskIndex, risk := range item.Preview.Force.Risks {
-				label(c, "• "+taskDeleteRiskSummary(risk, riskIndex), 11, p.danger).Wrap().Selectable()
-			}
-			ui.Checkbox(c.Key("archive-batch-force-"+fmt.Sprint(index)), &item.ForceConfirmed, "我已核对路径和风险，确认将工作区及本地改动移入"+systemtrash.Label()).FillWidth().Disabled(state.Started || state.PreviewLoading)
-		}
-		if archiveBatchNeedsDiscardAck(item.Preview) {
-			ui.Checkbox(c.Key("archive-batch-discard-"+fmt.Sprint(index)), &item.DiscardChanges, "我确认将此项中显示的未提交改动或未推送提交移入"+systemtrash.Label()).FillWidth().Disabled(state.Started || state.PreviewLoading)
-		}
-		materials := item.Preview.Materials
-		if materials.CanDelete {
-			ui.Checkbox(c.Key("archive-batch-materials-"+fmt.Sprint(index)), &item.DeleteMaterials, "同时删除任务资料目录").FillWidth().Disabled(state.Started || state.PreviewLoading)
-		}
-		if materials.Root != "" {
-			label(c, materials.Root, 11, p.muted).Wrap().Selectable()
-		}
-		if materials.Reason != "" {
-			label(c, materials.Reason, 11, p.muted).Wrap()
-		}
-		if item.ResultText != "" {
-			label(c, item.ResultText, 11, p.amber).Wrap().Selectable()
-		}
+		})
 	})
 }
 
-func (item archiveBatchDeleteItem) PreviewLoadingPlaceholder() bool {
-	return !item.Previewed && item.PreviewError == "" && item.Status == "检查中"
+func renderArchiveBatchDeletePreview(p palette, preview workspace.TaskDeletePreview, index int, force, discard, deleteMaterials *ui.Signal[bool], disabled func() bool) {
+	if !preview.Force.CanForce {
+		for riskIndex, risk := range preview.Risks {
+			label("• "+taskDeleteRiskSummary(risk, riskIndex), 11, p.danger).Style(style.Wrap(true)).Selectable()
+		}
+	}
+	if preview.Force.Reason != "" {
+		label(preview.Force.Reason, 11, p.danger).Style(style.Wrap(true)).Selectable()
+	}
+	if preview.Force.CanForce {
+		label("强制回收目标：", 11, p.danger).Style(style.Wrap(true))
+		if preview.Force.TaskPath != "" {
+			label("任务目录："+preview.Force.TaskPath, 11, p.text).Style(style.Wrap(true)).Selectable()
+		}
+		for _, path := range preview.Force.Workspaces {
+			label("工作区："+path, 11, p.text).Style(style.Wrap(true)).Selectable()
+		}
+		for riskIndex, risk := range preview.Force.Risks {
+			label("• "+taskDeleteRiskSummary(risk, riskIndex), 11, p.danger).Style(style.Wrap(true)).Selectable()
+		}
+		ui.Checkbox(force, "我已核对路径和风险，确认将工作区及本地改动移入"+systemtrash.Label()).
+			Key("archive-batch-force-" + fmt.Sprint(index)).Style(style.Width(style.Fill)).Disabled(disabled)
+	}
+	if archiveBatchNeedsDiscardAck(preview) {
+		ui.Checkbox(discard, "我确认将此项中显示的未提交改动或未推送提交移入"+systemtrash.Label()).
+			Key("archive-batch-discard-" + fmt.Sprint(index)).Style(style.Width(style.Fill)).Disabled(disabled)
+	}
+	if preview.Materials.CanDelete {
+		ui.Checkbox(deleteMaterials, "同时删除任务资料目录").
+			Key("archive-batch-materials-" + fmt.Sprint(index)).Style(style.Width(style.Fill)).Disabled(disabled)
+	}
+	if preview.Materials.Root != "" {
+		label(preview.Materials.Root, 11, p.muted).Style(style.Wrap(true)).Selectable()
+	}
+	if preview.Materials.Reason != "" {
+		label(preview.Materials.Reason, 11, p.muted).Style(style.Wrap(true))
+	}
 }
 
 func (s *app) archiveBatchDeleteTaskTitle(state *archiveBatchDeleteState, key string) string {
@@ -891,6 +931,7 @@ func (s *app) archiveBatchDeleteTaskTitle(state *archiveBatchDeleteState, key st
 }
 
 func (s *app) archiveBatchDeletePreviewRetry() {
+	defer s.refreshDesktop()
 	state := s.taskUnit.state.archiveBatchDelete
 	if state == nil || state.Running || !state.Open || !s.archiveBatchDeleteGlobalScopeCurrent(state) {
 		return

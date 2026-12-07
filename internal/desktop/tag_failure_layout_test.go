@@ -142,6 +142,7 @@ func TestTagFailureDisclosureAndChecks(t *testing.T) {
 		{OperationID: "conflict", Error: "fixture: permission denied"},
 	} {
 		s.saveTagWorkspaceCheckState(check)
+		publishTagTestState(s)
 		tester.Frame()
 		want := "正在检查工作区…"
 		if check.Check != nil {
@@ -184,6 +185,7 @@ func TestTagBatchProgressAndTruePhase(t *testing.T) {
 		t.Fatal("unconfirmed local work displayed remote Genbu badges")
 	}
 	view.snapshot.Items[0].Phase = application.TagJobPhasePushingTag
+	publishTagTestState(s)
 	tester.Frame()
 	if !tester.HasText("推送 Tag") || s.consumeTagBatchFocus("current-batch") {
 		t.Fatal("phase did not update, or ordinary progress stole scroll focus again")
@@ -212,6 +214,7 @@ func TestTagBatchPlaceholderRecordsImmediatelyVisible(t *testing.T) {
 	}
 	view.snapshot.Items[0].Phase = application.TagJobPhaseCompleted
 	view.snapshot.Items[0].Busy, view.snapshot.Items[0].Queued, view.snapshot.Items[0].Done = false, false, true
+	publishTagTestState(s)
 	tester.Frame()
 	if !tester.HasText("本次操作 4 项 · 执行中 3 · 完成 1 · 失败 0") {
 		t.Fatal("batch completion count did not advance with its actual item")
@@ -227,7 +230,7 @@ func TestTagFailureNarrowDetailsEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Advance(220 * time.Millisecond)
-	tester.Scroll(180, 400, 0, 100000)
+	tester.Scroll(ui.Point{X: 180, Y: 400}, 0, 100000)
 	tester.Frame()
 	end, ok := tester.Find(" M src/末尾检查证据.go")
 	if !ok || end.W <= 0 || end.X < 0 || end.X+end.W > 332 || end.H <= 0 || end.Y+end.H > 780 {
@@ -301,6 +304,7 @@ func TestTagFailureActionsUseScopedIndependentQueue(t *testing.T) {
 			}
 			otherPath := s.taskUnit.state.tasks[0].workspaces[1].Path
 			s.taskUnit.state.tasks[0].workspaces[1].Path = s.taskUnit.state.tasks[0].workspaces[0].Path
+			publishTagTestState(s)
 			tester.Frame()
 			if err := tester.Click(button + "dirty"); err != nil {
 				t.Fatal(err)
@@ -309,6 +313,7 @@ func TestTagFailureActionsUseScopedIndependentQueue(t *testing.T) {
 				t.Fatal("another record sharing the busy workspace bypassed its gate")
 			}
 			s.taskUnit.state.tasks[0].workspaces[1].Path = otherPath
+			publishTagTestState(s)
 			tester.Frame()
 			if err := tester.Click(button + "dirty"); err != nil {
 				t.Fatal(err)

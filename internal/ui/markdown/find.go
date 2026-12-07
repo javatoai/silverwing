@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,10 +26,54 @@ type FindController struct {
 	selectionRequest uint64
 	observedQuery    string
 	observedCurrent  int
+	bindings         *findBindings
 }
 type findMatch struct {
 	block, start, end int
 	documentID        string
+}
+
+type findBindings struct {
+	query       *ui.Signal[string]
+	open        *ui.Signal[bool]
+	replaceOpen *ui.Signal[bool]
+	replacement *ui.Signal[string]
+	position    *ui.Signal[findPosition]
+}
+
+type findPosition struct {
+	Index, Count int
+	Request      uint64
+}
+
+func (f *FindController) view() *findBindings {
+	if f.bindings == nil {
+		f.bindings = &findBindings{
+			query: ui.NewSignal(f.Query), open: ui.NewSignal(f.Open),
+			replaceOpen: ui.NewSignal(f.ReplaceOpen), replacement: ui.NewSignal(f.Replacement),
+			position: ui.NewSignal(findPosition{f.Current, len(f.matches), f.selectionRequest}),
+		}
+	}
+	return f.bindings
+}
+
+// Refresh publishes the find controls after a host directly edits their values.
+func (f *FindController) Refresh() {
+	f.current()
+	if f.bindings == nil {
+		return
+	}
+	f.bindings.query.Set(f.Query)
+	f.bindings.open.Set(f.Open)
+	f.bindings.replaceOpen.Set(f.ReplaceOpen)
+	f.bindings.replacement.Set(f.Replacement)
+	f.publishPosition()
+}
+
+func (f *FindController) publishPosition() {
+	if f.bindings != nil {
+		f.bindings.position.Set(findPosition{f.Current, len(f.matches), f.selectionRequest})
+	}
 }
 
 func (f *FindController) update(id string, matches []findMatch) {
@@ -44,6 +89,7 @@ func (f *FindController) update(id string, matches []findMatch) {
 		f.matches = append(f.matches, f.documents[key]...)
 	}
 	f.current()
+	f.publishPosition()
 }
 func (f *FindController) remove(id string) {
 	if f.documents == nil {
@@ -61,6 +107,7 @@ func (f *FindController) remove(id string) {
 		f.matches = append(f.matches, f.documents[key]...)
 	}
 	f.current()
+	f.publishPosition()
 }
 func (f *FindController) MatchCount() int { return len(f.matches) }
 
@@ -99,6 +146,7 @@ func (f *FindController) requestReveal() {
 		f.selectionRequest++
 		f.reveal = true
 	}
+	f.publishPosition()
 }
 
 // A shared request belongs to its destination, whichever reader initiated it.
@@ -143,7 +191,7 @@ func foldedMatches(text, query string) [][2]int {
 	return result
 }
 
-func highlight(spans []ui.Span, offset int, hits [][2]int, color ui.Color) []ui.Span {
+func highlight(spans []ui.Span, offset int, hits [][2]int, color s.Color) []ui.Span {
 	if len(hits) == 0 {
 		return spans
 	}
@@ -163,7 +211,7 @@ func highlight(spans []ui.Span, offset int, hits [][2]int, color ui.Color) []ui.
 			}
 			part := sp
 			part.Text = sp.Text[a-offset : z-offset]
-			part.Background = color
+			part.Style = s.Of(part.Style, s.Background(color))
 			out = append(out, part)
 			cursor = z
 		}

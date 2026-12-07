@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -28,7 +29,7 @@ func workspaceReviewPickerViewportFixture(t *testing.T, count, width, height int
 		page:          "tasks",
 	}
 	t.Cleanup(func() { s.cancelWorkspaceReviewDebounce(state) })
-	tester := ui.NewTester(func(c *ui.Context) { s.renderWorkspaceReviewPage(c, setTheme(c, false)) }, width, height)
+	tester := ui.NewTester(func() { s.renderWorkspaceReviewPage(setTheme(false)) }, float32(width), float32(height))
 	return state, tester
 }
 
@@ -60,6 +61,7 @@ func workspaceReviewPickerCheckViewport(t *testing.T, tester *ui.Tester, width, 
 func TestWorkspaceReviewPickerLargeHistoryHasBoundedViewportAndRows(t *testing.T) {
 	state, tester := workspaceReviewPickerViewportFixture(t, 10000, 1100, 760)
 	state.HistorySummaries, state.HistoryHasMore = true, true
+	state.publishHistoryView()
 	if err := tester.Click("提交范围：选择提交"); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +111,7 @@ func TestWorkspaceReviewPickerSmallWindowStaysInsideViewport(t *testing.T) {
 			if len(state.CommitHashes) != 1 || state.CommitHashes[0] != first.FullHash {
 				t.Fatal("the first visible commit in a small window was not clickable")
 			}
-			tester.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, 300)
+			tester.Scroll(ui.Point{X: list.X + list.W/2, Y: list.Y + list.H/2}, 0, 300)
 			firstVisible, _ := state.CommitPickerList.Visible()
 			if firstVisible == 0 {
 				t.Fatal("the bounded small-window list did not scroll")
@@ -128,6 +130,7 @@ func TestWorkspaceReviewPickerSmallWindowStaysInsideViewport(t *testing.T) {
 func TestWorkspaceReviewPickerExpandedRowsKeepScrollableViewport(t *testing.T) {
 	state, tester := workspaceReviewPickerViewportFixture(t, 50, 1100, 760)
 	state.Commits[0].Message = "expanded commit\n" + strings.Repeat("detail line\n", 20)
+	state.publishHistoryView()
 	if err := tester.Click("提交范围：选择提交"); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +147,7 @@ func TestWorkspaceReviewPickerExpandedRowsKeepScrollableViewport(t *testing.T) {
 	if current := workspaceReviewPickerCheckViewport(t, tester, 1100, 760); current.H != list.H {
 		t.Fatal("expanding a row changed the bounded viewport instead of its scrollable content")
 	}
-	tester.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, 900)
+	tester.Scroll(ui.Point{X: list.X + list.W/2, Y: list.Y + list.H/2}, 0, 900)
 	firstVisible, _ := state.CommitPickerList.Visible()
 	if firstVisible == 0 {
 		t.Fatal("the expanded row prevented wheel scrolling to later commits")
@@ -153,7 +156,7 @@ func TestWorkspaceReviewPickerExpandedRowsKeepScrollableViewport(t *testing.T) {
 	tester.Frame()
 	last := state.Commits[len(state.Commits)-1]
 	workspaceReviewPickerVisibleRect(t, tester, last.ShortHash+" "+last.Message)
-	state.CommitPickerList.ScrollTo(0, ui.Start)
+	state.CommitPickerList.ScrollTo(0, style.Start)
 	tester.Frame()
 	if err := tester.Click("收起"); err != nil {
 		t.Fatal(err)

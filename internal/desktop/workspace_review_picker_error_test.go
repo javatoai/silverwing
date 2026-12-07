@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/workspace"
@@ -61,19 +62,25 @@ func workspaceReviewScrollFullDiagnostic(t *testing.T, state *workspaceHistorySt
 	}
 	viewport := workspaceReviewPickerVisibleRect(t, tester, "提交历史错误详情")
 	scroll := state.HistoryPageDiagnostic.scrolls[key]
-	if viewport.H > workspaceHistoryPageErrorHeight-16+.1 || scroll == nil || scroll.MaxY <= viewport.H {
+	if viewport.H > workspaceHistoryPageErrorHeight-16+.1 || scroll == nil || scroll.MaxY() <= viewport.H {
 		t.Fatalf("the long diagnostic did not receive a bounded scroll viewport: rect=%+v scroll=%+v", viewport, scroll)
 	}
-	first, last := state.CommitPickerList.Visible()
-	tester.Scroll(viewport.X+viewport.W/2, viewport.Y+viewport.H/2, 0, 100000)
-	if scroll.Y <= 0 || scroll.Y < scroll.MaxY-.5 || !tester.HasText(fullText) {
+	visible := func() (int, int) {
+		if state.CommitPickerList == nil {
+			return -1, -1
+		}
+		return state.CommitPickerList.Visible()
+	}
+	first, last := visible()
+	tester.Scroll(ui.Point{X: viewport.X + viewport.W/2, Y: viewport.Y + viewport.H/2}, 0, 100000)
+	if scroll.Y() <= 0 || scroll.Y() < scroll.MaxY()-.5 || !tester.HasText(fullText) {
 		t.Fatalf("the complete diagnostic could not be read through its final line: %+v", scroll)
 	}
-	if currentFirst, currentLast := state.CommitPickerList.Visible(); currentFirst != first || currentLast != last {
+	if currentFirst, currentLast := visible(); currentFirst != first || currentLast != last {
 		t.Fatal("diagnostic scrolling moved the independent commit list")
 	}
-	tester.Scroll(viewport.X+viewport.W/2, viewport.Y+viewport.H/2, 0, -100000)
-	if scroll.Y != 0 {
+	tester.Scroll(ui.Point{X: viewport.X + viewport.W/2, Y: viewport.Y + viewport.H/2}, 0, -100000)
+	if scroll.Y() != 0 {
 		t.Fatal("the diagnostic's first line could not be revisited")
 	}
 }
@@ -103,7 +110,7 @@ func TestWorkspaceReviewPickerLongPageErrorsKeepDiagnosticAndControlsVisible(t *
 			state.CommitPickerOpen = false
 			selected := slices.Clone(state.CommitHashes)
 			start, end, preview, session := state.StartCommit, state.EndCommit, state.Preview, state.DiffSessionID
-			tester := ui.NewTester(func(c *ui.Context) { s.renderWorkspaceReviewPage(c, setTheme(c, false)) }, 960, 760)
+			tester := ui.NewTester(func() { s.renderWorkspaceReviewPage(setTheme(false)) }, 960, 760)
 			workspaceReviewOpenErrorPicker(t, tester)
 			workspaceReviewCheckPickerErrorControls(t, tester, 960, 760, true)
 			if stage == "continuation" {
@@ -173,6 +180,7 @@ func TestWorkspaceReviewPickerEmptyLoadingAndErrorsFitSmallWindows(t *testing.T)
 				if mode == "continuation-error" {
 					state.HistorySummaries, state.HistoryHasMore = true, true
 				}
+				state.publishHistoryView()
 				workspaceReviewOpenErrorPicker(t, tester)
 				workspaceReviewCheckPickerErrorControls(t, tester, size[0], size[1], state.HistoryPageError != "")
 				if mode == "loading" && !tester.HasText("正在读取提交") || mode == "empty" && !tester.HasText("主分支之后没有可选提交") {
@@ -197,6 +205,7 @@ func TestWorkspaceReviewPickerLongErrorRetainsVirtualRowBudget(t *testing.T) {
 	state, tester := workspaceReviewPickerViewportFixture(t, 10000, 960, 760)
 	state.HistorySummaries, state.HistoryHasMore = true, true
 	state.HistoryPageError = workspaceReviewPickerLongError()
+	state.publishHistoryView()
 	workspaceReviewOpenErrorPicker(t, tester)
 	workspaceReviewCheckPickerErrorControls(t, tester, 960, 760, true)
 	workspaceReviewPickerCheckViewport(t, tester, 960, 760)
@@ -220,28 +229,28 @@ func TestWorkspaceReviewPickerLongErrorRetainsVirtualRowBudget(t *testing.T) {
 func TestWorkspaceHistoryDiagnosticScrollResetsWithItsError(t *testing.T) {
 	s := &app{}
 	state := &workspaceHistoryState{HistoryPageError: workspaceReviewPickerLongError(), Error: "independent comparison failure"}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.renderWorkspaceHistoryPageError(c, setTheme(c, false), state, "diagnostic") })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderWorkspaceHistoryPageError(setTheme(false), state, "diagnostic") })
 	}, 640, 360)
 	workspaceReviewScrollFullDiagnostic(t, state, tester, "diagnostic")
 	fullText := "提交历史读取失败：" + state.HistoryPageError
-	if err := tester.Click(fullText); err != nil {
-		t.Fatal(err)
-	}
-	tester.Command("selectAll")
-	tester.Command("copy")
+	viewport := workspaceReviewPickerVisibleRect(t, tester, "提交历史错误详情")
+	tester.ClickAt(ui.Point{X: viewport.X + 12, Y: viewport.Y + 5})
+	tester.Key(ui.Cmd, ui.KeyA)
+	tester.Key(ui.Cmd, ui.KeyC)
 	if tester.Clipboard() != fullText || state.HistoryPageError != workspaceReviewPickerLongError() {
 		t.Fatal("selecting and copying the diagnostic did not preserve its complete body")
 	}
-	viewport := workspaceReviewPickerVisibleRect(t, tester, "提交历史错误详情")
-	tester.Scroll(viewport.X+viewport.W/2, viewport.Y+viewport.H/2, 0, 100000)
+	tester.Scroll(ui.Point{X: viewport.X + viewport.W/2, Y: viewport.Y + viewport.H/2}, 0, 100000)
 	state.HistoryPageError = "replacement diagnostic"
+	state.publishHistoryView()
 	tester.Frame()
 	scroll := state.HistoryPageDiagnostic.scrolls["diagnostic"]
-	if scroll == nil || scroll.Y != 0 || scroll.MaxY != 0 || !tester.HasText("提交历史读取失败：replacement diagnostic") {
+	if scroll == nil || scroll.Y() != 0 || scroll.MaxY() != 0 || !tester.HasText("提交历史读取失败：replacement diagnostic") {
 		t.Fatal("a replaced diagnostic inherited the prior error's scroll offset")
 	}
 	state.HistoryPageError = ""
+	state.publishHistoryView()
 	tester.Frame()
 	if tester.HasText("重试提交历史") || state.HistoryPageDiagnostic.message != "" || state.HistoryPageDiagnostic.scrolls != nil || state.Error != "independent comparison failure" {
 		t.Fatal("clearing the diagnostic retained its presentation or altered another purpose's error")

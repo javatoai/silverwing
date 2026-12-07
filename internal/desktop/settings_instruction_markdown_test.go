@@ -17,6 +17,7 @@ import (
 	"silverwing-go/internal/storage"
 	markdownui "silverwing-go/internal/ui/markdown"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -65,7 +66,7 @@ func settingsInstructionFixture(t *testing.T, source string) (*app, *settingsIns
 		for _, state := range s.ensureTaskNotesUI().markdownEditors {
 			closeMarkdownPreviewState(state)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), documentSaveTestTimeout)
 		defer cancel()
 		s.materialsUnit.state.markdownAutosave.Close(ctx)
 	})
@@ -75,10 +76,13 @@ func settingsInstructionFixture(t *testing.T, source string) (*app, *settingsIns
 		t.Fatal(err)
 	}
 	s.applyInstructionReadResult(read, result)
-	view := ui.NewTester(func(c *ui.Context) {
-		s.beginOverflowMenuFrame()
-		ui.Column(c).Fill().Children(func() { s.settingsAgents(c, setTheme(c, false)) })
-		s.endOverflowMenuFrame()
+	s.currentSettingsSection()
+	s.settingsUnit.state.settingsLoaded = s.snapshot.Home + "\x00" + s.settingsUnit.state.settingsTab + "/" + s.settingsContentKey()
+	view := ui.NewTester(func() {
+		s.taskUnit.state.taskContextUpdate = ui.Current().Post
+		s.desktopState()
+		s.mountSettingsView()
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.settingsAgents(setTheme(false)) })
 	}, 920, 600)
 	return s, backend, view
 }
@@ -173,9 +177,11 @@ func TestSettingsInstructionsIgnoreRetiredScopeAndLateResults(t *testing.T) {
 
 func TestSettingsInstructionsConflictAcceptDiskAndNewerInput(t *testing.T) {
 	s, backend, view := settingsInstructionFixture(t, "# 原始\n")
+	copySource := s.ensureTaskNotesUI().activeMarkdown.liveFramework.options.CopySource
 	state := appendSettingsInstruction(t, s, view, "本地")
 	key := state.binding.id
-	if err := os.WriteFile(state.path, []byte("# 外部\n"), 0600); err != nil {
+	const disk = "# 外部\r\n"
+	if err := os.WriteFile(state.path, []byte(disk), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if failures := flushMaterialTextTest(t, s); len(failures) != 1 || !s.materialsUnit.state.markdownAutosave.Status(key).Conflict {
@@ -194,8 +200,11 @@ func TestSettingsInstructionsConflictAcceptDiskAndNewerInput(t *testing.T) {
 	}
 	s.applyInstructionReadResult(read, result)
 	view.Frame()
-	if state.live.Buffer().Snapshot().OriginalText() != "# 外部\n" || state.doc.Source() != "# 外部\n" {
+	if state.live.Buffer().Snapshot().OriginalText() != disk || state.doc.Source() != disk {
 		t.Fatal("AcceptDisk did not update the public buffer and derived reader")
+	}
+	if got := copySource(0, len("# 外部\n")); got != disk {
+		t.Fatalf("retained preview copied old or normalized text: %q", got)
 	}
 	read.Payload["instructionBufferVersion"] = state.live.Buffer().Version()
 	appendSettingsInstruction(t, s, view, "保留新输入")
@@ -337,6 +346,7 @@ func TestSettingsInstructionsReadFailureKeepsEditorUsable(t *testing.T) {
 	if !s.settingsUnit.state.settingsAgentLoaded || !s.markdownEditorIsCurrent(state) {
 		t.Fatal("refresh failure invalidated the retained editing owner")
 	}
+	s.refreshDesktop()
 	view.Frame()
 	if _, ok := view.Find("说明 Markdown 编辑区"); !ok {
 		t.Fatal("refresh failure hid the usable editor")
@@ -472,6 +482,8 @@ func TestSettingsInstructionsReturningScopeRetainsPendingSave(t *testing.T) {
 		t.Fatal(s.lastError)
 	}
 	s.settingsUnit.state.settingsAgentLoaded = false
+	s.refreshDesktop()
+	view.Frame()
 	read := application.Action{Kind: "instructions.read", Payload: map[string]any{"scope": "global", "instructionHome": s.snapshot.Home}}
 	s.captureSettingsInstructionSaveVersion(read.Payload)
 	if _, captured := read.Payload["instructionSaveVersion"]; !captured {
@@ -495,6 +507,7 @@ func TestSettingsInstructionsReturningScopeRetainsPendingSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.applyInstructionReadResult(read, fresh)
+	s.refreshDesktop()
 	view.Frame()
 	if s.ensureTaskNotesUI().activeMarkdown != state || state.live.Buffer().Snapshot().OriginalText() != "# 原始\n返回前的新输入" || !s.settingsUnit.state.settingsAgentLoaded {
 		t.Fatal("fresh read failed to restore the retained public editor")

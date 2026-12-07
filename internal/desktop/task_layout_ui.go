@@ -1,8 +1,7 @@
 package desktop
 
 import (
-	"sync"
-
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -13,59 +12,53 @@ const (
 )
 
 type taskListPaneLayout struct {
-	width    float32
-	dragging bool
+	width float32
 }
 
-var taskListPaneLayouts = struct {
-	sync.Mutex
-	byApp map[*app]*taskListPaneLayout
-}{byApp: make(map[*app]*taskListPaneLayout)}
-
-func (s *app) taskListPaneSplit(c *ui.Context, availableWidth float32, p palette, first, second func()) {
+func (s *app) taskListPaneSplit(p palette, first, second func()) {
+	shell := s.desktopState()
+	preferred := shell.listWidth
 	layout := s.taskListPaneLayout()
-	if !layout.dragging {
-		layout.width = clampTaskListPaneWidth(s.listWidth, availableWidth)
-	}
-
-	row := ui.Row(c).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch)
-	row.Children(func() {
-		ui.Box(c).Width(layout.width).Shrink(0).MinWidth(0).MinHeight(0).Clip().Children(first)
-
-		handle := ui.Box(c.Key("task-list-pane-resize")).Width(taskListResizeWidth).FillHeight().
-			Cursor(ui.CursorResizeEW).Focusable().Role(ui.RoleSplitter).Label("拖动调整任务列表宽度").Tooltip("拖动调整任务列表宽度")
-		dx, _, held := handle.Dragged()
-		if held {
-			layout.width = clampTaskListPaneWidth(layout.width+dx, availableWidth)
-			layout.dragging = true
-		} else if layout.dragging {
-			layout.width = clampTaskListPaneWidth(layout.width, availableWidth)
-			layout.dragging = false
-			// Keep the preferred width unchanged during window clamping and
-			// commit only when the user releases the divider.
-			s.listWidth = layout.width
+	pane := ui.Box().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0))
+	available := pane.Size()
+	shown := ui.NewMemo(func() float32 {
+		width := available.Get().Width
+		if width <= 0 {
+			return preferred.Get()
 		}
-		line := p.line
-		if held || handle.Hovered() {
-			line = p.blue
+		return clampTaskListPaneWidth(preferred.Get(), width)
+	})
+	ui.Watch(shown.Get, func(width, _ float32) {
+		layout.width = width
+		shell.shownListWidth.Set(width)
+	})
+	ui.Watch(preferred.Get, func(width, _ float32) {
+		if s.listWidth != width {
+			s.listWidth = width
+			s.observeDesktopPreferences()
 		}
-		handle.Center().Children(func() {
-			ui.Box(c).Width(2).FillHeight().Margin(16, 0).Background(line)
-		})
+	})
 
-		ui.Box(c).Grow(1).MinWidth(0).MinHeight(0).Clip().Children(second)
+	pane.Children(func() {
+		// Keep the existing idle divider visible behind the native drag target.
+		ui.Box().Style(
+			style.Position(style.Absolute),
+			style.Left(func() style.Length { return style.Px(shown.Get() + (taskListResizeWidth-2)/2) }),
+			style.Top(16), style.Bottom(16), style.Width(2), style.Background(p.line),
+		).PassThrough(true)
+		ui.Split(preferred, first, second).
+			Limits(ui.SplitLimits{FirstMin: taskListPaneMinWidth, SecondMin: taskDetailPaneMinWidth}).
+			Gap(taskListResizeWidth).
+			Key("task-list-split").
+			Style(style.Width(style.Fill), style.Height(style.Fill))
 	})
 }
 
 func (s *app) taskListPaneLayout() *taskListPaneLayout {
-	taskListPaneLayouts.Lock()
-	defer taskListPaneLayouts.Unlock()
-	if layout := taskListPaneLayouts.byApp[s]; layout != nil {
-		return layout
+	if s.taskListLayout.width == 0 {
+		s.taskListLayout.width = s.listWidth
 	}
-	layout := &taskListPaneLayout{width: s.listWidth}
-	taskListPaneLayouts.byApp[s] = layout
-	return layout
+	return &s.taskListLayout
 }
 
 func clampTaskListPaneWidth(preferredWidth, availableWidth float32) float32 {

@@ -124,11 +124,14 @@ func TestTaskServicesEnvironmentSwitchCancelsClosesAndRetainsIndependentCache(t 
 	s.openTaskServiceDialog(v, v.rows[0], taskServiceConfigDetail)
 	dialog := v.dialog
 	dialog.config.text = "memory-only data"
-	v.scroll.X, v.scroll.Y = 60, 120
+	v.scroll = ui.NewScrollState()
+	v.scroll.ScrollTo(60, 120)
 	cancelled := false
 	s.taskServicesUnit.jobs = map[string]*taskServicesRequest{"old-env": {view: v, epoch: v.epoch, environment: "uat", cancel: func() { cancelled = true }}}
 	before := v.epoch
-	if !s.selectTaskServicesEnvironment(v, "prod") || !cancelled || v.epoch <= before || v.dialog != nil || dialog.open || dialog.config.text != "" || v.scroll.X != 60 || v.scroll.Y != 0 || len(s.taskServicesUnit.jobs) != 0 {
+	switched := s.selectTaskServicesEnvironment(v, "prod")
+	x, y, pending := v.scroll.PendingScroll()
+	if !switched || !cancelled || v.epoch <= before || v.dialog != nil || dialog.open || dialog.config.text != "" || !pending || x != 60 || y != 0 || len(s.taskServicesUnit.jobs) != 0 {
 		t.Fatal("environment switch retained old request, detail or position", v)
 	}
 	for _, row := range v.visibleRows() {
@@ -310,7 +313,7 @@ func TestTaskServicesDialogInvalidatesWithTaskAndPageScope(t *testing.T) {
 			s.openTaskServiceDialog(v, v.rows[0], taskServicePodsDetail)
 			dialog := v.dialog
 			change(s)
-			tester := ui.NewTester(func(c *ui.Context) { s.renderTaskServiceDialog(c, setTheme(c, false)) }, 1100, 700)
+			tester := ui.NewTester(func() { s.renderTaskServiceDialog(setTheme(false)) }, 1100, 700)
 			if tester.HasText("Pod 明细") || v.dialog != nil || dialog.open {
 				t.Fatal("stale modal remained on screen")
 			}

@@ -1,10 +1,6 @@
 package desktop
 
-import (
-	"strings"
-
-	"github.com/egoist/mygo/ui"
-)
+import "strings"
 
 func skillSourceSnapshotUnavailable(status map[string]any) string {
 	if message := strings.TrimSpace(mapString(status, "error")); message != "" {
@@ -37,14 +33,6 @@ func (s *app) skillSourceFingerprintCurrent(sourceID, fingerprint string) bool {
 		}
 	}
 	return false
-}
-
-// Keep the existing action appearance while making an unavailable source's
-// remote operation unavailable to both pointer and keyboard input.
-func skillSourceAction(c *ui.Context, key, iconName, title string, p palette, enabled bool) bool {
-	clicked := false
-	ui.Box(c).Disabled(!enabled).Children(func() { clicked = action(c, key, iconName, title, p, false) })
-	return enabled && clicked
 }
 
 func skillInstalledOriginText(skill map[string]any) string {

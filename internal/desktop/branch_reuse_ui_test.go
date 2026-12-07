@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/workspace"
 )
@@ -27,13 +28,13 @@ func TestBranchReuseConflictSharedConsumers(t *testing.T) {
 				inputs:   map[string]*string{},
 			}
 			appendState := &taskAppendUIState{conflicts: []workspace.BranchReuseConflict{conflict}}
-			tester := ui.NewTester(func(c *ui.Context) {
-				p := setTheme(c, false)
-				ui.Column(c).Fill().Children(func() {
+			tester := ui.NewTester(func() {
+				p := setTheme(false)
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 					if host == "create" {
-						s.renderTaskCreationBranchReuseDialog(c, p, creationState)
+						s.renderTaskCreationBranchReuseDialog(p, creationState)
 					} else {
-						s.renderTaskAppendConflicts(c, p, appendState)
+						s.renderTaskAppendConflicts(p, appendState)
 					}
 				})
 			}, 720, 600)
@@ -76,7 +77,7 @@ func TestBranchReuseConflictSharedConsumers(t *testing.T) {
 
 func TestBranchReuseConflictFallbackAndOptionalFields(t *testing.T) {
 	conflict := workspace.BranchReuseConflict{Key: workspace.BranchReuseKey{RepositoryID: "fallback-repo", Branch: "feature/fallback", StateFingerprint: "fallback-state"}, ServiceID: "fallback-service"}
-	tester := ui.NewTester(func(c *ui.Context) { renderBranchReuseConflict(c, setTheme(c, true), conflict) }, 640, 300)
+	tester := ui.NewTester(func() { renderBranchReuseConflict(setTheme(true), conflict) }, 640, 300)
 	if !tester.HasText("fallback-service · fallback-repo") || !tester.HasText("分支：feature/fallback") || tester.HasText("本地分支已存在") || tester.HasText("远程分支：") || tester.HasText("Worktree 已锁定") {
 		t.Fatal("fallback names or optional evidence changed")
 	}

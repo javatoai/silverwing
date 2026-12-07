@@ -1,17 +1,20 @@
 package desktop
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	// settingsToolStatusRow keeps status details compact and readable without
+	// making each value look like another card.
+)
 
-// settingsToolStatusRow keeps status details compact and readable without
-// making each value look like another card.
-func settingsToolStatusRow(c *ui.Context, p palette, name, value string, color ui.Color) {
-	ui.Row(c).FillWidth().MinWidth(0).Gap(10).AlignItems(ui.Start).Children(func() {
-		label(c, name, 10, p.muted).Width(112).Shrink(0).Wrap()
-		label(c, value, 11, color).Grow(1).MinWidth(0).Wrap().Selectable()
+func settingsToolStatusRow(p palette, name, value string, color s.Color) {
+	ui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(10), s.Align(s.Start)).Children(func() {
+		label(name, 10, p.muted).Style(s.Width(112), s.NoShrink(true), s.Wrap(true))
+		label(value, 11, color).Style(s.Grow(1), s.MinWidth(0), s.Wrap(true)).Selectable()
 	})
 }
 
-func settingsToolAvailability(status map[string]any, p palette) (string, ui.Color) {
+func settingsToolAvailability(status map[string]any, p palette) (string, s.Color) {
 	installed, checked := status["installed"].(bool)
 	if !checked {
 		return "未检查", p.muted
@@ -22,7 +25,7 @@ func settingsToolAvailability(status map[string]any, p palette) (string, ui.Colo
 	return "不可用", p.amber
 }
 
-func developmentToolStatusLabel(status map[string]any, p palette) (string, ui.Color) {
+func developmentToolStatusLabel(status map[string]any, p palette) (string, s.Color) {
 	exists, checked := status["exists"].(bool)
 	if !checked {
 		return "未检查", p.muted

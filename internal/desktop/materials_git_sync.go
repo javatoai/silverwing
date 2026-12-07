@@ -140,6 +140,7 @@ func (s *app) observeMaterialsGitSync() {
 			if s.materialsUnit.state.materialsGit != state || state.closed || !s.materialsGitScopeCurrent(scope) {
 				return
 			}
+			defer s.refreshDesktop()
 			state.reading, state.status = false, status
 			if err != nil {
 				state.status.Paused, state.status.Error = true, err.Error()
@@ -153,9 +154,6 @@ func (s *app) observeMaterialsGitSync() {
 					delay = time.Duration(state.intervalMinutes) * time.Minute
 				}
 				s.scheduleMaterialsGit(state, delay)
-			}
-			if window != nil {
-				window.Invalidate()
 			}
 		})
 	}()
@@ -185,6 +183,7 @@ func (s *app) scheduleMaterialsGit(state *materialsGitDesktopState, delay time.D
 				return
 			}
 			s.beginMaterialsGitSync(false)
+			s.refreshDesktop()
 		})
 	})
 }
@@ -311,9 +310,7 @@ func (s *app) beginMaterialsGitSync(manual bool) {
 			update(func() {
 				if s.materialsUnit.state.materialsGit == state && state.generation == generation && !state.closed && s.materialsGitScopeCurrent(scope) {
 					state.phase = phase
-					if window != nil {
-						window.Invalidate()
-					}
+					s.refreshDesktop()
 				}
 			})
 		})
@@ -325,11 +322,9 @@ func (s *app) beginMaterialsGitSync(manual bool) {
 			if s.materialsUnit.state.materialsGit != state || state.closed {
 				return
 			}
+			defer s.refreshDesktop()
 			if !s.materialsGitScopeCurrent(scope) {
 				s.observeMaterialsGitSync()
-				if window != nil {
-					window.Invalidate()
-				}
 				return
 			}
 			previousSuccess := state.status.LastSuccess
@@ -356,9 +351,6 @@ func (s *app) beginMaterialsGitSync(manual bool) {
 				if current.MaterialsGitSettings().Enabled && !state.status.Paused {
 					s.scheduleMaterialsGit(state, time.Duration(current.MaterialsGitSettings().IntervalMinutes)*time.Minute)
 				}
-			}
-			if window != nil {
-				window.Invalidate()
 			}
 		})
 	}()

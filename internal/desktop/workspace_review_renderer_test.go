@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"silverwing-go/internal/domain"
@@ -46,13 +47,13 @@ func TestWorkspaceReviewRenderersKeepDividerAndReadingPosition(t *testing.T) {
 		t.Run(fmt.Sprintf("fallback_%v", fallback), func(t *testing.T) {
 			state := reviewRendererTestState(fallback)
 			s := &app{}
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Padding(8).Children(func() { s.renderWorkspaceFilePreview(c, setTheme(c, false), state, state.Preview) })
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(8)).Children(func() { renderWorkspacePreviewFixture(s, setTheme(false), state) })
 			}, 1100, 720)
 			if !fallback && (state.NativeDiff == nil || state.NativeDiff.view.ScrollPosition().Y <= 0) {
 				t.Fatal("native preview did not start at its first changed hunk")
 			}
-			if fallback && (state.DiffRows == nil || state.DiffRows.newScroll.Y <= 0) {
+			if fallback && (state.DiffRows == nil || state.DiffRows.newScroll.Y() <= 0) {
 				t.Fatal("fallback preview did not start at its first changed hunk")
 			}
 			divider, found := tester.Find("Divider")
@@ -60,9 +61,9 @@ func TestWorkspaceReviewRenderersKeepDividerAndReadingPosition(t *testing.T) {
 				t.Fatal("modified file has no draggable divider")
 			}
 			x, y := divider.X+divider.W/2, divider.Y+divider.H/2
-			tester.Press(x, y)
-			tester.Move(x+110, y)
-			tester.Release(x+110, y)
+			tester.PressButton(ui.Point{X: x, Y: y}, 0, 1)
+			tester.MoveTo(ui.Point{X: x + 110, Y: y})
+			tester.ReleaseButton(ui.Point{X: x + 110, Y: y}, 0)
 			tester.Frame()
 			if state.SplitRatio < .55 {
 				t.Fatalf("workspace divider did not retain dragging: %v", state.SplitRatio)
@@ -73,8 +74,7 @@ func TestWorkspaceReviewRenderersKeepDividerAndReadingPosition(t *testing.T) {
 				t.Fatal("workspace divider snapped back after rebuild")
 			}
 			if fallback {
-				state.DiffRows.oldScroll.X, state.DiffRows.newScroll.X, state.DiffRows.lastSharedX = 70, 70, 70
-				state.DiffRows.oldScroll.Y, state.DiffRows.newScroll.Y, state.DiffRows.lastSharedY = 400, 400, 400
+				state.DiffRows.setScroll(70, 400)
 			} else {
 				state.NativeDiff.view.SetScrollPosition(editor.DiffScrollPosition{OldX: 20, NewX: 70, Y: 400})
 			}
@@ -82,14 +82,16 @@ func TestWorkspaceReviewRenderersKeepDividerAndReadingPosition(t *testing.T) {
 			state.resetWorkspaceDiffView()
 			state.DiffRows = nil
 			state.SelectedPath = "second.java"
+			state.publishHistoryView()
 			tester.Frame()
 			state.resetWorkspaceDiffView()
 			state.DiffRows = nil
 			state.SelectedPath = "first.java"
+			state.publishHistoryView()
 			tester.Frame()
 			oldX, newX, restoredY := float32(0), float32(0), float64(0)
 			if fallback {
-				oldX, newX, restoredY = state.DiffRows.oldScroll.X, state.DiffRows.newScroll.X, float64(state.DiffRows.newScroll.Y)
+				oldX, newX, restoredY = state.DiffRows.oldScroll.X(), state.DiffRows.newScroll.X(), float64(state.DiffRows.newScroll.Y())
 			} else {
 				position := state.NativeDiff.view.ScrollPosition()
 				oldX, newX, restoredY = position.OldX, position.NewX, position.Y
@@ -107,8 +109,8 @@ func TestWorkspaceReviewAddedFileUsesOnePaneWithoutLosingSplitRatio(t *testing.T
 	state.Preview.Comparison.OldContent = nil
 	state.SplitRatio = .7
 	s := &app{}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.renderWorkspaceFilePreview(c, setTheme(c, false), state, state.Preview) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { renderWorkspacePreviewFixture(s, setTheme(false), state) })
 	}, 1100, 720)
 	if _, found := tester.Find("Divider"); found {
 		t.Fatal("added file still contains the empty old pane")
@@ -123,9 +125,11 @@ func TestWorkspaceReviewAddedFileUsesOnePaneWithoutLosingSplitRatio(t *testing.T
 	tester.Frame()
 	state.resetWorkspaceDiffView()
 	state.SelectedPath = "other-added.java"
+	state.publishHistoryView()
 	tester.Frame()
 	state.resetWorkspaceDiffView()
 	state.SelectedPath = "first.java"
+	state.publishHistoryView()
 	tester.Frame()
 	if position := state.NativeDiff.view.ScrollPosition(); math.Abs(position.Y-400) > 1 || position.NewX != 35 {
 		t.Fatalf("single-pane file reading position was not restored: %+v", position)
@@ -133,8 +137,23 @@ func TestWorkspaceReviewAddedFileUsesOnePaneWithoutLosingSplitRatio(t *testing.T
 	state.resetWorkspaceDiffView()
 	state.SelectedKind = domain.WorkspaceGitModified
 	state.Preview.Comparison.OldContent = &workspace.WorkspaceFilePreviewContent{Text: "", Origin: workspace.PreviewOriginMainline}
+	state.publishHistoryView()
 	tester.Frame()
 	if _, found := tester.Find("Divider"); !found {
 		t.Fatal("an existing empty file was incorrectly treated as a new file")
 	}
+}
+
+func renderWorkspacePreviewFixture(s *app, p palette, state *workspaceHistoryState) {
+	type selectedPreview struct {
+		path    string
+		kind    domain.WorkspaceGitFileChangeKind
+		payload *workspace.WorkspaceGitFilePreview
+	}
+	ui.DynamicOn(func() selectedPreview {
+		state.historyChanges().Get()
+		return selectedPreview{state.SelectedPath, state.SelectedKind, state.Preview}
+	}, func(selected selectedPreview) {
+		s.renderWorkspaceFilePreview(p, state, selected.payload)
+	})
 }

@@ -9,6 +9,7 @@ import (
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/production"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -40,11 +41,11 @@ func productionTagBuildLabel(stage domain.GenbuStageStatus) string {
 	}
 }
 
-func (s *app) renderProductionTagRecords(c *ui.Context, p palette, v *productionView, b production.Batch) {
+func (s *app) renderProductionTagRecords(p palette, v *productionView, b production.Batch) {
 	if v == nil {
 		return
 	}
-	s.renderProductionBatchTagRecords(c, p, "production", b, func() *production.Batch {
+	s.renderProductionBatchTagRecords(p, "production", b, func() *production.Batch {
 		if !s.productionDisplayedBatchCurrent(v, b) {
 			return nil
 		}
@@ -52,54 +53,65 @@ func (s *app) renderProductionTagRecords(c *ui.Context, p palette, v *production
 	})
 }
 
-func (s *app) renderProductionHistoryTagRecords(c *ui.Context, p palette, d *productionHistoryDialog, b production.Batch) {
-	s.renderProductionBatchTagRecords(c, p, "production-history", b, func() *production.Batch {
+func (s *app) renderProductionHistoryTagRecords(p palette, d *productionHistoryDialog, b production.Batch) {
+	s.renderProductionBatchTagRecords(p, "production-history", b, func() *production.Batch {
 		return s.productionHistoryDetail(d)
 	})
 }
 
-func (s *app) renderProductionBatchTagRecords(c *ui.Context, p palette, key string, b production.Batch, currentBatch func() *production.Batch) {
+func (s *app) renderProductionBatchTagRecords(p palette, key string, b production.Batch, currentBatch func() *production.Batch) {
 	if len(b.Tags) == 0 {
 		return
 	}
-	runtime := s.productionTagRuntimeFor(b, false)
-	ui.Column(c.Key(key + "-tag-records-" + b.ID)).FillWidth().MaxWidth(600).AlignSelf(ui.Start).MinWidth(0).Gap(12).Label("Tag 记录").Children(func() {
+	var runtime *productionTagRuntime
+	if state := s.releaseUnit.state.production; state != nil {
+		visible, history := s.visibleProductionTagBatch(state)
+		if visible != nil && visible.ID == b.ID && s.productionTagRuntimeCurrent(state, state.tagRuntime, visible, history) {
+			runtime = state.tagRuntime
+		}
+	}
+	ui.Column().Key(key+"-tag-records-"+b.ID).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(12)).Label("Tag 记录").Children(func() {
 		for _, tag := range slices.Backward(b.Tags) {
-			s.renderProductionTagRecord(c, p, key, b, tag, currentBatch, runtime.status(tag.Name))
+			s.renderProductionTagRecord(p, key, b, tag, currentBatch, runtime.status(tag.Name))
 		}
 	})
 }
 
-func (s *app) renderProductionBuildRefresh(c *ui.Context, p palette, v *productionView, b production.Batch) {
+func (s *app) renderProductionBuildRefresh(p palette, v *productionView, b production.Batch) {
 	if len(b.Tags) == 0 || v == nil {
 		return
 	}
-	if productionButton(c, "production-refresh-build", "刷新状态", p, false, v.Busy) && s.productionDisplayedBatchCurrent(v, b) {
+	productionButton("production-refresh-build", "刷新状态", p, false, v.Busy).OnClick(s.productionAction(func() {
+		if !(s.productionDisplayedBatchCurrent(v, b)) {
+			return
+		}
+
 		s.productionRequestFor(v, application.Action{Kind: "production.refresh-build", Payload: map[string]any{"batchId": b.ID}}, "")
 		s.productionTagRuntimeFor(b, true)
-	}
+	}))
 }
 
-func (s *app) renderProductionTagRecord(c *ui.Context, p palette, key string, b production.Batch, tag production.Tag, currentBatch func() *production.Batch, runtimeStatus productionCardStatus) {
+func (s *app) renderProductionTagRecord(p palette, key string, b production.Batch, tag production.Tag, currentBatch func() *production.Batch, runtimeStatus productionCardStatus) {
 	text := productionTagRecordText(b, tag)
 	showGenbu := !s.productionGenbuProbeDisabled(b.Target.ServiceID)
-	ui.Column(c.Key(key + "-tag-record-" + b.ID + "-" + tag.Name)).FillWidth().MinWidth(0).Gap(8).Children(func() {
-		ui.Row(c).FillWidth().MinWidth(0).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+	ui.Column().Key(key+"-tag-record-"+b.ID+"-"+tag.Name).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
 			timestamp := "时间未知"
 			if pushed, err := time.Parse(time.RFC3339Nano, tag.PushedAt); err == nil {
 				timestamp = pushed.Local().Format("2006-01-02 15:04")
 			}
-			ui.Box(c).Shrink(0).Label("Tag 推送时间 " + tag.Name).Children(func() {
-				label(c, timestamp, 11, p.muted).NoWrap().Tooltip("Tag 推送时间")
+			ui.Box().Style(style.NoShrink(true), style.MinWidth(0), style.MaxWidth(style.Percent(100))).Label("Tag 推送时间 " + tag.Name).Children(func() {
+				label(timestamp, 11, p.muted).Style(style.Wrap(true)).Tooltip("Tag 推送时间 " + timestamp)
 			})
-			ui.Box(c).MinWidth(0).Label("Tag 服务与版本 " + tag.Name).Children(func() {
-				label(c, text, 14, p.text).FontWeight(550).MinWidth(0).MinHeight(28).Padding(4, 0).Wrap().Selectable()
+			ui.Box().Style(style.NoShrink(true), style.MinWidth(0), style.MaxWidth(style.Percent(100))).Label("Tag 服务与版本 " + tag.Name).Children(func() {
+				label(text, 14, p.text).Style(style.FontWeight(550), style.MinWidth(0), style.MinHeight(28), style.Padding(4, 0), style.Wrap(true)).Selectable().Tooltip(text)
 			})
-			ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-				if showGenbu {
-					ui.Row(c).Shrink(0).AlignItems(ui.Center).Label("Tag 构建状态 " + tag.Name).Children(func() {
-						compactState(c, productionTagBuildLabel(tag.Status.Build), p)
-					})
+			if showGenbu {
+				ui.Row().Style(style.NoShrink(true), style.MinWidth(0), style.MaxWidth(style.Percent(100)), style.Gap(8), style.Wrap(true), style.Align(style.Center)).Children(func() {
+					buildLabel := productionTagBuildLabel(tag.Status.Build)
+					buildBackground, buildForeground := statusBadgeColors(buildLabel, p)
+					productionTagRecordBadge(p, buildLabel, productionTagBuildLabel(domain.GenbuUnknown), buildBackground, buildForeground).
+						Label("Tag 构建状态 " + tag.Name)
 					background, foreground := p.soft, p.muted
 					switch runtimeStatus.State {
 					case "complete":
@@ -107,21 +119,54 @@ func (s *app) renderProductionTagRecord(c *ui.Context, p palette, key string, b 
 					case "warning":
 						background, foreground = p.amberBg, p.amber
 					}
-					ui.Box(c).Shrink(0).Padding(2, 7).Radius(20).Border(1, p.line).Background(background).
-						Label("Tag 生产状态 " + tag.Name).Tooltip(runtimeStatus.Tooltip).Children(func() {
-						label(c, runtimeStatus.Text, 11, foreground).NoWrap()
-					})
-				}
-				if tagRecordAction(c, p, key+"-copy-tag-"+tag.Name, "copy", "复制", false).Label("复制 Tag 记录 "+tag.Name).Tooltip("复制 "+text).Clicked() && productionTagRecordCurrent(currentBatch(), b, tag) {
-					s.copyTextToClipboard(c.Services(), text, "Tag 记录已复制")
-				}
-				if showGenbu && tagRecordAction(c, p, key+"-build-log-"+tag.Name, "terminal", "构建日志", b.Target.GenbuService == "").Clicked() {
-					s.openProductionBuildLog(b, tag, currentBatch)
-				}
-			})
+					productionTagRecordBadge(p, runtimeStatus.Text, "生产状态未知", background, foreground).
+						Label("Tag 生产状态 " + tag.Name).Tooltip(runtimeStatus.Tooltip)
+				})
+			}
+			s.renderProductionTagRecordActions(p, key, b, tag, currentBatch, showGenbu)
 		})
 		if showGenbu && tag.Status.FailureReason != nil {
-			label(c, *tag.Status.FailureReason, 11, p.amber).Wrap()
+			label(*tag.Status.FailureReason, 11, p.amber).Style(style.Wrap(true))
 		}
 	})
+}
+
+func (s *app) renderProductionTagRecordActions(p palette, key string, b production.Batch, tag production.Tag, currentBatch func() *production.Batch, showGenbu bool) {
+	c := ui.Current()
+	text := productionTagRecordText(b, tag)
+	tagRecordAction(p, key+"-copy-tag-"+tag.Name, "copy", "复制", false).Label("复制 Tag 记录 " + tag.Name).
+		Tooltip("复制 " + text).OnClick(func() {
+		if productionTagRecordCurrent(currentBatch(), b, tag) {
+			s.copyTextToClipboard(c, text, "Tag 记录已复制")
+		}
+	})
+	if !showGenbu {
+		return
+	}
+	tagRecordAction(p, key+"-build-log-"+tag.Name, "terminal", "构建日志", b.Target.GenbuService == "").
+		Description("查看 Tag " + tag.Name + " 的构建日志").OnClick(s.productionAction(func() {
+		s.openProductionBuildLog(b, tag, currentBatch)
+	}))
+	if key == "production" {
+		v := s.productionView()
+		if s.productionTagRebuildAvailable(v, b) {
+			tagRecordAction(p, key+"-rebuild-tag-"+tag.Name, "refresh", productionTagRebuildLabel, v.Busy || !tag.CanRebuild()).
+				Description("重新构建 Tag " + tag.Name).OnClick(s.productionAction(func() {
+				s.confirmProductionTagRebuild(v, b, tag)
+			}))
+		}
+	}
+}
+
+func productionTagRecordBadge(p palette, text, longest string, background, foreground style.Color) ui.Element {
+	// Reserve space for the longest status before a query completes.
+	const fontSize = 11
+	const horizontalPadding = 7
+	const border = 1
+	width := ui.ShapeText(longest, style.FontSize(fontSize), 0).Width
+	badge := ui.Box().Style(style.NoShrink(true), style.Width(width+2*(horizontalPadding+border)), style.Padding(2, horizontalPadding), style.Radius(20), style.BorderWidth(border), style.BorderColor(p.line), style.Background(background), style.Align(style.Center), style.Justify(style.Center))
+	badge.Children(func() {
+		label(text, fontSize, foreground).Style(style.NoWrap(true))
+	})
+	return badge
 }

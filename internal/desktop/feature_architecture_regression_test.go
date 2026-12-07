@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	codeeditor "github.com/egoist/mygo/ui/editor"
 	"silverwing-go/internal/application"
@@ -435,8 +436,8 @@ func TestFeatureArchitectureSnapshotPermissionsDriveMaterialsForms(t *testing.T)
 			for _, directory := range []string{owned, temporary, peer} {
 				s.materialsUnit.state.documents = append(s.materialsUnit.state.documents, application.Document{Name: filepath.Base(directory), Path: directory, Kind: "directory"})
 			}
-			tester := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Fill().Children(func() { s.documentTree(c, setTheme(c, false), 300) })
+			tester := ui.NewTester(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.documentTree(setTheme(false), 300) })
 			}, 340, 440)
 			if !tester.HasText("只读") {
 				t.Fatal("snapshot read-only permissions were not visible in the tree")

@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -250,7 +252,7 @@ func (s *app) requestTaskRequirementMetadata(item task, force bool) {
 		}
 		s.setTaskRequirementMetadata(item.id, taskRequirementMetadataState{URL: url, Status: requirementMetadataNotLoaded})
 		if (cancel != nil || changed) && s.win != nil {
-			s.win.Invalidate()
+			s.refreshRequirementDesktop()
 		}
 		return
 	}
@@ -280,8 +282,9 @@ func (s *app) requestTaskRequirementMetadata(item task, force bool) {
 	retained := requirementMetadataForRefresh(previous, exists && previous.URL == url)
 	retained.URL, retained.Status, retained.Error = url, requirementMetadataLoading, ""
 	s.setTaskRequirementMetadata(item.id, retained)
-	s.win.Invalidate()
+	s.refreshRequirementDesktop()
 	payload := s.bindRequirementAccount(map[string]any{"force": force})
+	win := s.win
 
 	go func() {
 		var result application.ActionResult
@@ -291,10 +294,10 @@ func (s *app) requestTaskRequirementMetadata(item task, force bool) {
 				Payload: payload})
 			s.releaseBackend()
 		}
-		if s.win == nil || s.win.IsDestroyed() {
+		if win.IsDestroyed() {
 			return
 		}
-		s.win.Update(func() {
+		s.postDesktop(win, func() {
 			if s.requirementUnit.state.taskRequirementMetadataGeneration[item.id] != generation {
 				return
 			}
@@ -374,7 +377,7 @@ func (s *app) cancelTaskRequirementMetadata(taskID string) {
 		s.setTaskRequirementMetadata(taskID, taskRequirementMetadataState{URL: state.URL, Status: requirementMetadataNotLoaded})
 	}
 	if s.win != nil {
-		s.win.Invalidate()
+		s.refreshRequirementDesktop()
 	}
 }
 
@@ -393,11 +396,16 @@ func (s *app) taskRequirementMetadataFor(item task) taskRequirementMetadataState
 	return state
 }
 
-func (s *app) renderTaskRequirementMetadata(c *ui.Context, p palette, item task) {
+func (s *app) renderTaskRequirementMetadata(p palette, item task) {
+	c := ui.Current()
 	if strings.TrimSpace(item.requirementURL) == "" {
 		return
 	}
-	state := s.taskRequirementMetadataFor(item)
+	read := s.requirementMetadataPresentation(item)
+	ui.Dynamic(func() { s.mountTaskRequirementMetadata(c, p, read()) })
+}
+
+func (s *app) mountTaskRequirementMetadata(c *ui.Context, p palette, state taskRequirementMetadataState) {
 	hasMetadata := requirementMetadataHasValues(state.Metadata)
 	title := ""
 	copyTitle := ""
@@ -423,29 +431,34 @@ func (s *app) renderTaskRequirementMetadata(c *ui.Context, p palette, item task)
 		if state.Error != "" {
 			tip += "\n刷新失败：" + state.Error
 		}
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			button := ui.ButtonBase(c.Key("copy-task-requirement-title")).Grow(1).Shrink(1).MinWidth(0).Justify(ui.Start).
+		ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
+			button := ui.ButtonBase().Key("copy-task-requirement-title").Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Justify(style.Start)).
 				Label("复制需求名称").Tooltip(tip).FocusRing(true).Disabled(!canCopy)
-			button.Children(func() { label(c, title, 14, color).FontWeight(500).Grow(1).SingleLine() })
-			if button.Clicked() && canCopy {
-				s.copyTextToClipboard(c.Services(), copyTitle, "已复制需求名称")
-			}
+			button.Children(func() { label(title, 14, color).Style(style.FontWeight(500), style.Grow(1), style.SingleLine(true)) })
+			button.OnClick(func() {
+				s.copyTextToClipboard(c, copyTitle, "已复制需求名称")
+				s.refreshRequirementDesktop()
+			})
 		})
 	}
 }
 
-func (s *app) renderTaskRequirementParticipants(c *ui.Context, p palette, item task) {
+func (s *app) renderTaskRequirementParticipants(p palette, item task) {
 	if strings.TrimSpace(item.requirementURL) == "" {
 		return
 	}
-	metadata := s.taskRequirementMetadataFor(item).Metadata
+	read := s.requirementMetadataPresentation(item)
+	ui.Dynamic(func() { renderTaskRequirementMetadataParticipants(p, read().Metadata) })
+}
+
+func renderTaskRequirementMetadataParticipants(p palette, metadata requirementMetadata) {
 	participants := metadata.Participants
 	var developers []domain.RequirementPerson
 	if metadata.WorkItem != nil {
 		developers = metadata.WorkItem.Developers
 		participants.QCOwners, participants.ProductManagers = metadata.WorkItem.QCOwners, metadata.WorkItem.ProductManagers
 	}
-	renderRequirementRoleBadges(c, p, developers, participants.QCOwners, participants.ProductManagers)
+	renderRequirementRoleBadges(p, developers, participants.QCOwners, participants.ProductManagers)
 }
 
 func requirementPeopleSummary(role string, people []domain.RequirementPerson) string {
@@ -459,148 +472,159 @@ func requirementPeopleSummary(role string, people []domain.RequirementPerson) st
 	return role + "：" + strings.Join(names, "、")
 }
 
-func (s *app) renderRequirementMetadataSummary(c *ui.Context, p palette, item application.Requirement) {
-	renderRequirementRoleBadges(c, p, item.WorkItem.Developers, item.WorkItem.QCOwners, item.WorkItem.ProductManagers)
+func (s *app) renderRequirementMetadataSummary(p palette, item application.Requirement) {
+	renderRequirementRoleBadges(p, item.WorkItem.Developers, item.WorkItem.QCOwners, item.WorkItem.ProductManagers)
 }
 
-func (s *app) replicaRequirements(c *ui.Context, p palette) {
-	s.observeRequirementListIdentity()
-	if !s.loading && !s.requirementUnit.state.requirementsRequested && len(s.readConfigArray("meegleProjects")) > 0 {
-		s.requestRequirements("", false)
-	}
-	width, _ := c.Size()
-	focused := width < 800
-	if s.loading {
-		s.renderRequirementLoadingShell(c, p)
-		return
-	}
-	if focused && s.requirementUnit.state.requirementsFocusedDetail && len(s.requirementUnit.state.requirements) > 0 {
-		selected := s.requirementUnit.state.selectedRequirement
-		if selected < 0 || selected >= len(s.requirementUnit.state.requirements) {
-			selected = 0
+func (s *app) replicaRequirements(p palette) {
+	c := ui.Current()
+	view := s.requirementPagePresentation()
+	ui.Watch(func() bool {
+		list := view.list.Get()
+		return !list.loadingApp && list.configured
+	}, func(ready, _ bool) {
+		if ready && s.page == "requirements" && !s.requirementUnit.state.requirementsRequested {
+			c.Post(func() {
+				if s.page == "requirements" && !s.requirementUnit.state.requirementsRequested {
+					s.requestRequirements("", false)
+					s.refreshRequirementDesktop()
+				}
+			})
 		}
-		ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Padding(8).Gap(8).Background(p.bg).Children(func() {
-			if iconButton(c, "requirements-back-to-list", "chevron-left", "返回需求列表", p).Clicked() {
-				s.requirementUnit.state.requirementsFocusedDetail = false
+	})
+	ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(8), style.Background(p.bg)).Children(func() {
+		ui.DynamicOn(func() struct {
+			loading, configured, narrow, detail bool
+		} {
+			list := view.list.Get()
+			narrow := c.Size().Get().Width < 800
+			return struct {
+				loading, configured, narrow, detail bool
+			}{list.loadingApp, list.configured, narrow, narrow && list.focusedDetail && view.selected.Get() != ""}
+		}, func(state struct{ loading, configured, narrow, detail bool }) {
+			switch {
+			case state.loading:
+				s.renderRequirementLoadingShell(p, view, state.narrow, state.detail)
+			case !state.configured:
+				s.renderRequirementSettingsLink(p)
+			case state.detail:
+				s.renderRequirementBackToList(p)
+				s.renderSelectedRequirement(p, view)
+			case state.narrow:
+				s.requirementList(p, true)
+			default:
+				ui.Split(view.splitWidth, func() { s.requirementList(p, false) }, func() {
+					s.renderSelectedRequirement(p, view)
+				}).Key("requirements-list-detail-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0))
 			}
-			s.requirementDetail(c, p, s.requirementUnit.state.requirements[selected])
 		})
-		return
+	})
+}
+
+func (s *app) renderRequirementSettingsLink(p palette) {
+	ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(24), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(16)).Children(func() {
+		icon("requirements", 24, p.muted)
+		label("尚未配置 Meegle 项目", 15, p.text).Style(style.FontWeight(600))
+		label("先在 Meegle CLI 设置中选择要展示的项目。", 12, p.muted)
+		actionButton("requirements-open-meegle-settings", "settings", "前往 Meegle CLI 设置", p, false).OnClick(s.openMeegleSettings)
+	})
+}
+
+func (s *app) renderRequirementBackToList(p palette) {
+	iconButton("requirements-back-to-list", "chevron-left", "返回需求列表", p).OnClick(func() {
+		s.requirementUnit.state.requirementsFocusedDetail = false
+		s.refreshRequirementDesktop()
+	})
+}
+
+func (s *app) renderSelectedRequirement(p palette, view *requirementPagePresentation) {
+	type selection struct {
+		key              string
+		readerGeneration uint64
 	}
-	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Padding(8).Background(p.bg).Children(func() {
-		if len(s.readConfigArray("meegleProjects")) == 0 {
-			ui.Column(c).Grow(1).Center().Gap(10).Padding(24).Background(p.surface).Border(1, p.line).Radius(16).Children(func() {
-				icon(c, "requirements", 24, p.muted)
-				label(c, "尚未配置 Meegle 项目", 15, p.text).FontWeight(600)
-				label(c, "先在 Meegle CLI 设置中选择要展示的项目。", 12, p.muted)
-				if action(c, "requirements-open-meegle-settings", "settings", "前往 Meegle CLI 设置", p, false) {
-					s.openMeegleSettings()
-				}
-			})
+	ui.DynamicOn(func() selection {
+		return selection{view.selected.Get(), view.list.Get().readerGeneration}
+	}, func(current selection) {
+		if current.key != "" {
+			s.mountRequirementDetail(p, view.detail.Peek, view.detail.Get)
 			return
 		}
-		if focused {
-			s.requirementList(c, p, true)
-			return
-		}
-		ui.Split(c.Key("requirements-list-detail-split"), &s.requirementUnit.state.requirementWidth, func() {
-			s.requirementList(c, p, false)
-		}, func() {
-			ui.Box(c).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-				if len(s.requirementUnit.state.requirements) == 0 {
-					if s.requirementUnit.state.requirementsLoading {
-						s.renderRequirementDetailSkeleton(c, p)
-					} else if !s.requirementUnit.state.requirementsLoaded {
-						ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Center().Background(p.surface).Border(1, p.line).Radius(14).Children(func() {
-							label(c, "正在读取所选 Sprint…", 13, p.muted)
-						})
-					} else {
-						ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Center().Background(p.surface).Border(1, p.line).Radius(14).Children(func() {
-							if len(s.requirementUnit.state.requirementsSprints) == 0 && len(s.requirementUnit.state.requirementsFailures) == 0 {
-								label(c, "没有进行中或未开始的可选 Sprint", 13, p.muted)
-							} else {
-								label(c, "该 Sprint 中没有我参与的工作项", 13, p.muted)
-							}
-						})
-					}
-				} else {
-					selected := s.requirementUnit.state.selectedRequirement
-					if selected < 0 || selected >= len(s.requirementUnit.state.requirements) {
-						selected = 0
-					}
-					s.requirementDetail(c, p, s.requirementUnit.state.requirements[selected])
-				}
-			})
-		}).Fill().MinWidth(0).MinHeight(0)
-	})
-}
-
-func (s *app) renderRequirementLoadingShell(c *ui.Context, p palette) {
-	width, _ := c.Size()
-	focused := width < 800
-	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Padding(8).Background(p.bg).Children(func() {
-		if focused {
-			if s.requirementUnit.state.requirementsFocusedDetail {
-				ui.Row(c).Height(34).Children(func() {
-					if iconButton(c, "requirements-back-to-list", "chevron-left", "返回需求列表", p).Clicked() {
-						s.requirementUnit.state.requirementsFocusedDetail = false
-					}
-				})
-				s.renderRequirementDetailSkeleton(c, p)
-			} else {
-				ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Padding(10).Gap(10).Background(p.surface).Border(1, p.line).Radius(14).Children(func() {
-					ui.Row(c).Height(34).Gap(8).Children(func() {
-						ui.Box(c).Grow(1).Height(34).Radius(9).Background(p.soft)
-						ui.Box(c).Width(34).Height(34).Radius(9).Background(p.soft)
-					})
-					s.renderRequirementListSkeleton(c, p, 6)
-				})
+		ui.DynamicOn(func() bool { return view.list.Get().loading }, func(loading bool) {
+			if loading {
+				s.renderRequirementDetailSkeleton(p)
+				return
 			}
-			return
-		}
-		ui.Split(c.Key("requirements-loading-split"), &s.requirementUnit.state.requirementWidth, func() {
-			ui.Column(c).FillWidth().FillHeight().MinWidth(0).MinHeight(0).Padding(10).Gap(10).Background(p.surface).Border(1, p.line).Radius(14).Children(func() {
-				ui.Row(c).Height(34).Gap(8).Children(func() {
-					ui.Box(c).Grow(1).Height(34).Radius(9).Background(p.soft)
-					ui.Box(c).Width(34).Height(34).Radius(9).Background(p.soft)
-				})
-				s.renderRequirementListSkeleton(c, p, 5)
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Align(style.Center), style.Justify(style.Center), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(14)).Children(func() {
+				requirementText(func() string {
+					list := view.list.Get()
+					if !list.loaded {
+						return "正在读取所选 Sprint…"
+					}
+					if list.sprintCount == 0 && len(list.failures) == 0 {
+						return "没有进行中或未开始的可选 Sprint"
+					}
+					return "该 Sprint 中没有我参与的工作项"
+				}, 13, p.muted)
 			})
-		}, func() { s.renderRequirementDetailSkeleton(c, p) }).Fill().MinWidth(0).MinHeight(0)
+		})
 	})
 }
 
-func (s *app) renderRequirementListSkeleton(c *ui.Context, p palette, count int) {
-	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Gap(9).Children(func() {
+func (s *app) renderRequirementLoadingShell(p palette, view *requirementPagePresentation, narrow, detail bool) {
+	list := func(cards int) {
+		ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Padding(10), style.Gap(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(14)).Children(func() {
+			ui.Row().Style(style.Height(34), style.Gap(8)).Children(func() {
+				ui.Box().Style(style.Grow(1), style.Height(34), style.Radius(9), style.Background(p.soft))
+				ui.Box().Style(style.Width(34), style.Height(34), style.Radius(9), style.Background(p.soft))
+			})
+			s.renderRequirementListSkeleton(p, cards)
+		})
+	}
+	switch {
+	case narrow && detail:
+		ui.Row().Style(style.Height(34)).Children(func() { s.renderRequirementBackToList(p) })
+		s.renderRequirementDetailSkeleton(p)
+	case narrow:
+		list(6)
+	default:
+		ui.Split(view.splitWidth, func() { list(5) }, func() {
+			s.renderRequirementDetailSkeleton(p)
+		}).Key("requirements-loading-split").Style(style.Width(style.Fill), style.Height(style.Fill), style.MinWidth(0), style.MinHeight(0))
+	}
+}
+
+func (s *app) renderRequirementListSkeleton(p palette, count int) {
+	ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Gap(9)).Children(func() {
 		for index := 0; index < count; index++ {
 			lineWidth := float32(130 + index%3*34)
-			ui.Column(c).FillWidth().Padding(12).Gap(9).Background(p.surface).Border(1, p.line).Radius(11).Children(func() {
-				ui.Box(c).Width(lineWidth).Height(12).Radius(6).Background(p.soft)
-				ui.Box(c).FillWidth().Height(9).Radius(5).Background(p.soft)
-				ui.Box(c).Width(108).Height(9).Radius(5).Background(p.soft)
+			ui.Column().Style(style.Width(style.Fill), style.Padding(12), style.Gap(9), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(11)).Children(func() {
+				ui.Box().Style(style.Width(lineWidth), style.Height(12), style.Radius(6), style.Background(p.soft))
+				ui.Box().Style(style.Width(style.Fill), style.Height(9), style.Radius(5), style.Background(p.soft))
+				ui.Box().Style(style.Width(108), style.Height(9), style.Radius(5), style.Background(p.soft))
 			})
 		}
 	})
 }
 
-func (s *app) renderRequirementDetailSkeleton(c *ui.Context, p palette) {
-	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Padding(18).Gap(14).Background(p.surface).Border(1, p.line).Radius(14).Children(func() {
-		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Box(c).Width(260).Height(20).Radius(7).Background(p.soft)
-			ui.Spacer(c)
-			ui.Box(c).Width(72).Height(24).Radius(12).Background(p.soft)
+func (s *app) renderRequirementDetailSkeleton(p palette) {
+	ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(18), style.Gap(14), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(14)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Width(260), style.Height(20), style.Radius(7), style.Background(p.soft))
+			ui.Spacer()
+			ui.Box().Style(style.Width(72), style.Height(24), style.Radius(12), style.Background(p.soft))
 		})
-		ui.Box(c).Width(360).Height(10).Radius(5).Background(p.soft)
-		ui.Box(c).FillWidth().Height(1).Background(p.line)
-		ui.Box(c).Width(220).Height(12).Radius(6).Background(p.soft)
-		ui.Box(c).FillWidth().Height(10).Radius(5).Background(p.soft)
-		ui.Box(c).Width(92).Height(10).Radius(5).Background(p.soft)
-		ui.Box(c).FillWidth().Grow(1).MinHeight(130).Radius(10).Background(p.soft)
+		ui.Box().Style(style.Width(360), style.Height(10), style.Radius(5), style.Background(p.soft))
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(p.line))
+		ui.Box().Style(style.Width(220), style.Height(12), style.Radius(6), style.Background(p.soft))
+		ui.Box().Style(style.Width(style.Fill), style.Height(10), style.Radius(5), style.Background(p.soft))
+		ui.Box().Style(style.Width(92), style.Height(10), style.Radius(5), style.Background(p.soft))
+		ui.Box().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(130), style.Radius(10), style.Background(p.soft))
 	})
 }
 
 func (s *app) openMeegleSettings() {
-	s.page, s.settingsUnit.state.settingsTab, s.settingsUnit.state.settingsPage, s.settingsUnit.state.settingsLoaded = "settings", "工具与连接", "cli-meegle", ""
+	s.page, s.settingsUnit.state.settingsTab, s.settingsUnit.state.settingsPage, s.settingsUnit.state.settingsLoaded = "settings", cliSettingsSection, "cli-meegle", ""
+	s.refreshRequirementDesktop()
 }
 
 func (s *app) selectedRequirementSprint() requirementSprint {
@@ -622,213 +646,342 @@ func (s *app) requirementSprintLabel(sprint requirementSprint) string {
 	return firstNonEmpty(sprint.Title, sprint.ID) + " · " + firstNonEmpty(sprint.Status, sprint.ProjectName)
 }
 
-func (s *app) requirementFailurePanel(c *ui.Context, p palette, failures []string, requestError bool) {
-	ui.Column(c).FillWidth().Padding(10, 12).Gap(6).Background(p.amberBg).Border(1, p.amber).Radius(10).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			icon(c, "warning", 16, p.amber)
-			label(c, "部分需求查询未完成", 12, p.amber).FontWeight(600).Grow(1)
+func (s *app) requirementFailurePanel(p palette, failures []string, requestError bool) {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(6), style.Background(p.amberBg), style.BorderWidth(1), style.BorderColor(p.amber), style.Radius(10)).Children(func() {
+		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+			icon("warning", 16, p.amber)
+			label("部分需求查询未完成", 12, p.amber).Style(style.FontWeight(600), style.Grow(1))
 			if s.requirementUnit.state.requirementsCompletedQueries > 0 {
-				label(c, fmt.Sprintf("已完成 %d 项查询", s.requirementUnit.state.requirementsCompletedQueries), 11, p.muted)
+				label(fmt.Sprintf("已完成 %d 项查询", s.requirementUnit.state.requirementsCompletedQueries), 11, p.muted)
 			}
-			if !s.requirementUnit.state.requirementsLoading && iconButton(c, "requirements-retry-failures", "refresh", "重试需求查询", p).Clicked() {
-				s.refreshRequirementListWithProgress(s.requirementUnit.state.requirementsSelectedSprintKey)
+			if !s.requirementUnit.state.requirementsLoading {
+				iconButton("requirements-retry-failures", "refresh", "重试需求查询", p).OnClick(func() {
+					s.refreshRequirementListWithProgress(s.requirementUnit.state.requirementsSelectedSprintKey)
+					s.refreshRequirementDesktop()
+				})
 			}
 		})
 		for _, failure := range failures {
 			if strings.TrimSpace(failure) != "" {
-				label(c, failure, 12, p.text).Wrap()
+				label(failure, 12, p.text).Style(style.Wrap(true))
 			}
 		}
-		if action(c, "requirements-open-meegle-settings", "settings", "Meegle 设置", p, false) {
-			s.openMeegleSettings()
-		}
+		actionButton("requirements-open-meegle-settings", "settings", "Meegle 设置", p, false).OnClick(s.openMeegleSettings)
 		if requestError && s.requirementUnit.state.requirementsLoadError == "" {
-			label(c, "查询失败；已有内容已保留。", 11, p.muted)
+			label("查询失败；已有内容已保留。", 11, p.muted)
 		}
 	})
 }
 
-func (s *app) requirementList(c *ui.Context, p palette, focused bool) {
-	list := ui.Column(c).Grow(1).FillWidth().MinWidth(0).MinHeight(0).Gap(8).Padding(10).Background(p.surface).Border(1, p.line).Radius(14)
-	list.Children(func() {
-		ui.Row(c).Height(36).Gap(6).AlignItems(ui.Center).Children(func() {
-			button := ui.ButtonBase(c.Key("requirements-sprint-picker")).Row().Grow(1).MinWidth(0).Height(34).Padding(0, 9).Gap(6).Radius(9).Border(1, p.line).Background(p.surface).Label("选择 Sprint")
-			button.Children(func() {
-				icon(c, "calendar", 15, p.blue)
-				label(c, s.requirementSprintLabel(s.selectedRequirementSprint()), 11, p.text).Grow(1).SingleLine().Tooltip(s.requirementSprintLabel(s.selectedRequirementSprint()))
-				icon(c, "chevron-down", 13, p.muted)
-			})
-			button.Disabled(len(s.requirementSprintCatalog()) == 0)
-			button.Menu(func(menu *ui.Menu) {
-				for _, option := range s.requirementSprintCatalog() {
-					text := firstNonEmpty(option.Title, option.ID) + " · " + firstNonEmpty(option.ProjectName, option.ProjectKey) + " · " + option.Status
-					if menu.Item(text).Checked(option.key() == s.requirementUnit.state.requirementsSelectedSprintKey).Chosen() {
-						s.requestRequirements(option.key(), false)
-					}
-				}
-			})
-			refreshLabel := "刷新当前 Sprint"
-			if s.requirementUnit.state.requirementsSelectedSprintKey == "" {
-				refreshLabel = "刷新 Sprint 列表"
-			}
-			progress := s.requirementUnit.state.requirementListProgress
-			viewProgress := s.requirementListProgressCurrent(progress) && progress.running
-			if viewProgress {
-				refreshLabel = "查看刷新进度"
-			}
-			if iconButtonDisabled(c, "refresh-requirements", "refresh", refreshLabel, p, s.requirementUnit.state.requirementsLoading && !viewProgress).Clicked() {
-				s.refreshRequirementListWithProgress(s.requirementUnit.state.requirementsSelectedSprintKey)
+func (s *app) requirementList(p palette, focused bool) {
+	view := s.requirementPagePresentation()
+	ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.MinWidth(0), style.MinHeight(0), style.Gap(8), style.Padding(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(14)).Children(func() {
+		s.renderRequirementListToolbar(p, view)
+		ui.Dynamic(func() {
+			list := view.list.Get()
+			if list.loadError != "" {
+				s.requirementFailurePanel(p, []string{list.loadError}, true)
+			} else if len(list.failures) > 0 {
+				s.requirementFailurePanel(p, list.failures, false)
 			}
 		})
-		if s.requirementUnit.state.requirementsLoadError != "" {
-			s.requirementFailurePanel(c, p, []string{s.requirementUnit.state.requirementsLoadError}, true)
-		} else if len(s.requirementUnit.state.requirementsFailures) > 0 {
-			s.requirementFailurePanel(c, p, s.requirementUnit.state.requirementsFailures, false)
-		}
-		if s.requirementUnit.state.requirementsSelectedSprintKey == "" && len(s.requirementUnit.state.requirementsSprints) > 0 {
-			ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
-				label(c, "请选择要查看的 Sprint", 12, p.muted)
+		ui.Show(func() bool { return view.selected.Get() != "" }, func() {
+			s.renderRequirementGroups(p, view, focused)
+		}, func() {
+			ui.Dynamic(func() {
+				list := view.list.Get()
+				if list.loading && (list.sprintKey != "" || list.sprintCount == 0) {
+					s.renderRequirementListSkeleton(p, 5)
+					return
+				}
+				message := "该 Sprint 中没有我参与的工作项"
+				switch {
+				case list.sprintKey == "" && list.sprintCount > 0:
+					message = "请选择要查看的 Sprint"
+				case list.sprintCount == 0 && list.loadError == "":
+					message = "没有进行中或未开始的可选 Sprint"
+				}
+				ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(8)).Children(func() {
+					label(message, 12, p.muted)
+				})
 			})
-			return
-		}
-		if len(s.requirementUnit.state.requirements) == 0 {
-			if s.requirementUnit.state.requirementsLoading {
-				s.renderRequirementListSkeleton(c, p, 5)
-			} else {
-				ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
-					if len(s.requirementUnit.state.requirementsSprints) == 0 && s.requirementUnit.state.requirementsLoadError == "" {
-						label(c, "没有进行中或未开始的可选 Sprint", 12, p.muted)
-					} else {
-						label(c, "该 Sprint 中没有我参与的工作项", 12, p.muted)
-					}
+		})
+	})
+}
+
+func (s *app) renderRequirementListToolbar(p palette, view *requirementPagePresentation) {
+	ui.Row().Style(style.Height(36), style.Gap(6), style.Align(style.Center)).Children(func() {
+		sprintLabel := func() string { return view.list.Get().sprintLabel }
+		button := ui.ButtonBase().Key("requirements-sprint-picker").
+			Style(style.Direction(style.Horizontal), style.Grow(1), style.MinWidth(0), style.Height(34), style.Padding(0, 9), style.Gap(6), style.Radius(9), style.BorderWidth(1), style.BorderColor(p.line), style.Background(p.surface)).
+			Label("选择 Sprint").Disabled(func() bool { return view.list.Get().optionCount == 0 })
+		button.Children(func() {
+			icon("calendar", 15, p.blue)
+			requirementText(sprintLabel, 11, p.text).Style(style.Grow(1), style.SingleLine(true)).Tooltip(sprintLabel)
+			icon("chevron-down", 13, p.muted)
+		})
+		button.Menu(func(menu *ui.Menu) {
+			for _, option := range s.requirementSprintCatalog() {
+				text := firstNonEmpty(option.Title, option.ID) + " · " + firstNonEmpty(option.ProjectName, option.ProjectKey) + " · " + option.Status
+				menu.Item(text).Checked(option.key() == s.requirementUnit.state.requirementsSelectedSprintKey).OnClick(func() {
+					s.requestRequirements(option.key(), false)
+					s.refreshRequirementDesktop()
 				})
 			}
-			return
+		})
+		refreshLabel := func() string {
+			list := view.list.Get()
+			if list.refreshRunning {
+				return "查看刷新进度"
+			}
+			if list.sprintKey == "" {
+				return "刷新 Sprint 列表"
+			}
+			return "刷新当前 Sprint"
 		}
-		groups := groupRequirementList(s.requirementUnit.state.requirements)
-		const listPadding = 1
-		scroll := ui.Scroll(c.Key("requirement-list-scroll")).Grow(1).MinHeight(0).FillWidth().
-			Padding(listPadding).Label("Sprint 需求列表")
-		contentMinHeight := float32(0)
-		if groups[len(groups)-1].key == "end" {
-			// Scroll gives its content unbounded height. Use the measured viewport as
-			// a minimum so the End group's auto margin consumes only spare room.
-			viewportHeight := scroll.LayoutBounds().H
-			contentMinHeight = max(0, viewportHeight-2*listPadding)
-			scroll.Draw(func(painter *ui.Painter, rect ui.Rect) {
-				if rect.H != viewportHeight {
-					painter.AnimationFrame()
+		iconButton("refresh-requirements", "refresh", "刷新当前 Sprint", p).
+			Style(style.NoShrink(true)).Label(refreshLabel).Tooltip(refreshLabel).
+			Disabled(func() bool {
+				list := view.list.Get()
+				return list.loading && !list.refreshRunning
+			}).OnClick(func() {
+			s.refreshRequirementListWithProgress(s.requirementUnit.state.requirementsSelectedSprintKey)
+			s.refreshRequirementDesktop()
+		})
+		ui.Show(func() bool { return view.list.Get().namingAvailable }, func() {
+			iconButton("requirements-naming-status", "clock", "查看 AI 命名预热状态", p).
+				Style(style.NoShrink(true), style.FocusVisible(style.BorderWidth(2), style.BorderColor(p.blue))).
+				OnClick(func() {
+					s.openRequirementNamingStatus()
+					s.refreshRequirementDesktop()
+				})
+		})
+	})
+}
+
+func (s *app) renderRequirementGroups(p palette, view *requirementPagePresentation, focused bool) {
+	const padding = 1
+	scroll := ui.ScrollView().Key("requirement-list-scroll").TrackScroll(view.listScroll).
+		Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill), style.Padding(padding)).Label("Sprint 需求列表")
+	size := scroll.Size()
+	scroll.Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.MinHeight(func() style.Length {
+			groups := view.groups.Get()
+			if len(groups) == 0 || groups[len(groups)-1].key != "end" {
+				return style.Px(0)
+			}
+			return style.Px(max(0, size.Get().Height-2*padding))
+		}), style.Gap(4)).Children(func() {
+			ui.ForStore(view.groups, func(group requirementListGroup) string { return group.key }, func(group *ui.Store[requirementListGroup]) {
+				key := group.Peek().key
+				section := ui.Column().Key("requirement-section-"+key).Style(style.Width(style.Fill), style.Gap(4))
+				if key == "end" {
+					section.Style(style.Margin(style.AutoMargin, 0, 0, 0))
 				}
-			})
-		}
-		scroll.Children(func() {
-			ui.Column(c).FillWidth().MinHeight(contentMinHeight).Gap(4).Children(func() {
-				for _, group := range groups {
-					section := ui.Column(c.Key("requirement-section-" + group.key)).FillWidth().Gap(4)
-					if group.key == "end" {
-						section.Margin(ui.Auto, 0, 0, 0)
-					}
-					section.Children(func() {
-						requirementGroupHeader(c, p, group)
-						for _, item := range group.items {
-							s.requirementListItem(c, p, item, focused)
-						}
+				section.Children(func() {
+					requirementGroupHeader(p, group)
+					ui.ForStore(func() []application.Requirement { return group.Get().items }, requirementKey, func(row *ui.Store[application.Requirement]) {
+						s.mountRequirementListItem(p, view, requirementKey(row.Peek()), row.Get, focused)
 					})
-				}
+				})
 			})
 		})
 	})
 }
 
-func (s *app) requirementListItem(c *ui.Context, p palette, item application.Requirement, focused bool) {
-	index := -1
-	for i, candidate := range s.requirementUnit.state.requirements {
-		if requirementKey(candidate) == requirementKey(item) {
-			index = i
-			break
+func (s *app) requirementListItem(p palette, item application.Requirement, focused bool) {
+	view := s.requirementPagePresentation()
+	key := requirementKey(item)
+	s.mountRequirementListItem(p, view, key, func() application.Requirement {
+		selected := view.detail.Get()
+		if requirementKey(selected) == key {
+			return selected
 		}
-	}
-	selected := index >= 0 && index == s.requirementUnit.state.selectedRequirement
-	button := ui.ButtonBase(c.Key("requirement-"+requirementKey(item))).Column().FillWidth().Padding(8, 9).Gap(3).Radius(9).Border(1, p.line).Label(item.Title)
-	scope := s.currentRequirementListIdentity()
+		return item
+	}, focused)
+}
+
+func (s *app) mountRequirementListItem(p palette, view *requirementPagePresentation, key string, read func() application.Requirement, focused bool) {
+	hover := ui.NewSignal(false)
+	selected := func() bool { return view.selected.Get() == key }
+	title := func() string { return requirementCardTitle(read().Title) }
+	button := ui.ButtonBase().Key("requirement-"+key).Label(title).AccessSelected(selected).OnHover(hover.Set).
+		Style(style.Direction(style.Horizontal), style.Width(style.Fill), style.Align(style.Center), style.Padding(8, 9), style.Gap(6), style.Radius(9), style.BorderWidth(1),
+			style.BorderColor(func() style.Color {
+				if selected() {
+					return p.blue
+				}
+				return p.line
+			}),
+			style.Background(func() style.Color {
+				if selected() {
+					return p.selected
+				}
+				if hover.Get() {
+					return p.soft
+				}
+				return p.surface
+			}))
 	button.ContextMenu(func(menu *ui.Menu) {
+		item := read()
+		scope := s.currentRequirementListIdentity()
 		name := "刷新"
 		running := s.requirementRefreshing(item.URL)
 		if running {
 			name = "刷新中…"
 		}
-		if menu.Item(name).IconSVG(icons["refresh"]).Disabled(running || s.backend == nil || scope != s.currentRequirementListIdentity()).Chosen() {
-			s.startRequirementRefresh(item.URL)
-		}
-	})
-	if selected {
-		button.Background(p.selected).Border(1, p.blue)
-	} else {
-		button.Background(p.surface)
-		if button.Hovered() {
-			button.Background(p.soft)
-		}
-	}
-	button.Children(func() {
-		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-			label(c, item.Title, 12, p.text).FontWeight(500).Grow(1).MinWidth(0).SingleLine()
-			requirementCardStatus(c, p, item.Status)
+		menu.Item(name).Icon(menuIcon("refresh")).Disabled(running || s.backend == nil).OnClick(func() {
+			if scope == s.currentRequirementListIdentity() {
+				s.startRequirementRefresh(item.URL)
+				s.refreshRequirementDesktop()
+			}
 		})
-		estimate := "估时：-"
-		if days := item.WorkItem.MySprintEstimateDays; days != nil && strings.TrimSpace(*days) != "" {
-			estimate = "估时：" + strings.TrimSpace(*days) + " 天"
-		}
-		label(c, estimate, 11, p.muted).FillWidth().SingleLine().Tooltip(estimate)
 	})
-	if button.Clicked() && index >= 0 {
-		nextKey := requirementKey(item)
-		if nextKey != s.requirementUnit.state.selectedRequirementKey {
-			s.dismissMarkdownBitmapViewer()
-		}
-		s.requirementUnit.state.selectedRequirement = index
-		s.requirementUnit.state.selectedRequirementKey = nextKey
-		if state := s.ensureRequirementListJobs(); state.current != nil && state.current.sprintKey == s.requirementUnit.state.requirementsSelectedSprintKey {
-			state.current.selectedKey = s.requirementUnit.state.selectedRequirementKey
-		}
-		s.prioritizeRequirementNamingPreparation(item)
-		s.prioritizeRequirementDocumentPreparation(item)
-		s.lastResult = ""
-		if focused {
-			s.requirementUnit.state.requirementsFocusedDetail = true
-		}
-	}
+	button.Children(func() {
+		ui.DynamicOn(func() string {
+			prefix, _ := splitRequirementCardTitle(read().Title)
+			return requirementCardPriority(prefix)
+		}, func(grade string) { requirementCardPriorityBadge(p, grade) })
+		requirementText(title, 12, p.text).Style(style.FontWeight(500), style.Grow(1), style.MinWidth(24), style.SingleLine(true)).Tooltip(title)
+		ui.DynamicOn(func() string {
+			if days := read().WorkItem.MySprintEstimateDays; days != nil {
+				return strings.TrimSpace(*days)
+			}
+			return ""
+		}, func(estimate string) { requirementCardEstimate(p, &estimate) })
+		ui.DynamicOn(func() string { return read().Status }, func(status string) { requirementCardStatus(p, status) })
+	})
+	button.OnClick(func() { s.selectRequirementListItem(key, focused) })
 }
 
-func requirementCardStatus(c *ui.Context, p palette, text string) {
+func (s *app) selectRequirementListItem(key string, focused bool) {
+	index, ok := s.selectedRequirementByKey(key)
+	if !ok {
+		return
+	}
+	state := &s.requirementUnit.state
+	if key != state.selectedRequirementKey {
+		s.dismissMarkdownBitmapViewer()
+	}
+	state.selectedRequirement, state.selectedRequirementKey = index, key
+	if jobs := s.ensureRequirementListJobs(); jobs.current != nil && jobs.current.sprintKey == state.requirementsSelectedSprintKey {
+		jobs.current.selectedKey = key
+	}
+	item := state.requirements[index]
+	s.prioritizeRequirementNamingPreparation(item)
+	s.prioritizeRequirementDocumentPreparation(item)
+	s.lastResult = ""
+	if focused {
+		state.requirementsFocusedDetail = true
+	}
+	s.refreshRequirementDesktop()
+}
+
+func requirementCardTitle(title string) string {
+	_, display := splitRequirementCardTitle(title)
+	return display
+}
+
+func splitRequirementCardTitle(title string) (prefix, display string) {
+	trimmed := strings.TrimSpace(title)
+	var opener, closer string
+	switch {
+	case strings.HasPrefix(trimmed, "【"):
+		opener, closer = "【", "】"
+	case strings.HasPrefix(trimmed, "["):
+		opener, closer = "[", "]"
+	default:
+		return "", title
+	}
+	prefix, rest, found := strings.Cut(strings.TrimPrefix(trimmed, opener), closer)
+	if !found {
+		return "", title
+	}
+	return prefix, firstNonEmpty(strings.TrimSpace(rest), title)
+}
+
+func requirementCardPriority(prefix string) string {
+	words := strings.FieldsFunc(prefix, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '_'
+	})
+	for _, word := range words {
+		switch grade := strings.ToUpper(word); grade {
+		case "P1", "P2", "P3":
+			return grade
+		}
+	}
+	return ""
+}
+
+func requirementCardPriorityBadge(p palette, grade string) {
+	var tip string
+	bg, fg := p.soft, p.muted
+	switch grade {
+	case "P1":
+		tip, bg, fg = "第一周必须上线", p.amberBg, p.amber
+	case "P2":
+		tip, bg, fg = "第二周必须上线", p.purpleBg, p.purple
+	case "P3":
+		tip = "本期可以不上线"
+	default:
+		return
+	}
+	ui.Box().Style(style.Height(20), style.NoShrink(true), style.Padding(0, 6), style.Align(style.Center), style.Justify(style.Center), style.Radius(6), style.Background(bg), style.BorderWidth(1), style.BorderColor(p.line)).Label(grade + " " + tip).Tooltip(tip).Children(func() {
+		label(grade, 11, fg).Style(style.FontWeight(600), style.NoWrap(true))
+	})
+}
+
+func requirementCardEstimate(p palette, days *string) {
+	if days == nil {
+		return
+	}
+	estimate := strings.TrimSpace(*days)
+	if estimate == "" {
+		return
+	}
+	description := "估时 " + estimate + " 天"
+	ui.Box().Style(style.Height(20), style.MinWidth(20), style.NoShrink(true), style.Padding(0, 4), style.Align(style.Center), style.Justify(style.Center), style.Radius(10), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line)).Label(description).Tooltip(description).Children(func() {
+		label(estimate, 11, p.text).Style(style.NoWrap(true))
+	})
+}
+
+func requirementCardStatus(p palette, text string) {
 	text = firstNonEmpty(text, "未标记")
 	bg, fg := statusBadgeColors(text, p)
-	ui.Box(c).Shrink(1).MinWidth(0).MaxWidth(88).Padding(2, 7).Radius(20).
-		Border(1, p.line).Background(bg).Clip().Tooltip(text).Children(func() {
-		label(c, text, 11, fg).MinWidth(0).SingleLine()
+	ui.Box().Style(style.Height(20), style.Shrink(1), style.MinWidth(0), style.MaxWidth(88), style.Padding(0, 7), style.Align(style.Center), style.Justify(style.Center), style.Radius(10), style.BorderWidth(1), style.BorderColor(p.line), style.Background(bg), style.Overflow(style.Clip)).Tooltip(text).Children(func() {
+		label(text, 11, fg).Style(style.MinWidth(0), style.SingleLine(true))
 	})
 }
 
-func (s *app) requirementDetail(c *ui.Context, p palette, item application.Requirement) {
+func (s *app) requirementDetail(p palette, item application.Requirement) {
+	s.mountRequirementDetail(p, func() application.Requirement { return item }, func() application.Requirement { return item })
+}
+
+func (s *app) mountRequirementDetail(p palette, initial, read func() application.Requirement) {
+	c := ui.Current()
+	item := initial()
 	reader := s.requirementReader("", item.URL)
-	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Gap(10).Padding(16).Background(p.surface).Border(1, p.line).Radius(14).Children(func() {
-		ui.Row(c).FillWidth().MinWidth(0).Gap(8).Wrap().Justify(ui.End).AlignItems(ui.Start).Children(func() {
-			label(c, item.Title, 14, p.text).FontWeight(400).Grow(1).Basis(170).MinWidth(0).Wrap()
-			s.renderRequirementTaskActions(c.Key("requirement-task-actions-"+requirementKey(item)), p, item)
-			s.renderRequirementReaderActions(c, p, reader, func(menu *overflowMenuBuilder) {
-				if menu.Item("refresh", s.requirementRefreshLabel(item.URL)).Icon("refresh").Disabled(s.requirementRefreshing(item.URL)).Chosen() {
+	ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Gap(10), style.Padding(16), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(14)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Wrap(true), style.Justify(style.End), style.Align(style.Start)).Children(func() {
+			requirementText(func() string { return read().Title }, 14, p.text).Style(style.FontWeight(400), style.Grow(1), style.Basis(170), style.MinWidth(0), style.Wrap(true))
+			s.renderRequirementTaskActions(p, read)
+			s.renderRequirementReaderActions(p, reader, func(menu *overflowMenuBuilder) {
+				menu.Item("refresh", s.requirementRefreshLabel(item.URL)).Icon("refresh").Disabled(s.requirementRefreshing(item.URL)).OnChoose(func() {
 					s.startRequirementRefresh(item.URL)
-				}
+					s.refreshRequirementDesktop()
+				})
 			})
 		})
-		s.renderRequirementMetadataSummary(c, p, item)
+		ui.Dynamic(func() { s.renderRequirementMetadataSummary(p, read()) })
 		if item.URL != "" {
-			ui.Row(c).Gap(7).Children(func() {
-				s.renderRequirementURLLink(c, p, "", item.URL, 12)
-				if iconButton(c, "copy-requirement-url", "copy", "复制需求链接", p).Clicked() {
-					s.copyTextToClipboard(c.Services(), item.URL, "已复制需求链接")
-				}
+			ui.Row().Style(style.Gap(7)).Children(func() {
+				s.renderRequirementURLLink(p, "", item.URL, 12)
+				iconButton("copy-requirement-url", "copy", "复制需求链接", p).OnClick(func() {
+					s.copyTextToClipboard(c, item.URL, "已复制需求链接")
+					s.refreshRequirementDesktop()
+				})
 			})
 		}
-		s.renderRequirementContent(c, p, "", item.URL)
+		s.renderRequirementContent(p, "", item.URL)
 	})
 }

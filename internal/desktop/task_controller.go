@@ -19,7 +19,6 @@ type taskState struct {
 	metadataDiscoveryValid bool
 	metadataDiscoveryRetry map[string]task
 	taskNavigation         *taskNavigationState
-	taskContextScope       *taskMenuScope
 	taskContextUpdate      func(func())
 	taskIndexes            map[bool]*taskIndexBrowsingState
 	taskListFocused        bool

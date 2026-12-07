@@ -3,119 +3,204 @@ package desktop
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
 	"silverwing-go/internal/tools"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (s *app) renderPortsTool(c *ui.Context, p palette, state *toolPageState) {
-	visible := state.visiblePortProcesses()
-	ui.Column(c).Grow(1).MinHeight(0).Gap(11).Children(func() {
-		ui.Column(c).Shrink(0).Padding(15).Gap(10).Background(p.surface).Border(1, p.line).Radius(12).Children(func() {
-			ui.Row(c).Height(34).Gap(8).Children(func() {
-				label(c, "本机端口进程", 14, p.text).FontWeight(600)
-				ui.Spacer(c)
-				if toolButtonWithEnabled(c, "ports-refresh", "重新查询", p, false, s.toolOperationEnabled(state, "tool.ports")) {
+type portToolSelection struct {
+	index   int
+	filter  uint64
+	request uint64
+}
+
+type portToolPresentation struct {
+	result                                                *tools.PortProcess
+	resultCount                                           int
+	selected                                              portToolSelection
+	confirm, hasQuery, tcp, udp, query, refresh, stopping bool
+	lastStatus, lastMessage, inputError                   string
+}
+
+func (s *app) renderPortsTool(p palette, state *toolPageState) {
+	filter := ui.NewSignal(state.portFilter)
+	presentation := projectDeveloperTool(state, func() portToolPresentation {
+		var first *tools.PortProcess
+		if len(state.portItems) != 0 {
+			first = &state.portItems[0]
+		}
+		return portToolPresentation{
+			result: first, resultCount: len(state.portItems),
+			selected: portToolSelection{state.portSelected, state.portFilterRevision, state.portRequest},
+			confirm:  state.portConfirm, hasQuery: state.portHasQuery, tcp: state.portShowTCP, udp: state.portShowUDP,
+			query: s.toolPrimaryActionEnabled(state, "端口"), refresh: s.toolOperationEnabled(state, "tool.ports"),
+			stopping:   state.portStoppingPID != 0,
+			lastStatus: state.portLastStatus, lastMessage: state.portLastMessage, inputError: state.portInputError,
+		}
+	})
+	query := func() {
+		s.runDeveloperToolPrimaryAction(state, "端口")
+		s.publishDeveloperToolChange()
+	}
+	ui.Watch(filter.Get, func(text, _ string) {
+		// Match the source's five UTF-16 Char.isDigit candidate rule.
+		count := 0
+		for _, value := range text {
+			count++
+			if count > 5 || value > 0xffff || !unicode.IsDigit(value) {
+				filter.Set(state.portFilter)
+				return
+			}
+		}
+		if state.portFilter == text {
+			return
+		}
+		state.portFilter = text
+		s.cancelDeveloperToolJob("tool.ports")
+		state.portFilterRevision++
+		state.portItems = []tools.PortProcess{}
+		state.portSelected = -1
+		state.portConfirm = false
+		state.portHasQuery = false
+		state.portLastStatus, state.portLastMessage, state.portInputError = "", "", ""
+		s.publishDeveloperToolChange()
+	})
+	visible := ui.NewMemoFunc(func() []visiblePortProcess {
+		_ = presentation.Get()
+		return state.visiblePortProcesses()
+	}, equalVisiblePortProcesses)
+	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Gap(11)).Children(func() {
+		ui.Column().Style(
+			style.NoShrink(true), style.Padding(15), style.Gap(10), style.Background(p.surface),
+			style.BorderWidth(1), style.BorderColor(p.line), style.Radius(12),
+		).Children(func() {
+			ui.Row().Style(style.Height(34), style.Gap(8)).Children(func() {
+				label("本机端口进程", 14, p.text).Style(style.FontWeight(600))
+				ui.Spacer()
+				reactiveToolButton("ports-refresh", "重新查询", p, false, func() bool { return presentation.Get().refresh }).OnClick(func() {
 					s.queryPorts()
-				}
+					s.publishDeveloperToolChange()
+				})
 			})
-			ui.Row(c).Height(40).Gap(8).Children(func() {
-				accepted := state.portFilter
-				ui.TextInput(c.Key("tool-port-filter"), &state.portFilter).Width(260).Height(38).Placeholder("请输入端口号（1–65535）").Label("端口号").OnChange(func() {
-					// Match the source's five UTF-16 Char.isDigit candidate rule:
-					// an invalid edit preserves the prior input and query state.
-					count := 0
-					for _, value := range state.portFilter {
-						count++
-						if count > 5 || value > 0xffff || !unicode.IsDigit(value) {
-							state.portFilter = accepted
-							return
-						}
-					}
-					if state.portFilter == accepted {
-						return
-					}
-					accepted = state.portFilter
-					s.cancelDeveloperToolJob("tool.ports")
-					state.portFilterRevision++
-					state.portItems = []tools.PortProcess{}
-					state.portSelected = -1
-					state.portConfirm = false
-					state.portHasQuery = false
-					state.portLastStatus = ""
-					state.portLastMessage = ""
-					state.portInputError = ""
-				}).OnSubmit(func() { s.runDeveloperToolPrimaryAction(state, "端口") })
-				if toolButtonWithEnabled(c, "ports-query", "查询", p, true, s.toolPrimaryActionEnabled(state, "端口")) {
-					s.runDeveloperToolPrimaryAction(state, "端口")
-				}
-				if toolToggle(c, "ports-show-tcp", "TCP", state.portShowTCP, p) {
+			ui.Row().Style(style.Height(40), style.Gap(8)).Children(func() {
+				ui.TextInput(filter).Placeholder("请输入端口号（1–65535）").OnSubmit(query).
+					Key("tool-port-filter").Style(style.Width(260), style.Height(38)).Label("端口号")
+				reactiveToolButton("ports-query", "查询", p, true, func() bool { return presentation.Get().query }).OnClick(query)
+				reactiveToolToggle("ports-show-tcp", "TCP", func() bool { return presentation.Get().tcp }, p).OnClick(func() {
 					state.setPortProtocolVisible("TCP", !state.portShowTCP)
-				}
-				if toolToggle(c, "ports-show-udp", "UDP", state.portShowUDP, p) {
+					s.publishDeveloperToolChange()
+				})
+				reactiveToolToggle("ports-show-udp", "UDP", func() bool { return presentation.Get().udp }, p).OnClick(func() {
 					state.setPortProtocolVisible("UDP", !state.portShowUDP)
-				}
-			})
-			label(c, "结束操作会重新核对查询返回的完整进程身份。", 11, p.muted)
-			if state.portInputError != "" {
-				label(c, state.portInputError, 11, p.amber)
-			}
-		})
-		if state.portLastMessage != "" {
-			status := portStatusLabel(state.portLastStatus)
-			bg, fg := portStatusColors(state.portLastStatus, p)
-			ui.Row(c).Padding(9, 12).Gap(8).Background(bg).Radius(8).Children(func() {
-				if status != "" {
-					label(c, status, 11, fg).FontWeight(600)
-				}
-				label(c, state.portLastMessage, 12, fg)
-			})
-		}
-		ui.Row(c).Height(30).Shrink(0).Padding(0, 9).Gap(12).Children(func() {
-			label(c, fmt.Sprintf("显示 %d / %d 个进程 · %d 个端点", len(visible), len(state.portItems), countVisiblePortEndpoints(visible)), 11, p.muted)
-			if state.portSelected >= 0 && state.portSelected < len(state.portItems) {
-				selected := state.portItems[state.portSelected]
-				label(c, fmt.Sprintf("已选择 %s · PID %d", firstNonEmpty(selected.Name, "未知进程"), selected.PID), 11, p.blue)
-			}
-		})
-		ui.Column(c).Grow(1).MinHeight(0).Background(p.surface).Border(1, p.line).Radius(12).Children(func() {
-			ui.Row(c).Height(34).Shrink(0).Padding(0, 10).Gap(12).Background(p.soft).Children(func() {
-				label(c, "协议 / 状态", 10, p.muted).Width(105)
-				label(c, "主要端点", 10, p.muted).Width(185)
-				label(c, "进程 · 端点数", 10, p.muted).Grow(1)
-				label(c, "PID", 10, p.muted).Width(76)
-				label(c, "启动时间", 10, p.muted).Width(170)
-				label(c, "操作", 10, p.muted).Width(190)
-			})
-			ui.Divider(c)
-			if len(visible) == 0 {
-				ui.Column(c).Grow(1).Center().Children(func() {
-					if len(state.portItems) > 0 {
-						label(c, "当前协议筛选下没有进程。", 12, p.muted)
-					} else if state.portHasQuery {
-						label(c, "该端口当前没有监听进程。", 12, p.muted)
-					} else {
-						label(c, "输入一个 1–65535 的端口号并查询。", 12, p.muted)
-					}
+					s.publishDeveloperToolChange()
 				})
-			} else {
-				ui.Scroll(c).Grow(1).MinHeight(0).Padding(6).Gap(3).Children(func() {
-					for _, row := range visible {
-						s.renderPortRow(c, p, state, row.index, row.process)
-					}
-				})
+			})
+			label("结束操作会重新核对查询返回的完整进程身份。", 11, p.muted)
+			ui.Show(func() bool { return presentation.Get().inputError != "" }, func() {
+				ui.Text(func() string { return presentation.Get().inputError }).Style(style.FontSize(11), style.TextColor(p.amber))
+			})
+		})
+		s.renderPortChangeNotice(p, presentation)
+		ui.Row().Style(style.Height(30), style.NoShrink(true), style.Padding(0, 9), style.Gap(12)).Children(func() {
+			ui.Text(func() string {
+				rows := visible.Get()
+				return fmt.Sprintf("显示 %d / %d 个进程 · %d 个端点", len(rows), presentation.Get().resultCount, countVisiblePortEndpoints(rows))
+			}).Style(style.FontSize(11), style.TextColor(p.muted))
+			ui.Text(func() string {
+				view := presentation.Get()
+				if view.selected.index < 0 || view.selected.index >= len(state.portItems) {
+					return ""
+				}
+				selected := state.portItems[view.selected.index]
+				return fmt.Sprintf("已选择 %s · PID %d", firstNonEmpty(selected.Name, "未知进程"), selected.PID)
+			}).Style(style.FontSize(11), style.TextColor(p.blue))
+		})
+		s.renderPortRows(p, state, presentation, visible)
+		ui.DynamicOn(func() portToolPresentation {
+			v := presentation.Get()
+			return portToolPresentation{selected: v.selected, result: v.result, tcp: v.tcp, udp: v.udp}
+		}, func(_ portToolPresentation) {
+			if item, ok := state.visibleSelectedPort(); ok {
+				s.renderPortDetails(p, state, item)
 			}
 		})
-		if item, ok := state.visibleSelectedPort(); ok {
-			s.renderPortDetails(c, p, state, item)
+		ui.DynamicOn(func() portToolSelection {
+			v := presentation.Get()
+			if !v.confirm {
+				return portToolSelection{index: -1}
+			}
+			return v.selected
+		}, func(selection portToolSelection) {
+			if selection.index >= 0 && selection.index < len(state.portItems) {
+				s.renderPortConfirmation(p, state, presentation, selection)
+			}
+		})
+	})
+}
+
+func equalVisiblePortProcesses(a, b []visiblePortProcess) bool {
+	return slices.EqualFunc(a, b, func(x, y visiblePortProcess) bool {
+		xx, yy := x.process, y.process
+		return x.index == y.index && samePortProcess(xx, yy) && xx.Name == yy.Name && xx.User == yy.User &&
+			xx.State == yy.State && xx.CanTerminate == yy.CanTerminate && xx.CommandLine == yy.CommandLine &&
+			xx.StartTimeDisplay == yy.StartTimeDisplay && slices.Equal(xx.Endpoints, yy.Endpoints)
+	})
+}
+
+func (s *app) renderPortChangeNotice(p palette, presentation *ui.Signal[portToolPresentation]) {
+	ui.DynamicOn(func() [2]string { v := presentation.Get(); return [2]string{v.lastStatus, v.lastMessage} }, func(notice [2]string) {
+		if notice[1] == "" {
+			return
 		}
-		if state.portConfirm && state.portSelected >= 0 && state.portSelected < len(state.portItems) {
-			s.renderPortConfirmation(c, p, state)
-		}
+		status := portStatusLabel(notice[0])
+		bg, fg := portStatusColors(notice[0], p)
+		ui.Row().Style(style.Padding(9, 12), style.Gap(8), style.Background(bg), style.Radius(8)).Children(func() {
+			if status != "" {
+				label(status, 11, fg).Style(style.FontWeight(600))
+			}
+			label(notice[1], 12, fg)
+		})
+	})
+}
+
+func (s *app) renderPortRows(p palette, state *toolPageState, presentation *ui.Signal[portToolPresentation], visible *ui.Memo[[]visiblePortProcess]) {
+	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(12)).Children(func() {
+		ui.Row().Style(style.Height(34), style.NoShrink(true), style.Padding(0, 10), style.Gap(12), style.Background(p.soft)).Children(func() {
+			label("协议 / 状态", 10, p.muted).Style(style.Width(105))
+			label("主要端点", 10, p.muted).Style(style.Width(185))
+			label("进程 · 端点数", 10, p.muted).Style(style.Grow(1))
+			label("PID", 10, p.muted).Style(style.Width(76))
+			label("启动时间", 10, p.muted).Style(style.Width(170))
+			label("操作", 10, p.muted).Style(style.Width(190))
+		})
+		ui.Divider()
+		ui.Show(func() bool { return len(visible.Get()) == 0 }, func() {
+			ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				ui.Text(func() string {
+					v := presentation.Get()
+					switch {
+					case v.resultCount > 0:
+						return "当前协议筛选下没有进程。"
+					case v.hasQuery:
+						return "该端口当前没有监听进程。"
+					default:
+						return "输入一个 1–65535 的端口号并查询。"
+					}
+				}).Style(style.FontSize(12), style.TextColor(p.muted))
+			})
+		}, func() {
+			ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Padding(6), style.Gap(3)).Children(func() {
+				ui.For(visible, func(row visiblePortProcess) int { return row.index }, func(row visiblePortProcess) {
+					s.renderPortRow(p, state, row.index, row.process, presentation)
+				})
+			})
+		})
 	})
 }
 
@@ -177,92 +262,114 @@ func countVisiblePortEndpoints(rows []visiblePortProcess) int {
 	return count
 }
 
-func (s *app) renderPortRow(c *ui.Context, p palette, state *toolPageState, index int, item tools.PortProcess) {
-	selected := index == state.portSelected
-	bg := p.surface
-	if selected {
-		bg = p.selected
-	}
-	row := ui.Row(c.Key(fmt.Sprintf("port-row-%d-%s", item.PID, item.StartedAt))).FillWidth().Height(48).Padding(0, 10).Gap(12).Background(bg).Radius(6)
+func (s *app) renderPortRow(p palette, state *toolPageState, index int, item tools.PortProcess, view *ui.Signal[portToolPresentation]) {
+	c := ui.Current()
+	selected := func() bool { return index == view.Get().selected.index }
+	row := ui.Row().Key(fmt.Sprintf("port-row-%d-%s", item.PID, item.StartedAt)).Style(
+		style.Width(style.Fill), style.Height(48), style.Padding(0, 10), style.Gap(12), style.Background(p.surface),
+		style.When(selected, style.Background(p.selected)), style.Radius(6),
+	)
 	row.Children(func() {
-		label(c, portProtocolAndState(item), 10, p.blue).Width(105).FontWeight(600).NoWrap()
-		label(c, portPrimaryEndpoint(item), 10, p.text).Width(185).Font("Consolas").SingleLine()
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-			label(c, firstNonEmpty(item.Name, "未知进程"), 11, p.text).SingleLine()
-			label(c, fmt.Sprintf("%d 个监听端点", effectiveEndpointCount(item)), 9, p.muted).SingleLine()
+		label(portProtocolAndState(item), 10, p.blue).Style(style.Width(105), style.FontWeight(600), style.NoWrap(true))
+		label(portPrimaryEndpoint(item), 10, p.text).Style(style.Width(185), style.Font("Consolas"), style.SingleLine(true))
+		ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() {
+			label(firstNonEmpty(item.Name, "未知进程"), 11, p.text).Style(style.SingleLine(true))
+			label(fmt.Sprintf("%d 个监听端点", effectiveEndpointCount(item)), 9, p.muted).Style(style.SingleLine(true))
 		})
-		label(c, strconv.Itoa(item.PID), 10, p.text).Width(76).Font("Consolas")
-		label(c, firstNonEmpty(item.StartTimeDisplay, "无法确认"), 10, p.muted).Width(170).SingleLine()
-		if iconButton(c, fmt.Sprintf("port-copy-info-%d-%s", item.PID, item.StartedAt), "copy", "复制进程信息", p).Clicked() {
-			s.copyTextToClipboard(c.Services(), portProcessSummary(item), "")
-		}
-		if selected && item.CanTerminate {
-			if toolButton(c, fmt.Sprintf("port-select-end-%d-%s", item.PID, item.StartedAt), "结束…", p, false) {
-				state.portConfirm = true
+		label(strconv.Itoa(item.PID), 10, p.text).Style(style.Width(76), style.Font("Consolas"))
+		label(firstNonEmpty(item.StartTimeDisplay, "无法确认"), 10, p.muted).Style(style.Width(170), style.SingleLine(true))
+		iconButton(fmt.Sprintf("port-copy-info-%d-%s", item.PID, item.StartedAt), "copy", "复制进程信息", p).OnClick(func() {
+			s.copyTextToClipboard(c, portProcessSummary(item), "")
+			s.publishDeveloperToolChange()
+		})
+		ui.Show(selected, func() {
+			if item.CanTerminate {
+				toolButton(fmt.Sprintf("port-select-end-%d-%s", item.PID, item.StartedAt), "结束…", p, false).OnClick(func() {
+					if index == state.portSelected && index < len(state.portItems) &&
+						sameProcessOwner(state.portItems[index], item) && state.portItems[index].CanTerminate {
+						state.portConfirm = true
+						s.publishDeveloperToolChange()
+					}
+				})
+			} else {
+				label("已选择 · 不可结束", 10, p.muted).Style(style.Width(104))
 			}
-		} else if selected {
-			label(c, "已选择 · 不可结束", 10, p.muted).Width(104)
-		} else {
-			if toolButton(c, fmt.Sprintf("port-select-process-%d-%s", item.PID, item.StartedAt), "选择", p, false) {
-				state.portSelected = index
-				state.portConfirm = false
-			}
-		}
+		}, func() {
+			toolButton(fmt.Sprintf("port-select-process-%d-%s", item.PID, item.StartedAt), "选择", p, false).OnClick(func() {
+				if index < len(state.portItems) && sameProcessOwner(state.portItems[index], item) {
+					state.portSelected = index
+					state.portConfirm = false
+					s.publishDeveloperToolChange()
+				}
+			})
+		})
 	})
 }
 
-func (s *app) renderPortDetails(c *ui.Context, p palette, state *toolPageState, item tools.PortProcess) {
-	ui.Column(c).Shrink(0).Padding(11, 13).Gap(7).Background(p.surface).Border(1, p.line).Radius(10).Children(func() {
-		ui.Row(c).Height(26).Gap(8).Children(func() {
-			label(c, "进程详情", 12, p.text).FontWeight(600)
-			label(c, fmt.Sprintf("PID %d · %s", item.PID, firstNonEmpty(item.Name, "未知进程")), 11, p.blue).Grow(1)
-			if iconButton(c, fmt.Sprintf("port-detail-copy-%d", item.PID), "copy", "复制进程详情", p).Clicked() {
-				s.copyTextToClipboard(c.Services(), portProcessSummary(item), "")
-			}
+func (s *app) renderPortDetails(p palette, state *toolPageState, item tools.PortProcess) {
+	c := ui.Current()
+	ui.Column().Style(style.NoShrink(true), style.Padding(11, 13), style.Gap(7), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(10)).Children(func() {
+		ui.Row().Style(style.Height(26), style.Gap(8)).Children(func() {
+			label("进程详情", 12, p.text).Style(style.FontWeight(600))
+			label(fmt.Sprintf("PID %d · %s", item.PID, firstNonEmpty(item.Name, "未知进程")), 11, p.blue).Style(style.Grow(1))
+			iconButton(fmt.Sprintf("port-detail-copy-%d", item.PID), "copy", "复制进程详情", p).OnClick(func() {
+				s.copyTextToClipboard(c, portProcessSummary(item), "")
+				s.publishDeveloperToolChange()
+			})
 		})
-		ui.Row(c).Gap(14).Children(func() {
-			label(c, "用户："+firstNonEmpty(item.User, "未知"), 10, p.muted).Grow(1).SingleLine()
-			label(c, "状态："+firstNonEmpty(item.State, "未知"), 10, p.muted).Grow(1).SingleLine()
-			label(c, "启动时间："+firstNonEmpty(item.StartTimeDisplay, "无法确认"), 10, p.muted).Grow(1).SingleLine()
+		ui.Row().Style(style.Gap(14)).Children(func() {
+			label("用户："+firstNonEmpty(item.User, "未知"), 10, p.muted).Style(style.Grow(1), style.SingleLine(true))
+			label("状态："+firstNonEmpty(item.State, "未知"), 10, p.muted).Style(style.Grow(1), style.SingleLine(true))
+			label("启动时间："+firstNonEmpty(item.StartTimeDisplay, "无法确认"), 10, p.muted).Style(style.Grow(1), style.SingleLine(true))
 		})
-		label(c, "路径："+firstNonEmpty(item.Path, "未知"), 10, p.text).SingleLine()
+		label("路径："+firstNonEmpty(item.Path, "未知"), 10, p.text).Style(style.SingleLine(true))
 		if item.CommandLine != "" {
-			label(c, "命令行："+item.CommandLine, 10, p.muted).SingleLine()
+			label("命令行："+item.CommandLine, 10, p.muted).Style(style.SingleLine(true))
 		}
-		ui.Row(c).Height(21).Gap(8).Children(func() {
-			label(c, fmt.Sprintf("监听端点（%d）", effectiveEndpointCount(item)), 10, p.muted).FontWeight(600)
-			ui.Spacer(c)
+		ui.Row().Style(style.Height(21), style.Gap(8)).Children(func() {
+			label(fmt.Sprintf("监听端点（%d）", effectiveEndpointCount(item)), 10, p.muted).Style(style.FontWeight(600))
+			ui.Spacer()
 			if item.CanTerminate {
-				label(c, "可在身份复核后结束", 9, p.muted)
+				label("可在身份复核后结束", 9, p.muted)
 			} else {
-				label(c, "缺少可信身份，不能结束", 9, p.amber)
+				label("缺少可信身份，不能结束", 9, p.amber)
 			}
 		})
-		ui.Scroll(c).Height(76).Gap(2).Children(func() {
+		ui.ScrollView().Style(style.Height(76), style.Gap(2)).Children(func() {
 			for _, endpoint := range portEndpoints(item) {
-				ui.Row(c).Height(21).Gap(10).Children(func() {
-					label(c, fmt.Sprintf("%s  %s:%d", endpoint.Protocol, endpoint.Address, endpoint.Port), 10, p.text).Font("Consolas").Grow(1).SingleLine()
-					label(c, firstNonEmpty(endpoint.State, "未知状态"), 9, p.muted).Width(112).SingleLine()
+				ui.Row().Style(style.Height(21), style.Gap(10)).Children(func() {
+					label(fmt.Sprintf("%s  %s:%d", endpoint.Protocol, endpoint.Address, endpoint.Port), 10, p.text).Style(style.Font("Consolas"), style.Grow(1), style.SingleLine(true))
+					label(firstNonEmpty(endpoint.State, "未知状态"), 9, p.muted).Style(style.Width(112), style.SingleLine(true))
 				})
 			}
 		})
 	})
 }
 
-func (s *app) renderPortConfirmation(c *ui.Context, p palette, state *toolPageState) {
-	item := state.portItems[state.portSelected]
-	ui.Row(c).Padding(12).Gap(12).Background(p.amberBg).Border(1, p.amber).Radius(10).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			label(c, "确认结束此进程？", 13, p.amber).FontWeight(600)
-			label(c, fmt.Sprintf("%s · %s · %s · PID %d · 启动于 %s", item.Name, item.Protocol, item.Address, item.PID, item.StartTimeDisplay), 11, p.text).SingleLine()
-			label(c, "身份会在执行前按进程启动时间再次核对。", 10, p.muted)
+func sameProcessOwner(a, b tools.PortProcess) bool {
+	return a.PID == b.PID && a.StartedAt == b.StartedAt && a.Path == b.Path
+}
+
+func (s *app) renderPortConfirmation(p palette, state *toolPageState, view *ui.Signal[portToolPresentation], selection portToolSelection) {
+	item := state.portItems[selection.index]
+	ui.Row().Style(style.Padding(12), style.Gap(12), style.Background(p.amberBg), style.BorderWidth(1), style.BorderColor(p.amber), style.Radius(10)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+			label("确认结束此进程？", 13, p.amber).Style(style.FontWeight(600))
+			label(fmt.Sprintf("%s · %s · %s · PID %d · 启动于 %s", item.Name, item.Protocol, item.Address, item.PID, item.StartTimeDisplay), 11, p.text).Style(style.SingleLine(true))
+			label("身份会在执行前按进程启动时间再次核对。", 10, p.muted)
 		})
-		if toolButton(c, "port-cancel-end", "取消", p, false) {
+		toolButton("port-cancel-end", "取消", p, false).OnClick(func() {
 			state.portConfirm = false
-		}
-		if toolButtonWithEnabled(c, "port-confirm-end", "确认结束", p, true, state.portStoppingPID == 0) {
-			s.terminateSelectedPort()
-		}
+			s.publishDeveloperToolChange()
+		})
+		reactiveToolButton("port-confirm-end", "确认结束", p, true, func() bool { return !view.Get().stopping }).OnClick(func() {
+			if state.portConfirm && state.portSelected == selection.index && state.portRequest == selection.request &&
+				state.portFilterRevision == selection.filter && selection.index < len(state.portItems) &&
+				samePortProcess(item, state.portItems[selection.index]) {
+				s.terminateSelectedPort()
+				s.publishDeveloperToolChange()
+			}
+		})
 	})
 }
 
@@ -418,7 +525,7 @@ func portStatusLabel(status string) string {
 	}
 }
 
-func portStatusColors(status string, p palette) (ui.Color, ui.Color) {
+func portStatusColors(status string, p palette) (style.Color, style.Color) {
 	if status == "EXITED" {
 		return p.greenBg, p.green
 	}

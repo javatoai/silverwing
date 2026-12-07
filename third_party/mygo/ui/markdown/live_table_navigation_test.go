@@ -65,9 +65,9 @@ func TestLiveTableNavigationUpAcrossTallNeighborAndPointer(t *testing.T) {
 		// Pointer navigation must target the real cell, independently of the
 		// desired column retained by the preceding arrow-key movement.
 		run = s.sourceCaretRun(previous.start + 1)
-		view.ClickAt(run.rect.X+min(30, run.rect.W/2), run.rect.Y+run.rect.H/2)
+		view.ClickAt(ui.Point{X: run.rect.X + min(30, run.rect.W/2), Y: run.rect.Y + run.rect.H/2})
 		assertNavigationTableCell(t, s, 3, 0)
-		view.ClickAt(previousRect.X+30, previousRect.Y+previousRect.H-2)
+		view.ClickAt(ui.Point{X: previousRect.X + 30, Y: previousRect.Y + previousRect.H - 2})
 		assertNavigationTableCell(t, s, 3, 0)
 		if s.anchor != s.caret || s.Buffer() != buffer || buffer.Version() != version || buffer.OriginalText() != source {
 			t.Fatal("table keyboard/mouse navigation changed source bytes or the single Buffer")

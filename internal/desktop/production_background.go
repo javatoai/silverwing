@@ -27,6 +27,7 @@ func (s *app) dispatchProductionBackground(state *productionUIState, parent cont
 	state.workers[worker] = struct{}{}
 	state.mu.Unlock()
 	*slot = worker
+	s.publishProductionPresentation()
 	go func() {
 		defer func() {
 			cancel()
@@ -40,8 +41,9 @@ func (s *app) dispatchProductionBackground(state *productionUIState, parent cont
 			return
 		}
 		delivered := make(chan struct{})
-		window.Update(func() {
+		s.postDesktop(window, func() {
 			defer close(delivered)
+			defer s.publishProductionPresentation()
 			if ctx.Err() != nil || *slot != worker || s.releaseUnit.state.production != state {
 				return
 			}

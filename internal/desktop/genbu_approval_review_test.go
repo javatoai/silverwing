@@ -39,11 +39,11 @@ func genbuApprovalReviewFixture(t *testing.T, page string) (*app, *genbuApproval
 }
 
 func newGenbuApprovalReviewTester(s *app, width, height int) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.renderGenbuReadDialogs(c, p)
-		s.renderConfirmationDialog(c, p)
-	}, width, height)
+	return ui.NewTester(func() {
+		p := setTheme(false)
+		s.renderGenbuReadDialogs(p)
+		s.renderConfirmationDialog(p)
+	}, float32(width), float32(height))
 }
 
 func TestGenbuApprovalReviewShowsReadOnlySplitAndSwitchesFiles(t *testing.T) {
@@ -97,7 +97,7 @@ func TestGenbuApprovalReviewMetadataPopupPreservesComparisonAndScopesInput(t *te
 	tester.Frame()
 	viewportHeight, scrollY := comparison.ViewportHeight(), comparison.ScrollY()
 	headerBounds, _ := tester.Find("审批变更")
-	approve, ok := tester.Access("同意审批")
+	approve, ok := tester.AccessNamed("同意审批")
 	if !ok || viewportHeight <= 100 || scrollY <= 0 || headerBounds.W <= 0 {
 		t.Fatal("comparison fixture needs a scrolled diff and an actionable approval")
 	}
@@ -113,7 +113,7 @@ func TestGenbuApprovalReviewMetadataPopupPreservesComparisonAndScopesInput(t *te
 		t.Fatalf("metadata popup did not preserve the selected comparison: %+v", popup)
 	}
 	tester.Key(0, ui.KeyTab)
-	if _, found := tester.Access("同意审批"); found {
+	if _, found := tester.AccessNamed("同意审批"); found {
 		t.Fatal("approval action remained accessible under the metadata popup")
 	}
 	for _, node := range tester.AccessAll() {
@@ -122,7 +122,7 @@ func TestGenbuApprovalReviewMetadataPopupPreservesComparisonAndScopesInput(t *te
 		}
 	}
 	metadataTop, _ := tester.Find("创建人")
-	tester.Wheel(popup.Bounds.X+popup.Bounds.W/2, popup.Bounds.Y+popup.Bounds.H/2, 0, 400)
+	tester.Scroll(ui.Point{X: popup.Bounds.X + popup.Bounds.W/2, Y: popup.Bounds.Y + popup.Bounds.H/2}, 0, 400)
 	tester.Advance(300 * time.Millisecond)
 	metadataScrolled, _ := tester.Find("创建人")
 	if metadataScrolled.Y >= metadataTop.Y || comparison.ScrollY() != scrollY {
@@ -136,18 +136,18 @@ func TestGenbuApprovalReviewMetadataPopupPreservesComparisonAndScopesInput(t *te
 	if err := tester.Click("审批信息"); err != nil {
 		t.Fatal(err)
 	}
-	tester.ClickAt(approve.Bounds.X+approve.Bounds.W/2, approve.Bounds.Y+approve.Bounds.H/2)
+	tester.ClickAt(ui.Point{X: approve.Bounds.X + approve.Bounds.W/2, Y: approve.Bounds.Y + approve.Bounds.H/2})
 	if !d.open || d.metadataOpen || s.confirmationDialog != nil {
 		t.Fatal("metadata backdrop click reached the underlying approval action")
 	}
 	if err := tester.Click("审批信息"); err != nil {
 		t.Fatal(err)
 	}
-	closeButton, ok := tester.Access("关闭")
+	closeButton, ok := tester.AccessNamed("关闭")
 	if !ok {
 		t.Fatal("metadata popup is missing its own close button")
 	}
-	tester.ClickAt(closeButton.Bounds.X+closeButton.Bounds.W/2, closeButton.Bounds.Y+closeButton.Bounds.H/2)
+	tester.ClickAt(ui.Point{X: closeButton.Bounds.X + closeButton.Bounds.W/2, Y: closeButton.Bounds.Y + closeButton.Bounds.H/2})
 	if !d.open || d.metadataOpen || d.comparison != comparison || comparison.ScrollY() != scrollY {
 		t.Fatal("closing metadata changed or closed the approval comparison")
 	}
@@ -216,7 +216,7 @@ func TestGenbuApprovalReviewConfirmsExactScopeAndLocksUnknownResult(t *testing.T
 	pending := d.detail
 	s.finishGenbuApproval(d, pending.ID, application.ActionResult{Data: pending}, production.ErrGenbuApprovalUnknown, true)
 	tester.Frame()
-	button, found := tester.Access("同意审批")
+	button, found := tester.AccessNamed("同意审批")
 	if !found || !button.Disabled || !tester.HasText("审批结果待确认，请刷新详情。") {
 		t.Fatal("ambiguous receipt left approval actionable or hid the result")
 	}

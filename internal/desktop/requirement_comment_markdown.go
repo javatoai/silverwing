@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 	"silverwing-go/internal/application"
@@ -82,6 +83,7 @@ func (s *app) ensureCommentMarkdownEditor(state *requirementCommentComposer) *ma
 		owner.binding.save = func() {
 			if owner.binding.isCurrent() {
 				s.startCommentComposerJob(state, "save", nil)
+				s.refreshRequirementDesktop()
 			}
 		}
 	}
@@ -97,6 +99,7 @@ func (s *app) commitCommentMarkdownInput(state *requirementCommentComposer, owne
 	if owner.doc.Source() != source {
 		owner.doc.SyncExternal(source)
 	}
+	updateCommentMarkdownFramework(owner, source)
 	if state.body == source {
 		return
 	}
@@ -143,35 +146,50 @@ func (s *app) acceptCommentMarkdownRead(state *requirementCommentComposer, sourc
 	owner.doc.SyncExternal(source)
 }
 
-func (s *app) renderCommentMarkdownEditor(c *ui.Context, p palette, state *requirementCommentComposer, locked bool) {
-	owner := s.ensureCommentMarkdownEditor(state)
-	if owner == nil {
-		ui.Column(c).FillWidth().Grow(1).MinHeight(90).Background(p.soft).Radius(8)
+// Keep the native option callbacks on the same document object during typing.
+// They resolve source offsets against the editor's latest buffer.
+func updateCommentMarkdownFramework(owner *markdownEditorState, source string) {
+	native := owner.liveFramework
+	if native != nil && native.original == source {
 		return
 	}
-	owner.readOnly = locked
-	snapshot := owner.componentEditor.Snapshot()
-	if owner.liveFramework == nil || owner.liveFramework.original != snapshot.Source {
-		native := &frameworkMarkdownState{original: snapshot.Source, projection: editor.ReadingProjection{Source: owner.live.Buffer().Snapshot().String()}}
-		native.document = parser.Parse(native.projection.Source)
-		native.imageTargets = frameworkMarkdownImageTargets(native.document)
-		native.sourceOffset = func(offset int) int {
-			return editor.RuneToByteOffset(snapshot.Source, textEditorSourceRuneOffset(snapshot.Source, offset))
-		}
+	if native == nil {
+		native = &frameworkMarkdownState{}
 		owner.liveFramework = native
 	}
+	native.original = source
+	native.projection = editor.ReadingProjection{Source: owner.live.Buffer().Snapshot().String()}
+	native.document = parser.Parse(native.projection.Source)
+	native.imageTargets = frameworkMarkdownImageTargets(native.document)
+	native.sourceOffset = func(offset int) int {
+		return editor.RuneToByteOffset(native.original, textEditorSourceRuneOffset(native.original, offset))
+	}
+}
+
+func (s *app) renderCommentMarkdownEditor(p palette, state *requirementCommentComposer, locked func() bool) {
+	owner := s.ensureCommentMarkdownEditor(state)
+	if owner == nil {
+		ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(90), style.Background(p.soft), style.Radius(8))
+		return
+	}
+	owner.readOnly = !state.loaded || state.draft.Pending() || state.running && state.operation != "save" && state.operation != "import-images"
+	updateCommentMarkdownFramework(owner, owner.componentEditor.Snapshot().Source)
 	native := owner.liveFramework
-	s.configureFrameworkMarkdown(c, p, owner, native)
+	s.configureFrameworkMarkdown(p, owner, native)
 	options := markdownui.EditorOptions{
 		ReaderOptions: markdownui.ReaderOptions{Native: &native.options, OnError: func(err error) {
 			if err != nil && s.commentMarkdownCurrent(state, owner, state.draft.ID) {
 				state.errorText = err.Error()
+				s.refreshRequirementDesktop()
 			}
 		}},
-		Label: "评论 Markdown 正文", ReadOnly: locked, ReadClipboard: s.markdownClipboardContent,
-		OnChange: func(snapshot markdownui.Snapshot) { s.commitCommentMarkdownInput(state, owner, snapshot.Source) },
+		Label: "评论 Markdown 正文", ReadOnly: owner.readOnly, ReadOnlyWhen: locked, ReadClipboard: s.markdownClipboardContent,
+		OnChange: func(snapshot markdownui.Snapshot) {
+			s.commitCommentMarkdownInput(state, owner, snapshot.Source)
+			s.refreshRequirementDesktop()
+		},
 		OnSave: func(markdownui.Snapshot) {
-			if !locked && s.captureCommentMarkdownInput(state) {
+			if !locked() && s.captureCommentMarkdownInput(state) {
 				s.startCommentComposerJob(state, "save", nil)
 			}
 		},
@@ -190,7 +208,8 @@ func (s *app) renderCommentMarkdownEditor(c *ui.Context, p palette, state *requi
 			s.queueCommentMarkdownImport(state, owner, request, complete)
 		},
 	}
-	markdownui.MarkdownEditor(c.Key("requirement-comment-markdown-"+state.draft.ID), owner.componentEditor, options).FillWidth().Grow(1).MinHeight(90).Padding(12).Background(p.soft).Border(1, p.line).Radius(8)
+	markdownui.MarkdownEditor(owner.componentEditor, options).Key("requirement-comment-markdown-"+state.draft.ID).
+		Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(90), style.Padding(12), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8))
 }
 
 func (s *app) queueCommentMarkdownImport(state *requirementCommentComposer, owner *markdownEditorState, request markdownui.ImportRequest, complete func(markdownui.ImportResult, error)) {

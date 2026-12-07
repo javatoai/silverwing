@@ -22,14 +22,14 @@ func TestFileTreeNativeRowsAndIndependentInputs(t *testing.T) {
 				var inputs []FileTreeInput
 				props := FileTreeProps{Key: "fixture", Root: FileTreeRow{ID: "@root", Name: "资料", Directory: true}, Rows: rows, Expanded: expanded, Selected: selected, Opened: "guide.md", State: state,
 					OnInput: func(input FileTreeInput) { inputs = append(inputs, input) }, ContextMenu: func(_ FileTreeRow, m *ui.Menu) { m.Item("复制文件") }}
-				tt := ui.NewTester(func(c *ui.Context) { FileTree(c, setTheme(c, dark), props) }, 248, 300)
+				tt := ui.NewTester(func() { FileTree(setTheme(dark), props) }, 248, 300)
 				tt.SetScale(scale) // SDK rendering scales, not physical monitor DPI.
 				folder, folderOK := tt.Find("src")
 				file, fileOK := tt.Find("a.sql")
 				if !folderOK || !fileOK || folder.H != 24 || file.H != 24 || file.Y-folder.Y != 24 {
 					t.Fatalf("compact row geometry changed: folder=%v file=%v", folder, file)
 				}
-				if err := tt.ClickWith(ui.Ctrl, "a.sql"); err != nil {
+				if err := clickFileTreeWith(tt, ui.Ctrl, "a.sql"); err != nil {
 					t.Fatal(err)
 				}
 				if len(inputs) != 1 || inputs[0].Kind != FileTreeActivate || inputs[0].Modifiers != ui.Ctrl || inputs[0].ClickCount != 1 {
@@ -47,6 +47,18 @@ func TestFileTreeNativeRowsAndIndependentInputs(t *testing.T) {
 				if len(inputs) != 3 || inputs[2].Kind != FileTreeContext || inputs[2].Row.ID != "guide.md" {
 					t.Fatalf("right click activated a file: %+v", inputs)
 				}
+				tt.CloseMenu()
+				guide, found := tt.Find("guide.md")
+				if !found {
+					t.Fatal("guide row disappeared after closing its context menu")
+				}
+				point := ui.Point{X: guide.X + guide.W/2, Y: guide.Y + guide.H/2}
+				tt.ClickCount(point, 1)
+				tt.ClickCount(point, 2)
+				if len(inputs) != 5 || inputs[3].Kind != FileTreeActivate || inputs[3].ClickCount != 1 ||
+					inputs[4].Kind != FileTreeActivate || inputs[4].ClickCount != 2 {
+					t.Fatalf("double click did not open the preview and pin it: %+v", inputs)
+				}
 				if !expanded["src"] || !selected["src/a.sql"] || props.Opened != "guide.md" {
 					t.Fatal("drawing or input changed host-owned state")
 				}
@@ -60,33 +72,32 @@ func TestFileTreeRootActionsKeepTheirSlotAndTooltipIsSuppressed(t *testing.T) {
 	props := FileTreeProps{Key: "root-slots", Root: FileTreeRow{ID: "@root", Name: "materials", Directory: true}, State: state,
 		Rows: []FileTreeRow{{ID: "guide.md", Name: "guide.md", Path: "/fixture/完整路径/guide.md"}}, RootActionWidth: 44}
 	var currentPalette palette
-	var context *ui.Context
-	props.RootActions = func() { fileTreeIconButton(context, currentPalette, "fixture-refresh", "refresh", "刷新目录") }
-	tt := ui.NewTester(func(c *ui.Context) {
-		context, currentPalette = c, setTheme(c, false)
-		FileTree(c, currentPalette, props)
+	suppress := ui.NewSignal(false)
+	props.Read = func() FileTreeData { return FileTreeData{Rows: props.Rows, SuppressTooltip: suppress.Get()} }
+	props.RootActions = func() { fileTreeIconButton(currentPalette, "fixture-refresh", "refresh", "刷新目录") }
+	tt := ui.NewTester(func() {
+		currentPalette = setTheme(false)
+		FileTree(currentPalette, props)
 	}, 248, 300)
 	before, _ := tt.Find("materials")
-	if tt.HasText("刷新目录") {
+	if _, shown := tt.Find("刷新目录"); shown {
 		t.Fatal("root actions occupy the idle sidebar")
 	}
 	file, _ := tt.Find("guide.md")
-	tt.Move(file.X+file.W/2, file.Y+file.H/2)
+	tt.MoveTo(ui.Point{X: file.X + file.W/2, Y: file.Y + file.H/2})
 	after, _ := tt.Find("materials")
-	if !tt.HasText("刷新目录") || before != after {
+	if _, shown := tt.Find("刷新目录"); !shown || before != after {
 		t.Fatalf("revealing actions moved the root name: before=%v after=%v", before, after)
 	}
-	state.hoverSince = time.Now().Add(-400 * time.Millisecond)
-	tt.Frame()
+	tt.Advance(400 * time.Millisecond)
 	if tt.HasText(props.Rows[0].Path) {
 		t.Fatal("path tooltip appeared before 500ms")
 	}
-	state.hoverSince = time.Now().Add(-600 * time.Millisecond)
-	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
 	if !tt.HasText(props.Rows[0].Path) {
 		t.Fatal("resting pointer never showed the full path")
 	}
-	props.SuppressTooltip = true
+	suppress.Set(true)
 	tt.Frame()
 	if tt.HasText(props.Rows[0].Path) {
 		t.Fatal("a popup did not suppress the path tooltip")
@@ -95,8 +106,8 @@ func TestFileTreeRootActionsKeepTheirSlotAndTooltipIsSuppressed(t *testing.T) {
 
 func TestFileTreeSelectionFadesWhenNativeWindowLosesFocus(t *testing.T) {
 	state := &FileTreeState{}
-	tt := ui.NewTester(func(c *ui.Context) {
-		FileTree(c, setTheme(c, false), FileTreeProps{Key: "focus", Root: FileTreeRow{Name: "root"}, State: state,
+	tt := ui.NewTester(func() {
+		FileTree(setTheme(false), FileTreeProps{Key: "focus", Root: FileTreeRow{Name: "root"}, State: state,
 			Rows: []FileTreeRow{{ID: "active.sql", Name: "active.sql"}}, Selected: map[string]bool{"active.sql": true}})
 	}, 248, 200)
 	row, ok := tt.Find("active.sql")
@@ -112,7 +123,7 @@ func TestFileTreeSelectionFadesWhenNativeWindowLosesFocus(t *testing.T) {
 	if active == inactive {
 		t.Fatal("tree keyboard focus did not strengthen the selection")
 	}
-	tt.SetFocused(false)
+	tt.SetWindowActive(false)
 	if blurred := tt.Image().RGBAAt(x, y); blurred != inactive {
 		t.Fatalf("native window blur kept the active selection: active=%v blurred=%v inactive=%v", active, blurred, inactive)
 	}
@@ -133,14 +144,14 @@ func TestMaterialsFileTreeMultiSelectionContextAndPreviewPin(t *testing.T) {
 	}
 	state := s.ensureMaterialsFileManagementState()
 	s.selectMaterialsPath(s.materialsUnit.state.documents[0].Path)
-	tt := ui.NewTester(func(c *ui.Context) { s.documentTree(c, setTheme(c, false), 248) }, 248, 500)
-	if err := tt.ClickWith(ui.Ctrl, "b.json"); err != nil {
+	tt := ui.NewTester(func() { s.documentTree(setTheme(false), 248) }, 248, 500)
+	if err := clickFileTreeWith(tt, ui.Ctrl, "b.json"); err != nil {
 		t.Fatal(err)
 	}
 	if s.materialsUnit.state.documentPath != s.materialsUnit.state.documents[0].Path || len(state.selected) != 2 {
 		t.Fatal("Ctrl selection opened a document or lost the original selection")
 	}
-	if err := tt.ClickWith(ui.Shift, "c.md"); err != nil {
+	if err := clickFileTreeWith(tt, ui.Shift, "c.md"); err != nil {
 		t.Fatal(err)
 	}
 	if s.materialsUnit.state.documentPath != s.materialsUnit.state.documents[0].Path || len(state.selected) != 2 || state.selected["file:b.json"].Path == "" || state.selected["file:c.md"].Path == "" {
@@ -191,8 +202,8 @@ func TestFileTreeKeyboardSelectionAndOpenedAncestors(t *testing.T) {
 	}
 	var inputs []FileTreeInput
 	state := &FileTreeState{}
-	tt := ui.NewTester(func(c *ui.Context) {
-		FileTree(c, setTheme(c, false), FileTreeProps{Key: "keys", Root: FileTreeRow{Name: "root"}, Rows: rows, Expanded: expanded, State: state, OnInput: func(input FileTreeInput) { inputs = append(inputs, input) }})
+	tt := ui.NewTester(func() {
+		FileTree(setTheme(false), FileTreeProps{Key: "keys", Root: FileTreeRow{Name: "root"}, Rows: rows, Expanded: expanded, State: state, OnInput: func(input FileTreeInput) { inputs = append(inputs, input) }})
 	}, 248, 300)
 	if err := tt.Click("a.go"); err != nil {
 		t.Fatal(err)
@@ -208,12 +219,12 @@ func TestSkillsFileTreeUsesSharedRowsAndOnlyCopyCapability(t *testing.T) {
 	state := &skillsBrowserState{selectedDirectory: "fixture", selectedPath: "SKILL.md", expanded: map[string]bool{}, files: []map[string]any{{"relativePath": "SKILL.md", "markdown": true}, {"relativePath": "scripts/run.sql"}, {"relativePath": "assets/unknown.bin"}}}
 	s.settingsUnit.state.skillsBrowser = state
 	state.app = s
-	tt := ui.NewTester(func(c *ui.Context) { s.renderSkillsBrowserDirectory(c, setTheme(c, false), state) }, 248, 500)
+	tt := ui.NewTester(func() { s.renderSkillsBrowserDirectory(setTheme(false), state) }, 248, 500)
 	sql, ok := tt.Find("run.sql")
 	if !ok || sql.H != 24 || !state.expanded["scripts"] {
 		t.Fatal("Skills did not reuse the compact shared tree and prior default expansion")
 	}
-	if err := tt.ClickWith(ui.Ctrl, "run.sql"); err != nil {
+	if err := clickFileTreeWith(tt, ui.Ctrl, "run.sql"); err != nil {
 		t.Fatal(err)
 	}
 	if state.selectedPath != "SKILL.md" || len(state.treeSelected) != 2 {
@@ -231,4 +242,10 @@ func TestSkillsFileTreeUsesSharedRowsAndOnlyCopyCapability(t *testing.T) {
 			t.Fatalf("missing type icon for %s: %s", name, icon)
 		}
 	}
+}
+
+func clickFileTreeWith(tester *ui.Tester, mods ui.Modifiers, name string) error {
+	tester.HoldModifiers(mods)
+	defer tester.HoldModifiers(0)
+	return tester.Click(name)
 }

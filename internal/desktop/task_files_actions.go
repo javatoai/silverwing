@@ -94,6 +94,7 @@ func (s *app) refreshTaskFiles(view *taskFilesView) {
 	if !s.taskFilesCurrent(view) {
 		return
 	}
+	defer view.publish()
 	s.taskFilesUnit.jobs.cancelView(view)
 	view.epoch++
 	view.retirePreview(&s.taskFilesUnit.jobs)

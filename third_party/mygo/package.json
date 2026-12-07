@@ -5,7 +5,9 @@
   "workspaces": [
     "packages/*",
     "packages/cli/npm/*",
-    "plugins/*"
+    "plugins/*",
+    "examples/*",
+    "website"
   ],
   "scripts": {
     "build": "bun run --filter './packages/*' --filter './plugins/*' build",

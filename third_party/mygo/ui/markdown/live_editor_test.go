@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -22,7 +23,7 @@ func liveTester(src string, at int, opts EditorOptions) (*EditorState, *ui.Teste
 	s := NewEditorState(editor.NewBufferPreservingLineEndings(src))
 	s.SetSelection(at, at)
 	s.Focus()
-	tt := ui.NewTester(func(c *ui.Context) { Editor(c, s, opts).Fill() }, 700, 500)
+	tt := ui.NewTester(func() { Editor(s, opts).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 700, 500)
 	return s, tt
 }
 
@@ -76,10 +77,10 @@ func TestLiveEditorCrossBlockSelectionAndUndo(t *testing.T) {
 func TestLiveEditorSourceModeSharesHistoryAndSelection(t *testing.T) {
 	s, tt := liveTester("# Heading\n\nText", len("# Heading\n\nText"), EditorOptions{})
 	tt.Type(" one")
-	s.SourceMode = true
+	s.SetSourceMode(true)
 	tt.Frame()
 	tt.Type(" two")
-	s.SourceMode = false
+	s.SetSourceMode(false)
 	tt.Frame()
 	tt.Command("selectAll")
 	tt.Command("copy")
@@ -94,7 +95,7 @@ func TestLiveEditorSourceModeSharesHistoryAndSelection(t *testing.T) {
 
 func TestLiveEditorComplexBlocksRevealWholeSource(t *testing.T) {
 	src := "# Title\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```mermaid\ngraph LR\nA-->B\n```\n\nEnd"
-	options := &Options{Code: map[string]func(*ui.Context, *CodeBlockView){"mermaid": func(c *ui.Context, b *CodeBlockView) { ui.Text(c, "Native diagram") }}}
+	options := &Options{Code: map[string]func(*CodeBlockView){"mermaid": func(b *CodeBlockView) { ui.Text("Native diagram") }}}
 	s, tt := liveTester(src, len(src), EditorOptions{Options: options})
 	if !tt.HasText("a") || !tt.HasText("Native diagram") {
 		t.Fatalf("inactive complex renderer missing: %#v", tt.Texts())
@@ -207,13 +208,13 @@ func TestLiveEditorPointerSelectionCrossesRenderedBlocks(t *testing.T) {
 	if !ok {
 		t.Fatal("last paragraph absent")
 	}
-	tt.Press(first.X+2, first.Y+first.H/2)
+	tt.Press(ui.Point{X: first.X + 2, Y: first.Y + first.H/2}, 0)
 	frozenStart, frozenEnd := s.frozenStart, s.frozenEnd
-	tt.Move(last.X+last.W-1, last.Y+last.H/2)
+	tt.MoveTo(ui.Point{X: last.X + last.W - 1, Y: last.Y + last.H/2})
 	if s.activeStart != frozenStart || s.activeEnd != frozenEnd {
 		t.Fatal("projection moved under drag")
 	}
-	tt.Release(last.X+last.W-1, last.Y+last.H/2)
+	tt.Release(ui.Point{X: last.X + last.W - 1, Y: last.Y + last.H/2})
 	a, z := s.Selection()
 	if a >= z || !strings.Contains(s.Buffer().Slice(a, z), "\n\n") {
 		t.Fatalf("drag not continuous: %d,%d %q", a, z, s.Buffer().Slice(a, z))
@@ -227,7 +228,7 @@ func TestLiveEditorPointerSelectionCrossesRenderedBlocks(t *testing.T) {
 func TestLiveEditorRevealsCaretAtEndOfLongSource(t *testing.T) {
 	src := strings.Repeat("line 中文 😀\n", 180) + "tail"
 	s, tt := liveTester(src, 0, EditorOptions{})
-	s.SourceMode = true
+	s.SetSourceMode(true)
 	s.SetSelection(len(s.Buffer().String()), len(s.Buffer().String()))
 	tt.Frame()
 	tt.Frame()

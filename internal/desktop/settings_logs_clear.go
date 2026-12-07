@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 )
@@ -12,20 +13,27 @@ func (s *app) settingsLogsActionCurrent(action application.Action) bool {
 	return s.page == "settings" && s.settingsUnit.state.settingsPage == "logs" && s.snapshot.Home != "" && payloadString(action.Payload, "expectedHome") == s.snapshot.Home
 }
 
-func (s *app) settingsLogsClearButton(c *ui.Context, p palette) {
-	text := "清空全部日志"
-	if s.busy && s.operationKind == "logs.clear" {
-		text = "正在清空…"
+func (s *app) settingsLogsClearButton(p palette) {
+	text := func() string {
+		s.observeSettingsView()
+		if s.busy && s.operationKind == "logs.clear" {
+			return "正在清空…"
+		}
+		return "清空全部日志"
 	}
-	button := ui.ButtonBase(c.Key("logs-clear-all")).Row().Height(34).Padding(0, 9).Gap(5).Radius(7).AlignItems(ui.Center).
-		Label(text).Disabled(s.busy || s.settingsUnit.state.settingsPickerBusy || s.snapshot.Home == "")
-	if button.Hovered() {
-		button.Background(p.soft)
-	}
-	button.Children(func() { icon(c, "delete", 15, p.danger); label(c, text, 12, p.danger).NoWrap() })
-	if button.Clicked() {
+	button := ui.ButtonBase().Key("logs-clear-all").Style(style.Direction(style.Horizontal), style.Height(34), style.Padding(0, 9), style.Gap(5),
+		style.Radius(7), style.Align(style.Center), style.Hover(style.Background(p.soft))).
+		Label(text).Disabled(func() bool {
+		s.observeSettingsView()
+		return s.busy || s.settingsUnit.state.settingsPickerBusy || s.snapshot.Home == ""
+	})
+	button.Children(func() {
+		icon("delete", 15, p.danger)
+		ui.Text(text).Style(style.FontSize(12), style.TextColor(p.danger), style.NoWrap(true))
+	})
+	button.OnClick(func() {
 		s.beginSettingsLogsClear()
-	}
+	})
 }
 
 func (s *app) beginSettingsLogsClear() {

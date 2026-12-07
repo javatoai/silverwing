@@ -58,6 +58,7 @@ func (s *app) stopDesktopFeatures() {
 	s.stopTaskServices()
 	s.stopArchiveBatchDelete()
 	s.taskUnit.stopFeature()
+	s.requirementUnit.stopBatchJobs()
 	s.materialsUnit.stopFeature()
 	s.settingsUnit.stopFeature()
 	s.stopDeveloperFeatures()

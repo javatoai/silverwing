@@ -10,6 +10,7 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -37,8 +38,11 @@ type requirementReaderState struct {
 	commentResourceRetries map[string]bool
 	commentImageBatch      *requirementCommentImageBatch
 	refreshAssetIndex      bool
-	bodyScroll             ui.ScrollState
-	commentsScroll         ui.ScrollState
+	bodyScroll             *ui.ScrollState
+	commentsScroll         *ui.ScrollState
+	presentation           *ui.Signal[requirementReaderPresentation]
+	findInput              ui.Element
+	mountedKey             *string
 }
 
 func (s *app) requirementReaderScroll(reader *requirementReaderState, comments bool) *ui.ScrollState {
@@ -50,9 +54,15 @@ func (s *app) requirementReaderScroll(reader *requirementReaderState, comments b
 		return s.readingScrollState(id)
 	}
 	if comments {
-		return &reader.commentsScroll
+		if reader.commentsScroll == nil {
+			reader.commentsScroll = ui.NewScrollState()
+		}
+		return reader.commentsScroll
 	}
-	return &reader.bodyScroll
+	if reader.bodyScroll == nil {
+		reader.bodyScroll = ui.NewScrollState()
+	}
+	return reader.bodyScroll
 }
 
 func requirementReaderKey(taskID, link string) string {
@@ -461,35 +471,52 @@ func escapeRequirementCommentLabel(value string) string {
 	return out.String()
 }
 
-func (s *app) renderRequirementContent(c *ui.Context, p palette, taskID, link string) {
+func (s *app) renderRequirementContent(p palette, taskID, link string) {
 	if strings.TrimSpace(link) == "" {
-		label(c, "该任务尚未填写需求链接", 12, p.muted).Padding(16)
+		label("该任务尚未填写需求链接", 12, p.muted).Style(style.Padding(16))
 		return
 	}
 	reader := s.requirementReader(taskID, link)
 	state := s.ensureRequirementContentJobs()
-	state.visible = requirementReaderKey(taskID, reader.url)
+	key := requirementReaderKey(taskID, reader.url)
+	state.visible = key
+	reader.mountedKey = &key
 	if state.entered != reader {
 		s.retireRequirementCommentImages(state.entered)
 		state.entered = reader
 	}
-	if reader.body == nil && !reader.bodyLoading && reader.bodyError == "" && !s.requirementRefreshing(link) {
+	ui.OnCleanup(func() {
+		if reader.mountedKey != &key {
+			return
+		}
+		reader.mountedKey = nil
+		if state.visible == key {
+			state.visible = ""
+			s.observeRequirementContentJobs()
+		}
+	})
+	bindRequirementReaderShortcuts(s, reader)
+	ui.Current().Post(s.refreshRequirementDesktop)
+	ui.Column().Key("requirement-content-"+key).Style(style.Width(style.Fill), style.Grow(1), style.MinHeight(0), style.Gap(8)).Children(func() {
+		s.renderRequirementReadonlyMarkdownReader(p, reader)
+	})
+}
+
+func (s *app) observeActiveRequirementReader(reader *requirementReaderState) {
+	if reader.body == nil && !reader.bodyLoading && reader.bodyError == "" && !s.requirementRefreshing(reader.url) {
 		s.requestRequirementContent(reader, false, false)
 	}
-	if (reader.comments == nil || reader.commentsDirty) && !reader.commentsLoading && reader.commentsError == "" && !s.requirementRefreshing(link) {
+	if (reader.comments == nil || reader.commentsDirty) && !reader.commentsLoading && reader.commentsError == "" && !s.requirementRefreshing(reader.url) {
 		s.requestRequirementContent(reader, true, false)
 	}
-	ui.Column(c.Key("requirement-content-" + requirementReaderKey(taskID, link))).FillWidth().Grow(1).MinHeight(0).Gap(8).Children(func() {
-		s.renderRequirementReaderNotice(c, p, reader)
-		s.renderRequirementReadonlyMarkdownReader(c, p, reader)
-	})
+	s.observeRequirementReaderResources(reader)
 }
 
 func requirementReaderLoading(reader *requirementReaderState) bool {
 	return reader == nil || reader.bodyLoading || reader.commentsLoading
 }
 
-func (s *app) renderRequirementReaderNotice(c *ui.Context, p palette, reader *requirementReaderState) {
+func (s *app) observeRequirementReaderResources(reader *requirementReaderState) {
 	s.queueRequirementCommentImages(reader)
 	body := reader.body
 	if body != nil {
@@ -506,12 +533,12 @@ func (s *app) renderRequirementReaderNotice(c *ui.Context, p palette, reader *re
 	}
 }
 
-func (s *app) renderRequirementBody(c *ui.Context, p palette, reader *requirementReaderState) {
-	s.renderRequirementReaderNotice(c, p, reader)
+func (s *app) renderRequirementBody(p palette, reader *requirementReaderState) {
+	s.observeRequirementReaderResources(reader)
 	if reader.body == nil {
 		return
 	}
 	if strings.TrimSpace(reader.body.Body) == "" {
-		label(c, "该工作项没有可读取的正文", 12, p.muted)
+		label("该工作项没有可读取的正文", 12, p.muted)
 	}
 }

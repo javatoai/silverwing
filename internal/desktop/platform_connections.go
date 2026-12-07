@@ -378,7 +378,7 @@ func (s *app) beginPlatformRequest(write bool) *asyncjob.Lease {
 
 func (s *app) runPlatformRequest(lease *asyncjob.Lease, run func(context.Context) (application.ActionResult, error), finish func(application.ActionResult, error)) {
 	win, jobs := s.win, &s.settingsUnit.state.platformJobs
-	win.Invalidate()
+	s.refreshDesktop()
 	go func() {
 		ctx, cancel := context.WithTimeout(lease.Context(), 30*time.Second)
 		result, err := run(ctx)
@@ -388,7 +388,7 @@ func (s *app) runPlatformRequest(lease *asyncjob.Lease, run func(context.Context
 				if win.IsDestroyed() {
 					return false
 				}
-				win.Update(callback)
+				s.postDesktop(win, callback)
 				return true
 			}, func() {
 				if s.win == win && !win.IsDestroyed() {

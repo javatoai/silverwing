@@ -3,26 +3,28 @@ package desktop
 import (
 	"silverwing-go/internal/production"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func productionDisclosure(c *ui.Context, p palette, key, title string, open *bool, body func()) {
-	d := ui.CollapsibleBase(c.Key(key), open)
-	d.Trigger.AlignSelf(ui.Start).MinHeight(26).Padding(2, 4).Radius(6).Gap(6).AlignItems(ui.Center).Label(title)
-	if d.Trigger.Hovered() {
-		d.Trigger.Background(p.soft)
-	}
-	if d.Trigger.Focused() {
-		d.Trigger.Border(1, p.blue)
-	}
-	d.Trigger.Children(func() {
-		icon(c, map[bool]string{true: "chevron", false: "chevron-right"}[*open], 12, p.muted)
-		label(c, title, 12, p.muted).NoWrap()
+func productionDisclosure(p palette, key, title string, open *bool, body func()) {
+	expanded := ui.NewSignal(*open)
+	ui.Watch(expanded.Get, func(value, _ bool) { *open = value })
+	d := ui.CollapsibleBase(expanded)
+	d.Trigger.Key(key).Label(title).Style(style.AlignSelf(style.Start), style.MinHeight(26),
+		style.Padding(2, 4), style.Radius(6), style.Gap(6), style.Align(style.Center),
+		style.Hover(style.Background(p.soft)), style.FocusVisible(style.BorderWidth(1), style.BorderColor(p.blue))).
+		Children(func() {
+			ui.Show(expanded, func() { icon("chevron", 12, p.muted) }, func() { icon("chevron-right", 12, p.muted) })
+			label(title, 12, p.muted).Style(style.NoWrap(true))
+		})
+	d.Panel(func(panel ui.Element) {
+		panel.Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Padding(4, 0))
+		body()
 	})
-	d.Panel(body).FillWidth().MinWidth(0).Gap(8).Padding(4, 0)
 }
 
-func (s *app) renderProductionSectionFeedback(c *ui.Context, p palette, result productionSectionPresentation) {
+func (s *app) renderProductionSectionFeedback(p palette, result productionSectionPresentation) {
 	if result.Message != "" && result.Message != result.Activity {
 		color := p.muted
 		switch result.State {
@@ -33,35 +35,35 @@ func (s *app) renderProductionSectionFeedback(c *ui.Context, p palette, result p
 		case "skipped":
 			color = p.text
 		}
-		label(c, result.Message, 12, color).Wrap().Selectable()
+		label(result.Message, 12, color).Style(style.Wrap(true)).Selectable()
 	}
 }
 
-func (s *app) renderProductionRelations(c *ui.Context, p palette, v *productionView, b production.Batch, blocked bool) {
+func (s *app) renderProductionRelations(p palette, v *productionView, b production.Batch, blocked bool) {
 	for _, relation := range productionRelations(v.Preview, b) {
 		if relation.Included || !relation.Known {
 			continue
 		}
-		ui.Column(c.Key("production-relation-" + relation.Key)).FillWidth().MinWidth(0).Gap(8).Label("同步关系 " + relation.Key).Children(func() {
-			ui.Row(c).FillWidth().MinWidth(0).Gap(12).AlignItems(ui.Start).Children(func() {
-				label(c, relation.Label, 12, p.text).Grow(1).MinWidth(0).Wrap().Tooltip(relation.Label)
-				label(c, "需要合并", 12, p.muted).Shrink(0).NoWrap().Tooltip(relation.Explanation)
+		ui.Column().Key("production-relation-"+relation.Key).Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8)).Label("同步关系 " + relation.Key).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(12), style.Align(style.Start)).Children(func() {
+				label(relation.Label, 12, p.text).Style(style.Grow(1), style.MinWidth(0), style.Wrap(true)).Tooltip(relation.Label)
+				label("需要合并", 12, p.muted).Style(style.NoShrink(true), style.NoWrap(true)).Tooltip(relation.Explanation)
 			})
 			if relation.NeedsMainSync {
-				label(c, "先将生产 Tag 合入 "+b.Target.MainBranch+"，再同步 release。", 11, p.muted).Wrap()
+				label("先将生产 Tag 合入 "+b.Target.MainBranch+"，再同步 release。", 11, p.muted).Style(style.Wrap(true))
 			}
-			ui.Row(c).FillWidth().MinWidth(0).Gap(8).Wrap().AlignItems(ui.Center).Justify(ui.End).Label("同步操作 " + relation.Key).Children(func() {
-				if productionButton(c, "production-relation-diff-"+relation.Key, relation.DiffLabel, p, false, false) {
+			ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Wrap(true), style.Align(style.Center), style.Justify(style.End)).Label("同步操作 " + relation.Key).Children(func() {
+				productionButton("production-relation-diff-"+relation.Key, relation.DiffLabel, p, false, false).OnClick(s.productionAction(func() {
 					s.openProductionDiff(v, relation.Label, relation.Source, relation.Target, relation.SourceSHA, relation.TargetSHA, true)
-				}
-				if productionButton(c, "production-relation-merge-"+relation.Key, relation.MergeLabel, p, !relation.NeedsMainSync, blocked || relation.NeedsMainSync) {
+				}))
+				productionButton("production-relation-merge-"+relation.Key, relation.MergeLabel, p, !relation.NeedsMainSync, blocked || relation.NeedsMainSync).OnClick(s.productionAction(func() {
 					v.ActiveStep = 5
 					if relation.Key == "main" {
 						s.confirmProductionMain(v)
 					} else {
 						s.confirmProductionSync(v, *v.Preview)
 					}
-				}
+				}))
 			})
 		})
 	}

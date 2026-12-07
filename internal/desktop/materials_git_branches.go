@@ -6,7 +6,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/workspace"
@@ -118,6 +117,7 @@ func (s *app) beginDocumentsGitLogin(target documentsGitTarget) {
 		return
 	}
 	s.startMaterialsGitBranchRead(target, state.scope, branches, login, update)
+	s.refreshDesktop()
 }
 
 func (s *app) startMaterialsGitBranchRead(target documentsGitTarget, scope workspace.MaterialsGitScope, backend application.MaterialsGitBranchesBackend, login application.MaterialsGitLoginBackend, update func(func())) {
@@ -174,6 +174,7 @@ func (s *app) startMaterialsGitBranchRead(target documentsGitTarget, scope works
 			return
 		}
 		update(func() {
+			defer s.refreshDesktop()
 			if s.documentsGitBranchesCurrent(target) != state {
 				return
 			}
@@ -194,14 +195,11 @@ func (s *app) startMaterialsGitBranchRead(target documentsGitTarget, scope works
 					s.lastMessage = "Git 登录验证通过，已刷新远程分支"
 				}
 			}
-			if window != nil {
-				window.Invalidate()
-			}
 		})
 	}()
 }
 
-func (s *app) prepareDocumentsGitLoginTerminal(target documentsGitTarget, services ui.Services, open bool) {
+func (s *app) prepareDocumentsGitLoginTerminal(target documentsGitTarget, clipboard textClipboard, open bool) {
 	state := s.documentsGitBranchesCurrent(target)
 	backend, ok := s.backend.(application.MaterialsGitLoginBackend)
 	window := s.win
@@ -212,6 +210,7 @@ func (s *app) prepareDocumentsGitLoginTerminal(target documentsGitTarget, servic
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	state.terminalPreparing, state.cancel, state.done = true, cancel, make(chan struct{})
+	s.refreshDesktop()
 	go func() {
 		defer close(state.done)
 		defer cancel()
@@ -220,17 +219,15 @@ func (s *app) prepareDocumentsGitLoginTerminal(target documentsGitTarget, servic
 			return
 		}
 		update(func() {
+			defer s.refreshDesktop()
 			if s.documentsGitBranchesCurrent(target) != state {
 				return
 			}
 			state.terminalPreparing = false
 			if err != nil {
 				s.lastError = "准备 Git 验证命令失败：" + err.Error()
-			} else if s.copyTextToClipboard(services, command, "已复制 Git 验证命令") && open {
+			} else if s.copyTextToClipboard(clipboard, command, "已复制 Git 验证命令") && open {
 				s.act("system.terminal", "", "", "", state.scope.Home, "", nil)
-			}
-			if window != nil {
-				window.Invalidate()
 			}
 		})
 	}()

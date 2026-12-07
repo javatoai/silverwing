@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -16,7 +17,7 @@ func codeGapNativeTester(source string, width int, zoom float32, sourceMode, rea
 	s.SourceMode = sourceMode
 	opts := EditorOptions{InPlaceCode: true, InPlaceTables: true, RenderedLinks: true, ContinueBlocks: true, ReadOnly: readOnly,
 		Options: &Options{Theme: &Theme{FontSize: 15, LineHeight: 1.6}}, OnChange: func() { *changed = *changed + 1 }}
-	view := ui.NewTester(func(c *ui.Context) { Editor(c, s, opts).Fill() }, width, 420)
+	view := ui.NewTester(func() { Editor(s, opts).Style(style.Width(style.Fill), style.Height(style.Fill)) }, float32(width), 420)
 	view.SetZoom(zoom)
 	at := strings.Index(s.source, "SELECT")
 	s.SetSelection(at, at)
@@ -129,7 +130,7 @@ func TestLiveCodeGapTypingEnterIMEAndPasteAreOutsideFencesAndOneUndo(t *testing.
 					t.Fatal(err)
 				}
 			} else {
-				view.ClickAt(first.X+30, (first.Y+first.H+second.Y)/2)
+				view.ClickAt(ui.Point{X: first.X + 30, Y: (first.Y + first.H + second.Y) / 2})
 			}
 			if buffer.Version() != version || buffer.OriginalText() != source || changes != 0 {
 				t.Fatal("gap focus changed committed source")
@@ -261,7 +262,7 @@ func TestLiveCodeGapSourceModeAndReadOnlyKeepOriginalContracts(t *testing.T) {
 	if second.Y-first.Y-first.H < s.view.th.FontSize*s.view.th.LineHeight-.1 {
 		t.Fatal("read-only neighboring cards lost their visual separation")
 	}
-	view.ClickAt(first.X+30, (first.Y+first.H+second.Y)/2)
+	view.ClickAt(ui.Point{X: first.X + 30, Y: (first.Y + first.H + second.Y) / 2})
 	view.Type("不能写")
 	view.Key(0, ui.KeyEnter)
 	if s.Buffer().Version() != 0 || s.Buffer().OriginalText() != source || changes != 0 {
@@ -336,7 +337,7 @@ func TestLiveCodeGapPureReaderRetainsSharedBlockSpacing(t *testing.T) {
 	left, right := codeGapSourceParts("\n", "")
 	source := left + right
 	opts := &Options{Theme: &Theme{FontSize: 15, LineHeight: 1.6}}
-	view := ui.NewTester(func(c *ui.Context) { View(c, source, opts).FillWidth() }, 700, 420)
+	view := ui.NewTester(func() { View(source, opts).Style(style.Width(style.Fill)) }, 700, 420)
 	first, second := codeGapCardBounds(t, view)
 	if second.Y-first.Y-first.H <= .1 {
 		t.Fatal("shared native reader rendered touching code card borders")

@@ -35,7 +35,7 @@
 | Windows 系统工具、Linux 桌面工具 | 保留平台原生命令、查找和参数约束 | 原有生命周期；不套用 AI 命名隔离或业务代理策略 |
 | 离线 Mermaid | 已验证的随包绝对路径；无 Node 发现或联网安装 | 原有 5 秒总限制、输出上限与 Runner 清理 |
 
-Genbu 状态查询、生产发布的 Genbu 查询和 Dragon 提测审批使用内置平台客户端。在「设置 → 工具与连接 → 平台连接」读取原工具的共用账号 `~/.snowball-config/credentials.json`，只有点击「保存账号」才会更新该文件。Windows 使用 `%USERPROFILE%\.snowball-config\credentials.json`。
+Genbu 状态查询、生产发布的 Genbu 查询和 Dragon 提测审批使用内置平台客户端。在「设置 → 平台连接」读取原工具的共用账号 `~/.snowball-config/credentials.json`，只有点击「保存账号」才会更新该文件。Windows 使用 `%USERPROFILE%\.snowball-config\credentials.json`。
 
 所有 `--conf-dir` 使用同一份账号文件，连接开关保存在各自的配置目录。内置客户端的登录会话与原工具的会话缓存独立。旧配置目录中的 `genbu.json` 原样保留，新连接始终读取用户目录中的共用账号文件。
 

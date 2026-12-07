@@ -123,12 +123,16 @@ func TestWorkspaceMergeBatchRetiresCompletionWhenTaskWorkspaceChanges(t *testing
 
 func TestWorkspaceMergeBatchCancellationKeepsBusyUntilPartialResultsReturn(t *testing.T) {
 	appState, state, action, operationCtx := workspaceMergeBatchRunningFixture(t)
-	tester := ui.NewTester(func(c *ui.Context) {
-		appState.renderWorkspaceMergeBatchDialog(c, setTheme(c, false))
+	tester := ui.NewTester(func() {
+		appState.renderWorkspaceMergeBatchDialog(setTheme(false))
 	}, 760, 600)
 
 	if !cancellableOperation("workspace.merge-batch") || !tester.HasText("取消合并") {
 		t.Fatal("a running batch must expose its explicit cancellation action")
+	}
+	tester.Key(0, ui.KeyEscape)
+	if !state.Open || !tester.HasText("取消合并") {
+		t.Fatal("Escape dismissed a running batch")
 	}
 	if err := tester.Click("取消合并"); err != nil {
 		t.Fatal(err)
@@ -154,6 +158,14 @@ func TestWorkspaceMergeBatchCancellationKeepsBusyUntilPartialResultsReturn(t *te
 	}
 	if state.Results.Items[0].Outcome != workspace.MainBranchMerged || state.Results.Items[1].Outcome != workspace.MainBranchFailed || !strings.Contains(state.Results.Items[1].Message, "未执行") {
 		t.Fatalf("completed and unstarted results were not preserved: %#v", state.Results.Items)
+	}
+	tester.Frame()
+	if !tester.HasText("处理 2 个工作区 · 成功 1 · 冲突 0 · 失败 1") || tester.HasText("正在取消…") {
+		t.Fatal("retained dialog did not replace its pending state with the partial result")
+	}
+	tester.Key(0, ui.KeyEscape)
+	if state.Open || tester.HasText("批量合并主分支") {
+		t.Fatal("Escape did not dismiss the finished batch")
 	}
 }
 
@@ -315,10 +327,10 @@ func TestWorkspaceMergeBatchDialogLayoutCapture(t *testing.T) {
 				appState.cancelOperation = func() {}
 				appState.operationCancelling = scene.cancelling
 			}
-			tester := ui.NewTester(func(c *ui.Context) {
-				p := setTheme(c, scene.dark)
-				appState.renderWorkspaceMergeBatchDialog(c, p)
-			}, scene.width, scene.height)
+			tester := ui.NewTester(func() {
+				p := setTheme(scene.dark)
+				appState.renderWorkspaceMergeBatchDialog(p)
+			}, float32(scene.width), float32(scene.height))
 			tester.Frame()
 			if !tester.HasText("批量合并主分支") || !tester.HasText("origin/main → "+target) || !tester.HasText("没有与当前分支匹配的任务目标分支") {
 				t.Fatal("dialog frame omitted its title, merge direction, or disabled-module reason")

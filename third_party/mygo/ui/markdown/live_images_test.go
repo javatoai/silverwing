@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -10,8 +11,8 @@ import (
 
 func imageNativeTester(source string) (*EditorState, *ui.Tester) {
 	s := NewEditorState(editor.NewBufferPreservingLineEndings(source))
-	view := ui.NewTester(func(c *ui.Context) {
-		Editor(c, s, EditorOptions{InPlaceImages: true, InPlaceCode: true, InPlaceTables: true, RenderedLinks: true, ContinueBlocks: true, SmartEditing: true}).Fill()
+	view := ui.NewTester(func() {
+		Editor(s, EditorOptions{InPlaceImages: true, InPlaceCode: true, InPlaceTables: true, RenderedLinks: true, ContinueBlocks: true, SmartEditing: true}).Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 800, 600)
 	s.Focus()
 	view.Frame()
@@ -178,7 +179,7 @@ func TestImagePasteTableCodeAndSourceBoundaries(t *testing.T) {
 		t.Fatal("table parse lost")
 	}
 	s, _ = imageNativeTester("plain")
-	s.SourceMode = true
+	s.SetSourceMode(true)
 	s.SetSelection(5, 5)
 	if err := s.InsertImageParagraphsAt(s.CaptureInsertionPoint(), []string{"![a](a.png)"}); err != nil {
 		t.Fatal(err)
@@ -229,7 +230,7 @@ func TestImageContainerWritingIMEAndInlineBoundaries(t *testing.T) {
 
 func TestImageFeatureDefaultsAndReadOnlyGuards(t *testing.T) {
 	s := NewEditorState(editor.NewBuffer("![a](a.png)"))
-	v := ui.NewTester(func(c *ui.Context) { Editor(c, s, EditorOptions{}).Fill() }, 800, 400)
+	v := ui.NewTester(func() { Editor(s, EditorOptions{}).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 800, 400)
 	v.Frame()
 	if _, ok := s.SelectedImage(); ok || s.opts.InPlaceImages {
 		t.Fatal("images enabled by default")
@@ -782,8 +783,8 @@ func TestReviewR4ImageCompositionSkipsNestedAltSubtree(t *testing.T) {
 func TestReviewR4ImageWritingPreservesDraftFencePolicy(t *testing.T) {
 	source := strings.Repeat(string(rune(96)), 3) + "\n\n- hello\n\n- world"
 	s := NewEditorState(editor.NewBufferPreservingLineEndings(source))
-	v := ui.NewTester(func(c *ui.Context) {
-		Editor(c, s, EditorOptions{InPlaceImages: true, InPlaceCode: true, ContinueBlocks: true, ConfirmCodeFenceOnEnter: true}).Fill()
+	v := ui.NewTester(func() {
+		Editor(s, EditorOptions{InPlaceImages: true, InPlaceCode: true, ContinueBlocks: true, ConfirmCodeFenceOnEnter: true}).Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 800, 600)
 	s.Focus()
 	v.Frame()

@@ -3,10 +3,13 @@ package desktop
 import (
 	"math"
 	"slices"
+	"sort"
 	"strings"
+	"sync"
 	"unicode/utf16"
 	"unicode/utf8"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -46,10 +49,143 @@ func equalNativeRichTextSpans(a, b []ui.Span) bool {
 }
 
 func equalNativeRichTextSpanStyle(a, b ui.Span) bool {
-	return a.Font == b.Font && a.Size == b.Size && a.Weight == b.Weight && a.Italic == b.Italic && a.Color == b.Color &&
-		a.Underline == b.Underline && a.WavyUnderline == b.WavyUnderline && a.Strikethrough == b.Strikethrough &&
-		a.DecorationColor == b.DecorationColor && a.DecorationThickness == b.DecorationThickness && a.Background == b.Background &&
-		a.LetterSpacing == b.LetterSpacing && a.Features == b.Features
+	return a.Style == b.Style && a.ObjectWidth == b.ObjectWidth &&
+		a.ObjectHeight == b.ObjectHeight && a.ObjectDescent == b.ObjectDescent
+}
+
+// Keep equal constant run styles reusable. MyGo bundles compare by identity.
+type nativeRichSpanStyle struct {
+	family                    string
+	size                      float32
+	weight                    int
+	color, background         s.Color
+	italic, strike, underline bool
+}
+
+var nativeRichSpanStyles = struct {
+	sync.Mutex
+	values map[nativeRichSpanStyle]s.Attr
+}{values: make(map[nativeRichSpanStyle]s.Attr)}
+
+func (look nativeRichSpanStyle) attribute() s.Attr {
+	nativeRichSpanStyles.Lock()
+	defer nativeRichSpanStyles.Unlock()
+	attr, ok := nativeRichSpanStyles.values[look]
+	if !ok {
+		attr = s.Of(s.Font(look.family), s.FontSize(look.size), s.FontWeight(look.weight),
+			s.TextColor(look.color), s.Background(look.background), s.Italic(look.italic),
+			s.Strikethrough(look.strike), s.Underline(look.underline))
+		nativeRichSpanStyles.values[look] = attr
+	}
+	return attr
+}
+
+// The native shaper counts runes. Input services and the document model use
+// UTF-16. Keep this translation at the editor's geometry boundary.
+type nativeRichTextShape interface {
+	CaretAt(ui.TextCaretPosition) (x, y, height float32)
+	PositionAt(x, y float32) ui.TextCaretPosition
+	MoveCaret(ui.TextCaretPosition, int) ui.TextCaretPosition
+	PreviousBoundary(int) int
+	NextBoundary(int) int
+}
+
+type nativeRichTextLayout struct {
+	shape         nativeRichTextShape
+	width, height float32
+	zoom          float32
+	units         []int
+	selection     func(int, int) []ui.Rect
+	paint         func(*ui.Painter, float32, float32, s.Color)
+}
+
+func shapeNativeRichText(text string, spans []ui.Span, font ui.Font, lineHeight, width, zoom float32) *nativeRichTextLayout {
+	attrs := s.Of(s.Font(font.Family), s.FontSize(font.Size), s.FontWeight(font.Weight),
+		s.Italic(font.Italic), s.FontFeatures(font.Features), s.LineHeight(lineHeight))
+	layout := ui.ShapeRichText(spans, attrs, width/zoom)
+	units := make([]int, 1, 1+utf8.RuneCountInString(text))
+	unit := 0
+	for _, r := range text {
+		unit++
+		if r > 0xFFFF {
+			unit++
+		}
+		units = append(units, unit)
+	}
+	return &nativeRichTextLayout{
+		shape: layout, width: layout.Width * zoom, height: layout.Height * zoom, units: units, zoom: zoom,
+		selection: func(start, end int) []ui.Rect {
+			formed := layout.Selection(start, end)
+			rects := make([]ui.Rect, 0, len(formed))
+			for _, r := range formed {
+				rects = append(rects, ui.Rect{X: r.X * zoom, Y: r.Y * zoom, W: r.W * zoom, H: r.H * zoom})
+			}
+			return rects
+		},
+		paint: func(p *ui.Painter, x, y float32, color s.Color) {
+			if zoom == 1 {
+				p.TextSpans(layout, spans, x, y, color)
+				return
+			}
+			p.Transform(ui.Scaling(zoom, zoom).Around(x, y), func() {
+				p.TextSpans(layout, spans, x, y, color)
+			})
+		},
+	}
+}
+
+func (l *nativeRichTextLayout) runeAt(unit int) int {
+	i := sort.SearchInts(l.units, unit)
+	if i < len(l.units) && l.units[i] == unit {
+		return i
+	}
+	return max(0, i-1)
+}
+
+func (l *nativeRichTextLayout) unitAt(index int) int {
+	return l.units[max(0, min(index, len(l.units)-1))]
+}
+
+func (l *nativeRichTextLayout) Size() (float32, float32) {
+	return l.width, l.height
+}
+
+func (l *nativeRichTextLayout) CaretAt(position ui.TextCaretPosition) ui.Rect {
+	position.Index = l.runeAt(position.Index)
+	x, y, height := l.shape.CaretAt(position)
+	return ui.Rect{X: x * l.zoom, Y: y * l.zoom, W: 1, H: height * l.zoom}
+}
+
+func (l *nativeRichTextLayout) PositionAt(point ui.Point) ui.TextCaretPosition {
+	position := l.shape.PositionAt(point.X/l.zoom, point.Y/l.zoom)
+	position.Index = l.unitAt(position.Index)
+	return position
+}
+
+func (l *nativeRichTextLayout) IndexAt(point ui.Point) int {
+	return l.PositionAt(point).Index
+}
+
+func (l *nativeRichTextLayout) MoveCaret(position ui.TextCaretPosition, direction int) ui.TextCaretPosition {
+	position.Index = l.runeAt(position.Index)
+	next := l.shape.MoveCaret(position, direction)
+	next.Index = l.unitAt(next.Index)
+	return next
+}
+
+func (l *nativeRichTextLayout) PreviousBoundary(unit int) int {
+	return l.unitAt(l.shape.PreviousBoundary(l.runeAt(unit)))
+}
+
+func (l *nativeRichTextLayout) NextBoundary(unit int) int {
+	return l.unitAt(l.shape.NextBoundary(l.runeAt(unit)))
+}
+
+func (l *nativeRichTextLayout) SelectionRects(r ui.TextInputRange) []ui.Rect {
+	if r.Start == r.End {
+		return nil
+	}
+	return l.selection(l.runeAt(r.Start), l.runeAt(r.End))
 }
 
 func normalizeNativeRichTextRange(text string, r ui.TextInputRange) ui.TextInputRange {
@@ -112,7 +248,7 @@ func appendNativeRichTextSlice(dst *[]ui.Span, spans []ui.Span, startByte, endBy
 		part := span
 		part.Text = span.Text[left-spanStart : right-spanStart]
 		if marked {
-			part.WavyUnderline = true
+			part.Style = s.Of(part.Style, s.WavyUnderline(true))
 		}
 		*dst = append(*dst, part)
 	}

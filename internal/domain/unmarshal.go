@@ -176,7 +176,7 @@ func (v *ToolVisibilitySettings) UnmarshalJSON(data []byte) error {
 }
 func (v *SidebarVisibilitySettings) UnmarshalJSON(data []byte) error {
 	type plain SidebarVisibilitySettings
-	x, e := decodeWithDefaults(data, plain{Requirements: true, Tools: true, Production: true, Services: true})
+	x, e := decodeWithDefaults(data, plain(defaultSidebarVisibilitySettings()))
 	*v = SidebarVisibilitySettings(x)
 	return e
 }

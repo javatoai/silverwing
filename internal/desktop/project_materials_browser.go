@@ -91,20 +91,36 @@ func (s *app) observeProjectMaterials() {
 	if pane.materialsUnit.state.documentsLoaded {
 		pane.observeMaterialsLiveRefresh()
 	}
+	if pane.shell != nil {
+		pane.shell.changes.Update(func(revision uint64) uint64 { return revision + 1 })
+	}
 }
 
-func (s *app) renderProjectMaterialsLayers(c *ui.Context, p palette) {
-	if pane := s.visibleProjectMaterials(); pane != nil {
-		pane.actionDialog(c, p)
-		pane.renderMaterialsFileManagementDialogs(c, p)
-		pane.renderMarkdownRichLinkDialog(c, p)
-		pane.renderMarkdownLinkFile(c, p)
-		pane.renderMarkdownBitmapViewer(c, p)
-		pane.renderConfirmationDialog(c, p)
-		pane.renderOperationNotifications(c)
-		pane.observeMaterialTextInput()
-		pane.observeReadingSession()
+func (s *app) renderProjectMaterialsLayers(p palette) {
+	pane := s.visibleProjectMaterials()
+	if pane == nil {
+		return
 	}
+	shell := pane.desktopState()
+	materials := &pane.materialsUnit.state
+	type actionOwner struct {
+		open             bool
+		kind, mode, path string
+	}
+	desktopLayer(shell, func() actionOwner {
+		return actionOwner{pane.dialogOpen, pane.form.kind, pane.form.mode, pane.form.path}
+	}, func() { pane.actionDialog(p) })
+	pane.renderMaterialsFileManagementDialogs(p)
+	desktopLayer(shell, func() *markdownRichLinkDialogState {
+		if state := pane.activeMarkdownEditorForDialog(); state != nil {
+			return state.richLink
+		}
+		return nil
+	}, func() { pane.renderMarkdownRichLinkDialog(p) })
+	desktopLayer(shell, func() *markdownLinkFilePreview { return materials.markdownLinkFile }, func() { pane.renderMarkdownLinkFile(p) })
+	desktopLayer(shell, func() *markdownBitmapViewerState { return materials.markdownBitmapViewer }, func() { pane.renderMarkdownBitmapViewer(p) })
+	pane.renderConfirmationDialog(p)
+	ui.Watch(shell.changes.Get, func(_, _ uint64) { pane.renderOperationNotifications() })
 }
 
 func (v *projectInstructionsView) stop() {

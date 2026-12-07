@@ -136,11 +136,11 @@ func (s *app) dispatchIndependentRequirementContent(action application.Action) b
 		return true
 	}
 	backend, win, state := s.backend, s.win, s.requirementUnit.state.requirementContentJobs
-	win.Invalidate()
+	s.refreshRequirementDesktop()
 	go func() {
 		result, err := executeRequirementContentJob(backend, request)
 		if !win.IsDestroyed() {
-			win.Update(func() { s.finishRequirementContentJob(request, result, err) })
+			s.postDesktop(win, func() { s.finishRequirementContentJob(request, result, err) })
 		}
 		request.cancel()
 		state.mu.Lock()

@@ -6,68 +6,97 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/platform"
 )
 
-func (s *app) settingsCLIBundle(c *ui.Context, p palette) {
-	var status platform.CLIBundleStatus
-	if current := s.settingsUnit.state.settingsCLIBundleStatus; current != nil {
-		status = *current
-	}
+func (s *app) settingsCLIBundle(p palette) {
 	description := "在终端批量构建 Tag、查询 Genbu 状态和执行 UAT 操作。"
 	if runtime.GOOS == "windows" {
 		description += " 安装目录会自动加入用户 PATH。"
 	}
-	settingsCard(c, p, "sw 命令行", description, func() {
-		s.settingsCLIBundleAction(c, p, "install-sw-cli", "folder", "选择目录并安装", status.CLIPath != "", true, func() {
-			var start string
-			if status.CLIPath != "" {
-				start = filepath.Dir(status.CLIPath)
-			} else {
-				home, err := os.UserHomeDir()
-				if err != nil {
-					s.lastError = err.Error()
-					return
-				}
-				start = home
+	type artifact struct {
+		path     string
+		checking bool
+	}
+	settingsCard(p, "sw 命令行", description, func() {
+		ui.DynamicOn(func() artifact {
+			s.observeSettingsView()
+			var current artifact
+			if status := s.settingsUnit.state.settingsCLIBundleStatus; status != nil {
+				current.path = status.CLIPath
 			}
-			s.pickNativePath("选择 sw 安装目录", start, true, nil, func(dir string) {
-				if s.showingCLIBundleSettings() {
-					s.act("cli.bundle.install", "", "", "", dir, "", map[string]any{"artifact": "cli", "confirmed": true})
+			current.checking = s.operationKind == "cli.bundle.status" || s.settingsUnit.state.settingsLoaded == ""
+			return current
+		}, func(current artifact) {
+			s.settingsCLIBundleAction(p, "install-sw-cli", "folder", "选择目录并安装", current.path != "", true, func() {
+				var start string
+				if current.path != "" {
+					start = filepath.Dir(current.path)
+				} else {
+					home, err := os.UserHomeDir()
+					if err != nil {
+						s.lastError = err.Error()
+						s.refreshDesktop()
+						return
+					}
+					start = home
 				}
+				s.pickNativePath("选择 sw 安装目录", start, true, nil, func(dir string) {
+					if s.showingCLIBundleSettings() {
+						s.act("cli.bundle.install", "", "", "", dir, "", map[string]any{"artifact": "cli", "confirmed": true})
+					}
+				})
 			})
 		})
 	})
-	settingsCard(c, p, "silverwing-tag Skill", "~/.agents/skills/silverwing-tag", func() {
-		s.settingsCLIBundleAction(c, p, "install-sw-skill", "plus", "安装 Skill", status.SkillPath != "", false, func() {
-			s.act("cli.bundle.install", "", "", "", "", "", map[string]any{"artifact": "skill", "confirmed": true})
+	settingsCard(p, "silverwing-tag Skill", "~/.agents/skills/silverwing-tag", func() {
+		ui.DynamicOn(func() artifact {
+			s.observeSettingsView()
+			var current artifact
+			if status := s.settingsUnit.state.settingsCLIBundleStatus; status != nil {
+				current.path = status.SkillPath
+			}
+			current.checking = s.operationKind == "cli.bundle.status" || s.settingsUnit.state.settingsLoaded == ""
+			return current
+		}, func(current artifact) {
+			s.settingsCLIBundleAction(p, "install-sw-skill", "plus", "安装 Skill", current.path != "", false, func() {
+				s.act("cli.bundle.install", "", "", "", "", "", map[string]any{"artifact": "skill", "confirmed": true})
+			})
 		})
 	})
-	if message := s.settingsUnit.state.settingsOutput; message != "" {
-		label(c, message, 12, p.muted).Wrap().Selectable()
-	}
+	message := func() string { s.observeSettingsView(); return s.settingsUnit.state.settingsOutput }
+	ui.Show(func() bool { return message() != "" }, func() {
+		ui.Text(message).Style(style.FontSize(12), style.TextColor(p.muted), style.Wrap(true)).Selectable()
+	})
 }
 
-func (s *app) settingsCLIBundleAction(c *ui.Context, p palette, key, iconName, text string, installed, primary bool, install func()) {
+func (s *app) settingsCLIBundleAction(p palette, key, iconName, text string, installed, primary bool, install func()) {
 	if installed {
-		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-			pill(c, "已安装", p)
-			ui.Spacer(c)
-			if action(c, key, "refresh", "重新安装", p, false) && !s.busy {
-				install()
-			}
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12), style.Align(style.Center)).Children(func() {
+			pill("已安装", p)
+			ui.Spacer()
+			actionButton(key, "refresh", "重新安装", p, false).Disabled(func() bool { s.observeSettingsView(); return s.busy }).OnClick(func() {
+				if !s.busy {
+					install()
+
+				}
+			})
 		})
 		return
 	}
 	if s.operationKind == "cli.bundle.status" || s.settingsUnit.state.settingsLoaded == "" {
-		settingsMuted(c, p, "正在检测安装状态…")
+		settingsMuted(p, "正在检测安装状态…")
 		return
 	}
-	if action(c, key, iconName, text, p, primary) && !s.busy {
-		install()
-	}
+	actionButton(key, iconName, text, p, primary).Disabled(func() bool { s.observeSettingsView(); return s.busy }).OnClick(func() {
+		if !s.busy {
+			install()
+
+		}
+	})
 }
 
 func (s *app) showingCLIBundleSettings() bool {

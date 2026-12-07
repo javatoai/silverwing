@@ -185,6 +185,7 @@ func codexAIFileAllowed(snapshot *codexAISnapshot, path string) bool {
 }
 
 func (s *app) startCodexAIRequest(key string, action application.Action) {
+	defer s.refreshDesktop()
 	state := s.toolsUnit.state.codexAI
 	if state == nil || !s.codexAIIdentityCurrent(state) {
 		return
@@ -223,12 +224,11 @@ func (s *app) startCodexAIRequest(key string, action application.Action) {
 	state.mu.Unlock()
 
 	backend, win := s.backend, s.win
-	win.Invalidate()
 	go func() {
 		result, err := executeCodexAIRequest(backend, request)
 		state.recordCleanupFailure(err)
 		if !win.IsDestroyed() {
-			win.Update(func() { s.finishCodexAIRequest(request, result, err) })
+			s.postDesktop(win, func() { s.finishCodexAIRequest(request, result, err) })
 		}
 		cancel()
 		state.mu.Lock()

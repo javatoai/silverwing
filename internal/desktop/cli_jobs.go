@@ -64,7 +64,6 @@ func (s *app) dispatchIndependentCLI(action application.Action) bool {
 		return true
 	}
 	backend, win := s.backend, s.win
-	win.Invalidate()
 	go func() {
 		result, snapshot, err := executeCLIJob(backend, request)
 		request.complete(err)
@@ -75,7 +74,7 @@ func (s *app) dispatchIndependentCLI(action application.Action) bool {
 			if win.IsDestroyed() {
 				return false
 			}
-			win.Update(callback)
+			s.postDesktop(win, callback)
 			return true
 		}, func() { s.finishCLIJob(request, result, snapshot, err) })
 	}()
@@ -117,7 +116,7 @@ func (s *app) beginCLIJob(action application.Action) (*cliJobRequest, error) {
 		return nil, fmt.Errorf("CLI 请求缺少工具或有效登录会话")
 	}
 	if desktopHasOptionalCLI(tool) && !s.optionalCLIReady(tool) {
-		return nil, fmt.Errorf("请在工具与连接中启用并检测 %s", settingsCLITitle(tool))
+		return nil, fmt.Errorf("请在「设置 → 命令行与账号」中启用并检测 %s", settingsCLITitle(tool))
 	}
 	state := s.ensureCLIJobs()
 	key := "auth:" + tool

@@ -3,10 +3,12 @@ package desktop
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"silverwing-go/internal/application"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,105 +25,188 @@ func (s *app) requirementForURL(url string) (application.Requirement, bool) {
 	return application.Requirement{}, false
 }
 
-func (s *app) replicaRepositories(c *ui.Context, p palette) {
-	ui.Column(c).Grow(1).MinHeight(0).Padding(16, 28, 28, 8).Gap(14).Children(func() {
-		s.serviceList(c, p)
+func (s *app) replicaRepositories(p palette) {
+	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Padding(16, 28, 28, 8), style.Gap(14)).Children(func() {
+		s.serviceList(p)
 	})
 }
 
-func (s *app) serviceList(c *ui.Context, p palette) {
-	const searchKey = "service-search"
-	query := strings.TrimSpace(*s.input(searchKey, ""))
-	browsing := &s.workspaceUnit.state.serviceList
-	filtered := browsing.project(s.serviceCatalog(), s.settingsUnit.state.configJSON, query, s.serviceEnabled)
-	services := browsing.services
-	runtimeVisible := len(services) > 0 && s.integrationReady("genbu") && !s.workspaceUnit.state.serviceReorderMode
-	windowWidth, _ := c.Size()
-	listWidth := browsing.canvas.Bounds(c).W
-	if browsing.windowWidth != windowWidth || listWidth <= 0 {
-		browsing.windowWidth = windowWidth
-		c.AnimationFrame()
-	}
-	compactRuntime := listWidth < serviceCatalogDirectActionsMinWidth
+func (s *app) serviceList(p palette) {
+	shell := s.desktopState()
+	ui.DynamicOn(func() string {
+		_ = shell.changes.Get()
+		return s.snapshot.Home
+	}, func(string) { s.renderServiceCatalog(p, shell) })
+}
 
-	ui.Column(c.Key("service-catalog")).Bind(&browsing.canvas).Grow(1).MinWidth(0).MinHeight(0).Gap(10).Children(func() {
-		ui.Row(c).FillWidth().MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c.Key(searchKey), s.input(searchKey, "")).Grow(1).MinWidth(0).Height(36).Placeholder("按仓库名称或本地路径筛选")
-			if runtimeVisible {
-				label(c, "运行环境", 12, p.muted).NoWrap()
-				renderServiceEnvironmentTabs(c, p, "catalog-runtime-environments", "运行环境", s.catalogRuntimeEnvironment(), s.selectCatalogRuntimeEnvironment)
-			}
-			if action(c, "repository-add", "plus", "添加仓库", p, true) {
-				s.openRepositoryBatchDialog()
-			}
-			if len(services) > 1 {
-				s.overflowMenu(c, p, "repository-more", "仓库操作", s.busy, func(m *overflowMenuBuilder) {
-					text := "调整顺序"
-					if s.workspaceUnit.state.serviceReorderMode {
-						text = "完成排序"
-					}
-					if m.Item("service-reorder-toggle", text).Icon("sort").Chosen() {
-						s.workspaceUnit.state.serviceReorderMode = !s.workspaceUnit.state.serviceReorderMode
-					}
+func (s *app) renderServiceCatalog(p palette, shell *desktopShell) {
+	const searchKey = "service-search"
+	value := s.input(searchKey, "")
+	query := ui.NewSignal(*value)
+	ui.Watch(query.Get, func(text, _ string) { *value = text })
+	browsing := &s.workspaceUnit.state.serviceList
+	if browsing.scroll == nil || browsing.scrollHome != s.snapshot.Home {
+		browsing.scroll, browsing.scrollHome = ui.NewScrollState(), s.snapshot.Home
+	}
+	items := ui.NewMemoFunc(func() []string {
+		_ = shell.changes.Get()
+		filtered := browsing.project(s.serviceCatalog(), s.settingsUnit.state.configJSON, query.Get(), s.serviceEnabled)
+		ids := make([]string, 0, len(filtered))
+		for _, service := range filtered {
+			ids = append(ids, service.ID)
+		}
+		return ids
+	}, slices.Equal)
+	hasServices := func() bool {
+		_ = shell.changes.Get()
+		return len(s.serviceCatalog().ordered) != 0
+	}
+	runtimeVisible := func() bool {
+		return hasServices() && s.integrationReady("genbu") && !s.workspaceUnit.state.serviceReorderMode
+	}
+	catalog := ui.Column().Key("service-catalog").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Gap(10))
+	size := catalog.Size()
+	catalog.Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
+			ui.TextInput(query).Placeholder("按仓库名称或本地路径筛选").Key(searchKey).
+				Style(style.Grow(1), style.MinWidth(0), style.Height(36))
+			ui.Show(runtimeVisible, func() {
+				label("运行环境", 12, p.muted).Style(style.NoWrap(true))
+				ui.DynamicOn(func() string {
+					_ = shell.changes.Get()
+					return s.catalogRuntimeEnvironment()
+				}, func(environment string) {
+					renderServiceEnvironmentTabs(p, "catalog-runtime-environments", "运行环境", environment, func(value string) {
+						s.selectCatalogRuntimeEnvironment(value)
+						s.refreshDesktop()
+					})
 				})
-			}
+			})
+			action("repository-add", "plus", "添加仓库", p, true).OnClick(s.serviceAction(s.openRepositoryBatchDialog))
+			ui.Show(func() bool {
+				_ = shell.changes.Get()
+				return len(s.serviceCatalog().ordered) > 1
+			}, func() {
+				ui.DynamicOn(func() bool {
+					_ = shell.changes.Get()
+					return s.busy
+				}, func(busy bool) {
+					s.overflowMenu(p, "repository-more", "仓库操作", busy, func(m *overflowMenuBuilder) {
+						text := "调整顺序"
+						if s.workspaceUnit.state.serviceReorderMode {
+							text = "完成排序"
+						}
+						m.Item("service-reorder-toggle", text).Icon("sort").OnChoose(s.serviceAction(func() {
+							s.workspaceUnit.state.serviceReorderMode = !s.workspaceUnit.state.serviceReorderMode
+						}))
+					})
+				})
+			})
 		})
 
-		ui.Column(c).Grow(1).MinHeight(0).Gap(0).Children(func() {
-			if len(services) == 0 {
-				emptyPanel(c, p, "还没有仓库", "添加一个或多个本地 Git 仓库。")
-				return
-			}
-			if len(filtered) == 0 {
-				emptyPanel(c, p, "没有匹配的仓库", "请调整仓库名称或本地路径筛选条件。")
-				return
-			}
-			browsing.list.Key = func(position int) any { return filtered[position].ID }
-			ui.List(c.Key("service-list"), &browsing.list, len(filtered)).Grow(1).MinHeight(0).Gap(0).Rows(func(row ui.ListRow) {
-				index, c := row.Index, row.Context
-				service := filtered[index]
-				repositoryName, repositoryPath := s.repositoryDetails(service.RepositoryID)
-				ui.Row(c.Key("service-row-"+service.ID)).FillWidth().Padding(12, 9).Gap(11).AlignItems(ui.Center).Children(func() {
-					icon(c, "repo", 18, p.blue)
-					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-						label(c, service.Name, 13, p.text).FontWeight(600).SingleLine()
-						label(c, firstNonEmpty(repositoryPath, repositoryName, "仓库路径未配置"), 11, p.muted).SingleLine().TruncateStart().Tooltip(firstNonEmpty(repositoryPath, repositoryName))
-						label(c, fmt.Sprintf("%d 个模块", len(service.Modules)), 10, p.muted).SingleLine()
-					})
-					if !s.serviceEnabled(service.ID) {
-						pill(c, "已停用", p)
-					}
-					if s.workspaceUnit.state.serviceReorderMode {
-						position := browsing.positions[service.ID]
-						if position > 0 && position != browsing.enabledCount && serviceMoveAction(c, "service-up-"+service.ID, "上移", -90, p) {
-							s.moveService(service.ID, services[position-1].ID)
-						}
-						if position >= 0 && position+1 < len(services) && position+1 != browsing.enabledCount && serviceMoveAction(c, "service-down-"+service.ID, "下移", 90, p) {
-							s.moveService(service.ID, services[position+1].ID)
-						}
-					} else {
-						s.renderServiceCatalogActions(c, p, service, runtimeVisible, compactRuntime)
-					}
+		ui.Column().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+			ui.Show(func() bool { return len(items.Get()) != 0 }, func() {
+				browsing.list = ui.List(items, func(id string) string { return id }, func(id string, row ui.ListRow) {
+					s.renderServiceCatalogRow(p, shell, id, runtimeVisible, func() bool { return size.Get().Width < serviceCatalogDirectActionsMinWidth })
+					ui.Show(func() bool { return row.Index() < len(items.Get())-1 }, func() { ui.Divider() })
+				}).Style(style.Grow(1), style.MinHeight(0))
+				browsing.list.Key("service-list").TrackScroll(browsing.scroll)
+			}, func() {
+				ui.Show(hasServices, func() {
+					emptyPanel(p, "没有匹配的仓库", "请调整仓库名称或本地路径筛选条件。")
+				}, func() {
+					emptyPanel(p, "还没有仓库", "添加一个或多个本地 Git 仓库。")
 				})
-				if index < len(filtered)-1 {
-					ui.Divider(c)
-				}
 			})
 		})
 	})
 }
 
-func serviceMoveAction(c *ui.Context, key, title string, rotation float32, p palette) bool {
-	button := ui.ButtonBase(c.Key(key)).Row().Height(30).Gap(5).Padding(0, 8).Radius(8).
-		AlignItems(ui.Center).Border(1, p.line).Background(p.surface).Label(title).Tooltip(title)
-	if button.Hovered() {
-		button.Background(p.soft)
+func (s *app) serviceAction(run func()) func() {
+	return func() {
+		defer s.refreshDesktop()
+		run()
 	}
-	button.Children(func() {
-		ui.Icon(c, icons["arrow"]).Width(13).Height(13).Shrink(0).TextColor(p.muted).Rotate(rotation)
-		label(c, title, 10, p.text).SingleLine()
+}
+
+func (s *app) renderServiceCatalogRow(p palette, shell *desktopShell, id string, runtimeVisible, compact func() bool) {
+	current := func() application.Service {
+		_ = shell.changes.Get()
+		service, _ := s.serviceCatalog().service(id)
+		return service
+	}
+	repositoryTitle := func() string {
+		name, root := s.repositoryDetails(current().RepositoryID)
+		return firstNonEmpty(root, name, "仓库路径未配置")
+	}
+	ui.Row().Key("service-row-"+id).Style(style.Width(style.Fill), style.Padding(12, 9), style.Gap(11), style.Align(style.Center)).Children(func() {
+		icon("repo", 18, p.blue)
+		ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+			ui.Text(func() string { return current().Name }).Style(style.FontSize(13), style.TextColor(p.text), style.FontWeight(600), style.SingleLine(true))
+			ui.Text(repositoryTitle).Style(style.FontSize(11), style.TextColor(p.muted), style.SingleLine(true)).TruncateStart().Tooltip(repositoryTitle)
+			ui.Text(func() string { return fmt.Sprintf("%d 个模块", len(current().Modules)) }).
+				Style(style.FontSize(10), style.TextColor(p.muted), style.SingleLine(true))
+		})
+		ui.Show(func() bool { _ = shell.changes.Get(); return !s.serviceEnabled(id) }, func() { pill("已停用", p) })
+		ui.Show(func() bool {
+			_ = shell.changes.Get()
+			return s.workspaceUnit.state.serviceReorderMode
+		}, func() {
+			s.renderServiceReorderActions(p, shell, id)
+		}, func() {
+			type actionState struct {
+				name, environment, reason       string
+				runtime, compact, busy, uatBusy bool
+			}
+			ui.DynamicOn(func() actionState {
+				service := current()
+				config := s.readServiceConfig(id)
+				return actionState{service.Name, s.catalogRuntimeEnvironment(), catalogRuntimeDisabledReason(config),
+					runtimeVisible() && mapBool(config, "genbuProbeEnabled", false), compact(),
+					s.busy, s.taskServicesUnit.uatWriteRunning()}
+			}, func(view actionState) {
+				s.renderServiceCatalogActions(p, id, view.name, view.environment, view.reason,
+					view.runtime, view.compact, view.busy, view.uatBusy)
+			})
+		})
 	})
-	return button.Clicked()
+}
+
+func (s *app) renderServiceReorderActions(p palette, shell *desktopShell, id string) {
+	neighbor := func(delta int) string {
+		_ = shell.changes.Get()
+		browsing := &s.workspaceUnit.state.serviceList
+		browsing.refreshOrder(s.serviceCatalog(), s.settingsUnit.state.configJSON, s.serviceEnabled)
+		position, ok := browsing.positions[id]
+		next := position + delta
+		if !ok || next < 0 || next >= len(browsing.services) ||
+			(position < browsing.enabledCount) != (next < browsing.enabledCount) {
+			return ""
+		}
+		return browsing.services[next].ID
+	}
+	for _, entry := range []struct {
+		delta      int
+		key, label string
+		angle      float32
+	}{{-1, "up", "上移", -90}, {1, "down", "下移", 90}} {
+		ui.Show(func() bool { return neighbor(entry.delta) != "" }, func() {
+			serviceMoveAction("service-"+entry.key+"-"+id, entry.label, entry.angle, p).OnClick(s.serviceAction(func() {
+				if adjacent := neighbor(entry.delta); adjacent != "" {
+					s.moveService(id, adjacent)
+				}
+			}))
+		})
+	}
+}
+
+func serviceMoveAction(key, title string, rotation float32, p palette) ui.Element {
+	return ui.ButtonBase().Key(key).Style(style.Direction(style.Horizontal), style.Height(30), style.Gap(5), style.Padding(0, 8), style.Radius(8), style.Align(style.Center),
+		style.BorderWidth(1), style.BorderColor(p.line), style.Background(p.surface), style.Hover(style.Background(p.soft))).
+		Label(title).Tooltip(title).Children(func() {
+		ui.Icon(icons["arrow"]).Style(style.Width(13), style.Height(13), style.NoShrink(true), style.TextColor(p.muted), style.Rotate(rotation))
+		label(title, 10, p.text).Style(style.SingleLine(true))
+	})
 }
 
 func (s *app) repositoryDetails(repositoryID string) (name, path string) {
@@ -292,17 +377,17 @@ func (s *app) moduleConfigurationFieldsWithoutID(serviceID string, module applic
 	return fields[1:]
 }
 
-func (s *app) replicaSettings(c *ui.Context, p palette) {
-	s.settingsScreen(c, p)
+func (s *app) replicaSettings(p palette) {
+	s.settingsScreen(p)
 }
 
-func (s *app) replicaSkills(c *ui.Context, p palette) {
-	s.renderSkillsBrowser(c, p)
+func (s *app) replicaSkills(p palette) {
+	s.renderSkillsBrowser(p)
 }
 
-func emptyPanel(c *ui.Context, p palette, title, detail string) {
-	ui.Column(c).FillWidth().Padding(20).Gap(8).Background(p.surface).Border(1, p.line).Radius(12).Children(func() {
-		label(c, title, 14, p.text).FontWeight(600)
-		label(c, detail, 12, p.muted).LineHeight(1.5)
+func emptyPanel(p palette, title, detail string) {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(20), style.Gap(8), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(12)).Children(func() {
+		label(title, 14, p.text).Style(style.FontWeight(600))
+		label(detail, 12, p.muted).Style(style.LineHeight(1.5))
 	})
 }

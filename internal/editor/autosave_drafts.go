@@ -131,6 +131,7 @@ func (a *Autosave) submitDraftLocked(key string, force bool) <-chan error {
 			err = nil
 		}
 		entry.draftSaving = false
+		previousError := entry.cacheError
 		entry.cacheError = ""
 		if err != nil {
 			entry.cacheError = err.Error()
@@ -138,7 +139,11 @@ func (a *Autosave) submitDraftLocked(key string, force bool) <-chan error {
 		if err == nil && !entry.draftUnsupported {
 			entry.draftRevision = revision
 		}
+		changed, notify := entry.cacheError != previousError, a.onStatus
 		a.mu.Unlock()
+		if changed && notify != nil {
+			notify()
+		}
 		return err
 	})
 }

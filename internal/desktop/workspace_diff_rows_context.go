@@ -51,14 +51,13 @@ func (view *workspaceDiffRowsView) sourceAnchor() (source int, fraction float32)
 	if len(view.rows) == 0 {
 		return 0, 0
 	}
-	view.syncScroll()
-	index := bounded(int(view.newScroll.Y/workspaceDiffRowHeight), 0, len(view.rows)-1)
+	index := bounded(int(view.lastSharedY/workspaceDiffRowHeight), 0, len(view.rows)-1)
 	row := view.rows[index]
 	source = row.sourceIndex
 	if source < 0 {
 		source = row.gapStart
 	}
-	return source, max(0, view.newScroll.Y-float32(index*workspaceDiffRowHeight))
+	return source, max(0, view.lastSharedY-float32(index*workspaceDiffRowHeight))
 }
 
 func (view *workspaceDiffRowsView) restoreSourceAnchor(source int, fraction float32) {
@@ -93,6 +92,7 @@ func (view *workspaceDiffRowsView) setProjection(changedOnly, contextOnly bool) 
 	view.changedOnly, view.contextOnly = changedOnly, contextOnly
 	view.projectRows()
 	view.restoreSourceAnchor(source, fraction)
+	view.publishRowsView()
 }
 
 func (view *workspaceDiffRowsView) expandGap(start, end, direction int) {
@@ -108,6 +108,7 @@ func (view *workspaceDiffRowsView) expandGap(start, end, direction int) {
 	view.expanded = append(view.expanded, workspaceDiffSourceRange{start, end})
 	view.projectRows()
 	view.restoreSourceAnchor(source, fraction)
+	view.publishRowsView()
 }
 
 func (view *workspaceDiffRowsView) revealSource(source int) bool {
@@ -119,6 +120,7 @@ func (view *workspaceDiffRowsView) revealSource(source int) bool {
 			start: max(0, source-workspaceDiffContextLines), end: min(len(view.sourceRows), source+workspaceDiffContextLines+1),
 		})
 		view.projectRows()
+		view.publishRowsView()
 	}
 	index := view.sourceToDisplay[source]
 	if index < 0 {
@@ -129,7 +131,7 @@ func (view *workspaceDiffRowsView) revealSource(source int) bool {
 }
 
 func (view *workspaceDiffRowsView) setScrollY(y float32) {
-	view.oldScroll.Y, view.newScroll.Y, view.lastSharedY = y, y, y
+	view.setScroll(view.lastSharedX, y)
 }
 
 func (view *workspaceDiffRowsView) goToHunk(index int) bool {
@@ -156,6 +158,7 @@ func (view *workspaceDiffRowsView) moveHunk(state *workspaceHistoryState, direct
 		state.DiffHunkIndex, state.DiffHunkSelected = index, true
 		// A source RichText can leave the virtualized viewport after moving.
 		// Keep subsequent keys on its stable, read-only pane instead.
-		view.controls.returnFocus = true
+		view.focusReadingPane()
+		view.publishRowsView()
 	}
 }

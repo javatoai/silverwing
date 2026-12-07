@@ -174,9 +174,9 @@ func platformUnavailable(status PlatformConnections, tool string) error {
 		return errors.New(status.AccountError)
 	}
 	if !status.Configured {
-		return fmt.Errorf("%s 尚未配置共用账号，请在「工具与连接 → 平台连接」中保存", optionalCLIName(tool))
+		return fmt.Errorf("%s 尚未配置共用账号，请在「设置 → 平台连接」中保存", optionalCLIName(tool))
 	}
-	return fmt.Errorf("%s 已关闭，请在「工具与连接 → 平台连接」中启用", optionalCLIName(tool))
+	return fmt.Errorf("%s 已关闭，请在「设置 → 平台连接」中启用", optionalCLIName(tool))
 }
 
 var errPlatformScopeChanged = errors.New("平台连接或共用账号已变化，请重新打开操作")

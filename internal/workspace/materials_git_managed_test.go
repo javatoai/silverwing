@@ -186,25 +186,43 @@ func TestManagedDocumentsRetryPushAfterDisjointRemoteChange(t *testing.T) {
 func TestManagedDocumentsKeepLocalFileOnConflict(t *testing.T) {
 	f := newMaterialsGitFixture(t, true)
 	const relative = domain.ProjectInstructionsDirectory + "/shared.md"
+	const second = "knowledge/wiki/项目 文件.md"
 	materialsGitTestFile(t, f.seed, relative, "baseline\n")
-	materialsGitTestRun(t, f.seed, "add", relative)
+	materialsGitTestFile(t, f.seed, second, "baseline\n")
+	materialsGitTestRun(t, f.seed, "add", relative, second)
 	materialsGitTestRun(t, f.seed, "commit", "-m", "prepare project doc")
 	materialsGitTestRun(t, f.seed, "push", "origin", "master")
 	scope := managedDocumentsTestScope(f, domain.ProjectInstructionsRepositoryRole, "")
 	syncManagedDocumentsTest(t, f, scope)
 	materialsGitTestFile(t, scope.Root, relative, "local edits\n")
+	materialsGitTestFile(t, scope.Root, second, "more local edits\n")
 	materialsGitTestFile(t, f.seed, relative, "remote edits\n")
-	materialsGitTestRun(t, f.seed, "add", relative)
+	materialsGitTestFile(t, f.seed, second, "more remote edits\n")
+	materialsGitTestRun(t, f.seed, "add", relative, second)
 	materialsGitTestRun(t, f.seed, "commit", "-m", "change remote doc")
 	materialsGitTestRun(t, f.seed, "push", "origin", "master")
 	status, err := f.service.Sync(context.Background(), scope, true, nil)
 	if err == nil || !status.Paused || !strings.Contains(err.Error(), "本地修改已保留") {
 		t.Fatalf("conflict did not pause: %+v %v", status, err)
 	}
+	assertMaterialsGitConflict(t, status.Conflict, MaterialsGitConflictWouldOverwrite, "master", second, relative)
+	if unmerged := materialsGitTestRun(t, scope.Root, "diff", "--name-only", "--diff-filter=U"); unmerged != "" {
+		t.Fatalf("pre-merge rejection unexpectedly produced an unmerged index: %s", unmerged)
+	}
+	reloaded, err := f.service.Status(scope)
+	if err != nil || !reloaded.Paused {
+		t.Fatalf("reading the paused conflict: %+v %v", reloaded, err)
+	}
+	assertMaterialsGitConflict(t, reloaded.Conflict, MaterialsGitConflictWouldOverwrite, "master", second, relative)
 	if local, err := os.ReadFile(filepath.Join(scope.Root, filepath.FromSlash(relative))); err != nil || string(local) != "local edits\n" {
 		t.Fatalf("conflict overwrote local file: %q %v", local, err)
 	}
 	if got := materialsGitTestRun(t, f.remote, "show", "HEAD:"+relative); got != "remote edits" {
 		t.Fatalf("conflict overwrote remote file: %q", got)
+	}
+	materialsGitTestRun(t, scope.Root, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "other.git"))
+	status, err = f.service.Sync(context.Background(), scope, true, nil)
+	if err == nil || status.Conflict != nil || status.Error == reloaded.Error {
+		t.Fatalf("new failure retained the previous conflict: %+v %v", status, err)
 	}
 }

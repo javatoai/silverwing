@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"os"
 	"path/filepath"
@@ -76,11 +77,10 @@ func loadTaskLocalNote(s *app, d *taskLocalNoteDraft, text string, exists bool) 
 }
 
 func taskLocalNoteTester(s *app, width int) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		s.beginOverflowMenuFrame()
-		ui.Column(c).Fill().Children(func() { s.renderTaskNotes(c, setTheme(c, s.dark)) })
-		s.endOverflowMenuFrame()
-	}, width, 520)
+	return ui.NewTester(func() {
+		ui.Current().SetMenuPresentation(ui.PopoverMenus)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderTaskNotes(setTheme(s.dark)) })
+	}, float32(width), 520)
 }
 
 func setTaskLocalNoteText(t *testing.T, s *app, d *taskLocalNoteDraft, text string) {

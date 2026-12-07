@@ -22,7 +22,11 @@ func (s *AgentDocumentService) taskInstructionsBlock(manifest domain.TaskManifes
 	project := config.ProjectInstructionsGitSettings()
 	if root := domain.ProjectInstructionsRepositoryRoot(s.Paths.Home, project); root != "" {
 		fmt.Fprintf(&block, "- 项目资料规则 `%s`\n", filepath.Join(root, domain.ProjectInstructionsDirectory, AgentRouterFileName))
-		block.WriteString("\n项目资料中的规则优先于全局规则。\n")
+		block.WriteString(`
+- **先读资料。** 开始处理任务前，必须阅读项目资料规则文件和与当前任务相关的项目研发资料。分析、实现和验证均须遵循其中的要求。与用户本地全局规则冲突时，以用户本地全局规则为准。
+- **遇到资料缺口。** 资料缺失、过期，或按优先级处理后仍有歧义时，指出具体文件、待确认事项和影响。等待确认期间，可以核对已有依据和整理方案，待业务口径确认后再开始开发。
+- **按要求验收。** 从任务的实际使用入口验证主流程和关键边界。界面改动核对实际页面，逻辑改动运行相关测试。交付时说明验证结果和仍待验证的事项。
+`)
 	}
 	if s.Paths.ProfileID == "" {
 		if groupPath, err := s.Paths.GroupAgents(manifest.GroupID); err == nil {

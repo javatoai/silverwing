@@ -2,10 +2,40 @@ package desktop
 
 import (
 	"strings"
+	"sync"
 
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 )
+
+var nativeMenuIcons = struct {
+	sync.Mutex
+	bySVG map[*ui.SVG]ui.MenuIcon
+}{bySVG: make(map[*ui.SVG]ui.MenuIcon)}
+
+func menuIcon(name string) ui.MenuIcon {
+	return menuIconSVG(icons[name])
+}
+
+func menuIconSVG(svg *ui.SVG) ui.MenuIcon {
+	if svg == nil {
+		return nil
+	}
+	nativeMenuIcons.Lock()
+	defer nativeMenuIcons.Unlock()
+	if cached, ok := nativeMenuIcons.bySVG[svg]; ok {
+		return cached
+	}
+	icon, err := mygo.NewMenuIconSVG(svg, true)
+	if err != nil {
+		nativeMenuIcons.bySVG[svg] = nil
+		return nil
+	}
+	nativeMenuIcons.bySVG[svg] = icon
+	return icon
+}
 
 // A menu or confirmation belongs to a task incarnation and application context,
 // independently of the task currently open in the detail pane.
@@ -47,141 +77,111 @@ func (s *app) taskMenuScopeCurrent(expected taskMenuScope) bool {
 	return valid && actual == expected
 }
 
-func (s *app) taskContextMenu(services ui.Services, t task, menu *ui.Menu) {
-	menu.UseViewportHeight()
-	scope, valid := s.taskMenuScopeFor(t)
-	valid = valid && (s.page == "tasks" || s.page == "archive")
+func (s *app) taskContextMenu(clipboard textClipboard, t task, menu *ui.Menu) {
+	if _, valid := s.taskActionScopeFor(t); !valid || (s.page != "tasks" && s.page != "archive") {
+		return
+	}
+	// A retained row can outlive updates to its task's data. Bind the menu and
+	// its handlers to the task as it exists when the menu is opened.
+	t = s.taskUnit.taskByID(t.id)
+	scope, _ := s.taskMenuScopeFor(t)
+	menu.UseViewportHeight().MaxWidth(292).Style(
+		style.Width(292), style.Padding(5), style.Radius(12), style.Background(style.Palette.Surface),
+		style.Shadow(style.BoxShadow{Y: 6, Blur: 20, Color: style.RGBA(0, 0, 0, 0.18)}),
+	)
+
+	add := func(label, icon string, available func(task) bool, choose func(task)) *ui.MenuItem {
+		return menu.Item(label).Icon(menuIcon(icon)).Disabled(available != nil && !available(t)).
+			Tooltip(label).Content(func(ui.MenuItemContent) {
+			ui.Row().Style(style.Height(26), style.MinWidth(0), style.Align(style.Center)).Children(func() {
+				ui.Text(label).Style(style.FontSize(12), style.MinWidth(0), style.SingleLine(true))
+			})
+		}).OnClick(func() {
+			current := s.taskUnit.taskByID(scope.taskID)
+			actual, valid := s.taskMenuScopeFor(current)
+			if !valid || actual != scope || (available != nil && !available(current)) {
+				return
+			}
+			s.markReadingInteraction()
+			choose(current)
+			s.refreshDesktop()
+		})
+	}
+	canRun := func(task) bool { return !s.busy && s.backend != nil }
+	hasBackend := func(task) bool { return s.backend != nil }
+	hasPath := func(t task) bool { return t.path != "" }
+	canRunInTask := func(t task) bool { return canRun(t) && hasPath(t) }
+	idle := func(task) bool { return !s.busy }
+	openDirectory := func(t task, path string) {
+		s.dispatchScopedSystemOpen(application.Action{
+			Kind: "system.open", TaskID: t.id, Path: path, Payload: map[string]any{"desktopSystemOpenDirectory": true},
+		}, &scope)
+	}
+
 	pinned := s.taskIsPinned(t)
 	pinLabel := "置顶任务"
 	if pinned {
 		pinLabel = "取消置顶"
 	}
-	chosen := ""
 	if containsString(stringArray(s.configArray("defaultWorkspaceToolIds")), "codex") {
-		if menu.Item("在 Codex 中打开").IconSVG(icons["launch"]).Disabled(!valid || s.busy || s.backend == nil || t.path == "").Chosen() {
-			chosen = "codex-open"
-		}
+		add("在 Codex 中打开", "launch", canRunInTask, func(t task) {
+			s.dispatchTaskContextAction(application.Action{Kind: "codex.run", TaskID: t.id, Path: t.path}, &scope)
+		})
 		menu.Separator()
 	}
-	if t.requirementURL == "" && menu.Item("关联需求").IconSVG(icons["file"]).Disabled(!valid || s.busy || s.backend == nil).Chosen() {
-		chosen = "requirement-link"
+	if t.requirementURL == "" {
+		add("关联需求", "file", canRun, s.openTaskRequirementForm)
 	}
-	if menu.Item("同步需求评论").IconSVG(icons["refresh"]).Disabled(!valid || !s.canRetryTaskRequirementCommentSync(t)).Chosen() {
-		chosen = "retry-requirement-comment-sync"
-	}
-	if menu.Item("批量合并主分支").IconSVG(icons["branch"]).Disabled(!valid || s.busy || s.backend == nil || t.archived || !s.taskHasMainBranchMergeBatch(t)).Chosen() {
-		chosen = "merge-main-batch"
-	}
+	add("同步需求评论", "refresh", s.canRetryTaskRequirementCommentSync, s.retryTaskRequirementCommentSync)
+	add("批量合并主分支", "branch", func(t task) bool {
+		return canRun(t) && !t.archived && s.taskHasMainBranchMergeBatch(t)
+	}, s.openWorkspaceMergeBatch)
 	menu.Separator()
-	if menu.Item("打开任务目录").IconSVG(icons["folder"]).Disabled(!valid || s.backend == nil || t.path == "").Chosen() {
-		chosen = "task-open-directory"
+	add("打开任务目录", "folder", func(t task) bool { return hasBackend(t) && hasPath(t) }, func(t task) {
+		openDirectory(t, t.path)
+	})
+	add("复制任务目录", "copy", hasPath, func(t task) { s.copyTextToClipboard(clipboard, t.path, "已复制任务目录") })
+	add(regenerateTaskInstructionsLabel, "file", canRunInTask, func(task) { s.regenerateTaskInstructions(scope) })
+	menu.Separator()
+
+	retryMaterials := func(t task) {
+		s.dispatchTaskContextAction(application.Action{Kind: "task.materials-retry", TaskID: t.id}, &scope)
 	}
-	if menu.Item("复制任务目录").IconSVG(icons["copy"]).Disabled(!valid || t.path == "").Chosen() {
-		chosen = "task-copy-directory"
-	}
-	if menu.Item(regenerateTaskInstructionsLabel).IconSVG(icons["file"]).Disabled(!valid || s.busy || s.backend == nil || t.path == "").Chosen() {
-		chosen = "task-refresh-agents"
-	}
-	if t.materialsReady() {
-		menu.Separator()
-		if menu.Item("打开任务资料目录").IconSVG(icons["folder"]).Disabled(!valid || s.backend == nil).Chosen() {
-			chosen = "materials-open"
-		}
-		if menu.Item("复制任务资料路径").IconSVG(icons["copy"]).Disabled(!valid).Chosen() {
-			chosen = "materials-copy-path"
-		}
-	} else if t.requirementURL == "" {
-		menu.Separator()
-		if menu.Item("准备本地任务资料").IconSVG(icons["folder"]).Disabled(!valid || s.busy || s.backend == nil).Chosen() {
-			chosen = "materials-retry"
-		}
-	} else {
-		menu.Separator()
+	switch {
+	case t.materialsReady():
+		add("打开任务资料目录", "folder", hasBackend, func(t task) { openDirectory(t, t.materialsPath) })
+		add("复制任务资料路径", "copy", nil, func(t task) {
+			s.copyTextToClipboard(clipboard, t.materialsPath, "已复制任务资料路径")
+		})
+	case t.requirementURL == "":
+		add("准备本地任务资料", "folder", canRun, retryMaterials)
+	default:
 		configured := strings.TrimSpace(s.configString("requirementMaterialsRoot")) != "" && strings.TrimSpace(s.configString("requirementMaterialsSubdirectory")) != ""
 		if !configured {
-			if menu.Item("配置任务资料").IconSVG(icons["settings"]).Disabled(!valid).Chosen() {
-				chosen = "materials-configure"
-			}
+			add("配置任务资料", "settings", nil, func(task) {
+				s.page, s.settingsUnit.state.settingsTab, s.settingsUnit.state.settingsPage, s.settingsUnit.state.settingsLoaded = "settings", "资料与说明", "paths", ""
+			})
 		} else {
 			label := "关联任务资料"
 			if t.materialsFailed() {
 				label = "重试关联任务资料"
 			}
-			if menu.Item(label).IconSVG(icons["refresh"]).Disabled(!valid || s.busy || s.backend == nil).Chosen() {
-				chosen = "materials-retry"
-			}
+			add(label, "refresh", canRun, retryMaterials)
 		}
 	}
 	menu.Separator()
-	if menu.Item(pinLabel).IconSVG(icons["pin"]).Disabled(!valid).Chosen() {
-		chosen = "pin"
-	}
+	add(pinLabel, "pin", nil, func(t task) { s.setTaskPinned(t, !pinned) })
 	menu.Separator()
 	if t.archived {
-		if menu.Item("恢复归档").IconSVG(icons["archive"]).Disabled(!valid || s.busy).Chosen() {
-			chosen = "restore"
-		}
-	} else if menu.Item("归档任务").IconSVG(icons["archive"]).Disabled(!valid || s.busy).Chosen() {
-		chosen = "archive"
+		add("恢复归档", "archive", idle, func(t task) {
+			s.dispatchTaskContextAction(application.Action{Kind: "task.restore", TaskID: t.id, Path: t.path}, &scope)
+		})
+	} else {
+		add("归档任务", "archive", idle, s.openTaskArchiveDialog)
 	}
-	if menu.Item("恢复已回收工作区").IconSVG(icons["refresh"]).Disabled(!valid || s.busy || s.backend == nil).Chosen() {
-		chosen = "restore-recycled-workspaces"
-	}
+	add("恢复已回收工作区", "refresh", canRun, func(t task) {
+		s.dispatchTaskContextAction(application.Action{Kind: "task.restore-recycled-workspaces", TaskID: t.id, Path: t.path}, &scope)
+	})
 	menu.Separator()
-	if menu.Item("删除任务").IconSVG(icons["delete"]).Danger().Disabled(!valid || s.busy).Chosen() {
-		chosen = "delete"
-	}
-	if chosen == "" {
-		// ContextMenu builds once when opening, then again for the chosen item.
-		// Keep the opening scope so a late choice cannot act in another home.
-		s.taskUnit.state.taskContextScope = nil
-		if valid {
-			s.taskUnit.state.taskContextScope = &scope
-		}
-		return
-	}
-	opened := s.taskUnit.state.taskContextScope
-	s.taskUnit.state.taskContextScope = nil
-	if !valid || opened == nil || *opened != scope {
-		return
-	}
-	s.markReadingInteraction()
-	switch chosen {
-	case "requirement-link":
-		s.openTaskRequirementForm(t)
-	case "retry-requirement-comment-sync":
-		if s.taskMenuScopeCurrent(*opened) {
-			s.retryTaskRequirementCommentSync(t)
-		}
-	case "codex-open":
-		s.dispatchTaskContextAction(application.Action{Kind: "codex.run", TaskID: t.id, Path: t.path}, opened)
-	case "merge-main-batch":
-		s.openWorkspaceMergeBatch(t)
-	case "task-open-directory":
-		s.dispatchScopedSystemOpen(application.Action{Kind: "system.open", TaskID: t.id, Path: t.path,
-			Payload: map[string]any{"desktopSystemOpenDirectory": true}}, opened)
-	case "task-copy-directory":
-		s.copyTextToClipboard(services, t.path, "已复制任务目录")
-	case "task-refresh-agents":
-		s.regenerateTaskInstructions(*opened)
-	case "materials-open":
-		s.dispatchScopedSystemOpen(application.Action{Kind: "system.open", TaskID: t.id, Path: t.materialsPath,
-			Payload: map[string]any{"desktopSystemOpenDirectory": true}}, opened)
-	case "materials-copy-path":
-		s.copyTextToClipboard(services, t.materialsPath, "已复制任务资料路径")
-	case "materials-configure":
-		s.page, s.settingsUnit.state.settingsTab, s.settingsUnit.state.settingsPage, s.settingsUnit.state.settingsLoaded = "settings", "资料与说明", "paths", ""
-	case "materials-retry":
-		s.dispatchTaskContextAction(application.Action{Kind: "task.materials-retry", TaskID: t.id}, opened)
-	case "pin":
-		s.setTaskPinned(t, !pinned)
-	case "archive":
-		s.openTaskArchiveDialog(t)
-	case "restore":
-		s.dispatchTaskContextAction(application.Action{Kind: "task.restore", TaskID: t.id, Path: t.path}, opened)
-	case "restore-recycled-workspaces":
-		s.dispatchTaskContextAction(application.Action{Kind: "task.restore-recycled-workspaces", TaskID: t.id, Path: t.path}, opened)
-	case "delete":
-		s.openTaskDeleteDialog(t)
-	}
+	add("删除任务", "delete", idle, s.openTaskDeleteDialog).Danger()
 }

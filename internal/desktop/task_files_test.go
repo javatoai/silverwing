@@ -273,7 +273,7 @@ func TestTaskFilesGitShowsOnlySystemOpenWithoutReading(t *testing.T) {
 	if preview == nil || preview.loading || preview.reader != nil || preview.code.view != nil || view.operationError != "" || len(backend.actions) != 0 {
 		t.Fatal("Git selection read contents, created an editor, or retained a warning")
 	}
-	tester := ui.NewTester(func(c *ui.Context) { s.renderTaskFiles(c, setTheme(c, false)) }, 1000, 650)
+	tester := ui.NewTester(func() { s.renderTaskFiles(setTheme(false)) }, 1000, 650)
 	if _, ok := tester.Find("使用系统应用打开"); !ok || tester.HasText("Git 内部元数据，不支持展开或预览") || tester.HasText("只读") {
 		t.Fatal("Git fallback still displays a restriction or readonly badge")
 	}
@@ -290,6 +290,39 @@ func TestTaskFilesGitShowsOnlySystemOpenWithoutReading(t *testing.T) {
 	}
 }
 
+func TestTaskFilesPaneRetainsFocusAndReplacesChangedScope(t *testing.T) {
+	s, previous, _ := taskFilesFixture(t)
+	previous.directory("").entries = []application.TaskFileEntry{{Name: "old.txt", Path: "old.txt"}}
+	tester := ui.NewTester(func() { s.renderTaskFiles(setTheme(false)) }, 1000, 650)
+	if !tester.HasText("old.txt") {
+		t.Fatal("initial directory did not mount")
+	}
+	const queryField = "搜索文件名或相对路径"
+	if err := tester.Focus(queryField); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("old")
+	previous.operationMessage = "更新目录状态"
+	previous.publish()
+	tester.Frame()
+	if !tester.Focused(queryField) || previous.query != "old" || !tester.HasText("更新目录状态") {
+		t.Fatal("ordinary publication lost search focus or content")
+	}
+
+	// The tab, task ID, path and creation time are unchanged. The configured
+	// root still changes which view may present directory results.
+	s.snapshot.ConfigJSON = `{"taskRoot":"new-root"}`
+	s.syncTaskFilesView()
+	current := s.taskFilesPresentation().Peek()
+	if current == nil || current == previous || current.query != "" || previous.active {
+		t.Fatal("directory scope did not project a new owner")
+	}
+	tester.Frame()
+	if tester.HasText("old.txt") || tester.HasText("更新目录状态") {
+		t.Fatal("replaced scope still shows the old directory")
+	}
+}
+
 func TestTaskFilesReadonlyCodeCopiesOriginalAndIgnoresTypeSaveDrop(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		t.Run(map[bool]string{false: "light", true: "dark"}[dark], func(t *testing.T) {
@@ -299,7 +332,7 @@ func TestTaskFilesReadonlyCodeCopiesOriginalAndIgnoresTypeSaveDrop(t *testing.T)
 			if err := os.WriteFile(preview.read.Content.Path, []byte(source), 0600); err != nil {
 				t.Fatal(err)
 			}
-			tester := ui.NewTester(func(c *ui.Context) { s.renderTaskFiles(c, setTheme(c, dark)) }, 1000, 650)
+			tester := ui.NewTester(func() { s.renderTaskFiles(setTheme(dark)) }, 1000, 650)
 			if err := tester.Click(preview.read.Content.Path); err != nil {
 				t.Fatal(err)
 			}
@@ -318,7 +351,7 @@ func TestTaskFilesReadonlyCodeCopiesOriginalAndIgnoresTypeSaveDrop(t *testing.T)
 			if !ok {
 				t.Fatal("native code view missing")
 			}
-			tester.DropFiles(bounds.X+bounds.W/2, bounds.Y+bounds.H/2, filepath.Join(t.TempDir(), "external.txt"))
+			tester.DropFiles(ui.Point{X: bounds.X + bounds.W/2, Y: bounds.Y + bounds.H/2}, filepath.Join(t.TempDir(), "external.txt"))
 			bytes, err := os.ReadFile(preview.read.Content.Path)
 			if err != nil {
 				t.Fatal(err)
@@ -337,7 +370,7 @@ func TestTaskFilesPublicMarkdownReaderRemainsReadonlyAcrossSourceMode(t *testing
 	s, view, backend := taskFilesFixture(t)
 	const source = "# 只读标题\r\n\r\n原始正文\r\n"
 	preview := seedTaskFilesPreview(s, view, "guide.md", "markdown", source)
-	tester := ui.NewTester(func(c *ui.Context) { s.renderTaskFiles(c, setTheme(c, false)) }, 1000, 650)
+	tester := ui.NewTester(func() { s.renderTaskFiles(setTheme(false)) }, 1000, 650)
 	if !tester.HasText("原始正文") || preview.reader == nil {
 		t.Fatal("public reader is not reachable")
 	}
@@ -360,6 +393,37 @@ func TestTaskFilesPublicMarkdownReaderRemainsReadonlyAcrossSourceMode(t *testing
 	}
 }
 
+func TestTaskFilesMarkdownImageFitsNarrowPaneAndOpensViewer(t *testing.T) {
+	s, view, _ := taskFilesFixture(t)
+	preview := seedTaskFilesPreview(s, view, "guide.md", "markdown", "![示例](pic.png)\n")
+	preview.images["pic.png"] = &taskFilesInlineImage{
+		bitmap: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1250, 700))),
+	}
+	const width = 700
+	tester := ui.NewTester(func() { s.renderTaskFiles(setTheme(false)) }, width, 600)
+	const imageLabel = "Markdown 图片：示例"
+	bounds, found := tester.Find(imageLabel)
+	if !found || bounds.W < 200 || bounds.X+bounds.W > width {
+		t.Fatalf("inline image exceeds the narrow pane: %+v", bounds)
+	}
+	if err := tester.Click(imageLabel); err != nil {
+		t.Fatal(err)
+	}
+	if preview.viewer != "pic.png" || !tester.HasText("100%") {
+		t.Fatal("inline image did not open the viewer")
+	}
+	if err := tester.Click("放大图片"); err != nil {
+		t.Fatal(err)
+	}
+	if preview.viewerZoom != 125 || !tester.HasText("125%") {
+		t.Fatal("inline viewer zoom did not update")
+	}
+	tester.Key(0, ui.KeyEscape)
+	if preview.viewer != "" || tester.HasText("125%") {
+		t.Fatal("escape did not close the inline viewer")
+	}
+}
+
 func TestTaskFilesReleasePreservesPerFilePresentationAndTaskTree(t *testing.T) {
 	s, view, _ := taskFilesFixture(t)
 	preview := seedTaskFilesPreview(s, view, "guide.md", "markdown", strings.Repeat("原文\n", 150))
@@ -369,9 +433,13 @@ func TestTaskFilesReleasePreservesPerFilePresentationAndTaskTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	view.expanded["src"] = true
-	view.tree.scroll.Y = 66
+	scroll := ui.NewScrollState()
+	scroll.ScrollTo(0, 66)
+	view.tree.scroll = scroll
 	s.leaveTaskFiles()
-	if old.Context().Err() == nil || view.preview != nil || view.active || !view.expanded["src"] || view.tree.scroll.Y != 66 || view.opened != "guide.md" || view.selected != "guide.md" {
+	_, y, pending := scroll.PendingScroll()
+	if old.Context().Err() == nil || view.preview != nil || view.active || !view.expanded["src"] ||
+		view.tree.scroll != scroll || !pending || y != 66 || view.opened != "guide.md" || view.selected != "guide.md" {
 		t.Fatal("leaving did not release resources while preserving view state")
 	}
 	view.active = true

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -222,18 +223,19 @@ func TestCommentComposerNativeDialogLayoutAndKeyboard(t *testing.T) {
 					if mode == "error" {
 						state.errorText = "上传失败：网络不可用；草稿已保留，请检查连接后重试。"
 					}
-					tt := ui.NewTester(func(c *ui.Context) {
-						p := setTheme(c, dark)
-						ui.Column(c).Fill().Background(p.bg)
-						s.renderRequirementCommentComposer(c, p)
-					}, width, 900)
 					if state.preview {
 						bitmap, e := decodeNativeImagePreview(context.Background(), imagePath, 1200)
 						if e != nil {
 							t.Fatal(e)
 						}
-						seedMarkdownReadyImages(t, s, state.markdown, bitmap)
-						tt.Frame()
+						seedMarkdownReadyImages(t, s, s.ensureCommentMarkdownEditor(state), bitmap)
+					}
+					tt := ui.NewTester(func() {
+						p := setTheme(dark)
+						ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(p.bg))
+						s.renderRequirementCommentComposer(p)
+					}, float32(width), 900)
+					if state.preview {
 						if tt.HasText("图片加载失败") {
 							t.Fatal("native comment image preview failed")
 						}
@@ -301,9 +303,9 @@ func TestCommentReaderAlwaysOffersAdd(t *testing.T) {
 		} else {
 			r.comments = &application.RequirementComments{}
 		}
-		tt := ui.NewTester(func(c *ui.Context) {
-			p := setTheme(c, false)
-			ui.Column(c).Fill().Children(func() { s.renderRequirementReadonlyMarkdownReader(c, p, r) })
+		tt := ui.NewTester(func() {
+			p := setTheme(false)
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderRequirementReadonlyMarkdownReader(p, r) })
 		}, 900, 800)
 		if !tt.HasText("添加评论") {
 			t.Fatalf("missing add for failure=%t: %v", failure, tt.Texts())
@@ -313,11 +315,11 @@ func TestCommentReaderAlwaysOffersAdd(t *testing.T) {
 
 func TestCommentComposerEnterAndConfirmationEscape(t *testing.T) {
 	s, b, _, state := commentComposerFixture(t)
-	tt := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill()
-		s.renderRequirementCommentComposer(c, p)
-		s.renderConfirmationDialog(c, p)
+	tt := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
+		s.renderRequirementCommentComposer(p)
+		s.renderConfirmationDialog(p)
 	}, 960, 900)
 	if err := tt.Click("评论 Markdown 正文"); err != nil {
 		t.Fatal(err)
@@ -332,6 +334,7 @@ func TestCommentComposerEnterAndConfirmationEscape(t *testing.T) {
 	state.running = false
 	state.dirty = false
 	s.confirmationDialog = &confirmationDialogState{Title: "清空草稿", Message: "只清空本地草稿", OwnerKey: s.confirmationOwnerKey(), Open: true, Buttons: []confirmationDialogButton{{label: "清空草稿", primary: true}, {label: "取消"}}, DefaultIndex: 1, CancelIndex: 1}
+	s.publishConfirmationDialog()
 	tt.Frame()
 	if !tt.Focused("取消") {
 		t.Fatal("confirmation did not default to Cancel")
@@ -356,10 +359,10 @@ func TestCommentRefreshTouchesOnlyMatchingComments(t *testing.T) {
 func TestCommentComposerHelpAndIdleSaveClose(t *testing.T) {
 	s, b, _, state := commentComposerFixture(t)
 	const help = "支持 Markdown；Enter 换行"
-	tt := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		ui.Column(c).Fill()
-		s.renderRequirementCommentComposer(c, p)
+	tt := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
+		s.renderRequirementCommentComposer(p)
 	}, 960, 900)
 	if tt.HasText(help) || tt.HasText("草稿已自动保存") {
 		t.Fatalf("editor is not quiet by default: %#v", tt.Texts())

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -15,7 +16,7 @@ func keyboardViewportTester(source string, at, width int, zoom float32, sourceMo
 	s.SourceMode = sourceMode
 	options := EditorOptions{ContinueBlocks: true, InPlaceCode: true, InPlaceTables: true, RenderedLinks: true, ReadOnly: readOnly,
 		Options: &Options{Theme: &Theme{FontSize: 15, LineHeight: 1.6}}}
-	view := ui.NewTester(func(c *ui.Context) { Editor(c, s, options).Fill() }, width, 420)
+	view := ui.NewTester(func() { Editor(s, options).Style(style.Width(style.Fill), style.Height(style.Fill)) }, float32(width), 420)
 	view.SetZoom(zoom)
 	// This is initial configuration, not a zoom operation on a focused caret.
 	s.SetSelection(at, at)
@@ -91,23 +92,23 @@ func TestLiveKeyboardSpaceRetainsViewportAcrossMarkdownTransitions(t *testing.T)
 			buffer, version := s.Buffer(), s.Buffer().Version()
 			snapshot := buffer.Snapshot()
 			want := snapshot.OriginalSlice(0, at) + " " + snapshot.OriginalSlice(at, snapshot.Len())
-			before, scroll := keyboardViewportCaret(t, s, view, at), s.scroll.Y
-			view.KeyDown(ui.KeySpace)
-			if s.scroll.Y != scroll || s.Buffer().Version() != version || buffer.OriginalText() != source || s.anchor != at || s.caret != at {
-				t.Fatalf("Space KeyDown changed the viewport/source before commit: scroll %g -> %g caret=%d:%d", scroll, s.scroll.Y, s.anchor, s.caret)
+			before, scroll := keyboardViewportCaret(t, s, view, at), s.scroll.Y()
+			view.KeyPress(0, ui.KeySpace)
+			if s.scroll.Y() != scroll || s.Buffer().Version() != version || buffer.OriginalText() != source || s.anchor != at || s.caret != at {
+				t.Fatalf("Space KeyDown changed the viewport/source before commit: scroll %g -> %g caret=%d:%d", scroll, s.scroll.Y(), s.anchor, s.caret)
 			}
 			down := keyboardViewportCaret(t, s, view, at)
 			if math.Abs(float64(down.Y-before.Y)) > .1 {
 				t.Fatalf("Space KeyDown moved the native caret before text: %+v -> %+v", before, down)
 			}
 			view.Type(" ")
-			view.KeyUp(ui.KeySpace)
+			view.KeyRelease(0, ui.KeySpace)
 			if buffer.OriginalText() != want || s.Buffer() != buffer || buffer.Version() != version+1 || s.anchor != at+1 || s.caret != at+1 {
 				t.Fatalf("Space commit lost source bytes, one Buffer or actual selection: source=%q selection=%d:%d", buffer.OriginalText(), s.anchor, s.caret)
 			}
 			after := keyboardViewportCaret(t, s, view, at+1)
-			if math.Abs(float64(after.Y-before.Y)) > float64(max(before.H, after.H)*2+2) || math.Abs(float64(s.scroll.Y-scroll)) > float64(max(before.H, after.H)*2+2) {
-				t.Fatalf("typing revealed an unrelated editing neighborhood: %+v -> %+v scroll=%g -> %g", before, after, scroll, s.scroll.Y)
+			if math.Abs(float64(after.Y-before.Y)) > float64(max(before.H, after.H)*2+2) || math.Abs(float64(s.scroll.Y()-scroll)) > float64(max(before.H, after.H)*2+2) {
+				t.Fatalf("typing revealed an unrelated editing neighborhood: %+v -> %+v scroll=%g -> %g", before, after, scroll, s.scroll.Y())
 			}
 			view.Command("undo")
 			if buffer.OriginalText() != source || s.anchor != at || s.caret != at {
@@ -133,10 +134,10 @@ func TestLiveKeyboardCompositionScrollAwayPasteAndModesRetainRealReveal(t *testi
 	snapshot := buffer.Snapshot()
 	view.Compose("候选😀", 3)
 	preeditAt := s.composeStart + len(s.compose)
-	before, scroll := keyboardViewportCaret(t, s, view, preeditAt), s.scroll.Y
-	view.KeyDown(ui.KeySpace)
-	view.KeyUp(ui.KeySpace)
-	if !s.Composing() || buffer.Version() != version || buffer.OriginalText() != source || s.scroll.Y != scroll {
+	before, scroll := keyboardViewportCaret(t, s, view, preeditAt), s.scroll.Y()
+	view.KeyPress(0, ui.KeySpace)
+	view.KeyRelease(0, ui.KeySpace)
+	if !s.Composing() || buffer.Version() != version || buffer.OriginalText() != source || s.scroll.Y() != scroll {
 		t.Fatal("IME Space paged the viewport or committed preedit")
 	}
 	marked := keyboardViewportCaret(t, s, view, preeditAt)
@@ -154,10 +155,10 @@ func TestLiveKeyboardCompositionScrollAwayPasteAndModesRetainRealReveal(t *testi
 	}
 	keyboardViewportCaret(t, s, view, at)
 	realCaret, _ := s.caretBounds(at) // the helper just verified the actual owner
-	beforeAway := s.scroll.Y
+	beforeAway := s.scroll.Y()
 	documentY := realCaret.Y + beforeAway
-	view.Scroll(350, 200, 0, 650)
-	away := s.scroll.Y
+	view.Scroll(ui.Point{X: 350, Y: 200}, 0, 650)
+	away := s.scroll.Y()
 	// Source/layout did not change, so the verified caret's document Y is
 	// stable. A nearest visible run is not evidence for this offscreen caret.
 	offscreenY := documentY - away
@@ -166,14 +167,14 @@ func TestLiveKeyboardCompositionScrollAwayPasteAndModesRetainRealReveal(t *testi
 		t.Fatalf("fixture did not genuinely scroll away from its actual source caret: docY=%g caretY=%g height=%g scroll=%g -> %g", documentY, offscreenY, realCaret.H, beforeAway, away)
 	}
 	view.Frame()
-	view.KeyDown(ui.KeySpace)
-	if s.scroll.Y != away || buffer.OriginalText() != source {
+	view.KeyPress(0, ui.KeySpace)
+	if s.scroll.Y() != away || buffer.OriginalText() != source {
 		t.Fatal("Space key or idle frame overrode user scrolling before text commit")
 	}
 	view.Type(" ")
-	view.KeyUp(ui.KeySpace)
+	view.KeyRelease(0, ui.KeySpace)
 	keyboardViewportCaret(t, s, view, at+1)
-	if s.scroll.Y >= away {
+	if s.scroll.Y() >= away {
 		t.Fatal("real text commit no longer reveals a caret scrolled out of view")
 	}
 	view.SetClipboard("粘贴😀")
@@ -188,15 +189,15 @@ func TestLiveKeyboardCompositionScrollAwayPasteAndModesRetainRealReveal(t *testi
 	if buffer.OriginalText() != want {
 		t.Fatal("paste did not retain its own native undo step")
 	}
-	s.SourceMode = true
+	s.SetSourceMode(true)
 	s.SetSelection(s.caret, s.caret)
 	view.Frame()
 	before = keyboardViewportCaret(t, s, view, s.caret)
-	view.TypeKey(ui.Shift, ui.KeySpace, " ")
+	typeEditorKey(view, ui.Shift, ui.KeySpace, " ")
 	if after := keyboardViewportCaret(t, s, view, s.caret); math.Abs(float64(after.Y-before.Y)) > float64(before.H+1) {
 		t.Fatal("Shift+Space paged the source editor")
 	}
-	s.SourceMode = false
+	s.SetSourceMode(false)
 	s.SetSelection(s.caret, s.caret)
 	view.Frame()
 	view.Command("undo")
@@ -212,42 +213,42 @@ func TestLiveKeyboardDynamicZoomKeepsFocusedCaretVisible(t *testing.T) {
 	at := len(prefix) + len("1.")
 	s, view := keyboardViewportTester(source, at, 700, 1, false, false)
 	before := keyboardViewportCaret(t, s, view, at)
-	buffer, version, scroll := s.Buffer(), s.Buffer().Version(), s.scroll.Y
+	buffer, version, scroll := s.Buffer(), s.Buffer().Version(), s.scroll.Y()
 	view.SetZoom(1.5) // a real focused 100% -> 150% transition; no selection reset
 	if s.Buffer() != buffer || buffer.Version() != version || buffer.OriginalText() != source || s.anchor != at || s.caret != at {
 		t.Fatal("dynamic zoom changed the original source/client selection")
 	}
 	after := keyboardViewportCaret(t, s, view, at)
-	t.Logf("focused dynamic zoom native caret %+v -> %+v, scroll %g -> %g", before, after, scroll, s.scroll.Y)
+	t.Logf("focused dynamic zoom native caret %+v -> %+v, scroll %g -> %g", before, after, scroll, s.scroll.Y())
 }
 
 func TestLiveKeyboardWrappedListMiddleInputDoesNotBootstrapWholeRun(t *testing.T) {
 	source := "- " + strings.Repeat("中文 mixed words😀 continue ", 130) + "尾部\n\n" + strings.Repeat("后续独立段落。\n\n", 20)
 	s, view := keyboardViewportTester(source, 2, 420, 1, false, false)
-	view.Scroll(210, 210, 0, 240)
-	view.ClickAt(150, 210) // a genuine source-mapped pointer caret within a wrapped row
+	view.Scroll(ui.Point{X: 210, Y: 210}, 0, 240)
+	view.ClickAt(ui.Point{X: 150, Y: 210}) // a genuine source-mapped pointer caret within a wrapped row
 	a, z := s.Selection()
 	if a != z {
 		t.Fatal("wrapped-run click did not create a collapsed native caret")
 	}
 	before := keyboardViewportCaret(t, s, view, a)
-	if before.Y < 120 || before.Y > 300 || s.scroll.Y <= 0 {
-		t.Fatalf("fixture did not place the real caret in the viewport middle: %+v scroll=%g", before, s.scroll.Y)
+	if before.Y < 120 || before.Y > 300 || s.scroll.Y() <= 0 {
+		t.Fatalf("fixture did not place the real caret in the viewport middle: %+v scroll=%g", before, s.scroll.Y())
 	}
 	owner := s.caretRun(a)
 	if owner == nil || owner.rect.H <= s.rect.H {
 		t.Fatal("fixture is not a long soft-wrapped Item run")
 	}
-	buffer, snapshot, scroll := s.Buffer(), s.Buffer().Snapshot(), s.scroll.Y
-	view.TypeKey(0, ui.KeySpace, " ")
-	view.TypeKey(0, ui.KeyX, "x")
+	buffer, snapshot, scroll := s.Buffer(), s.Buffer().Snapshot(), s.scroll.Y()
+	typeEditorKey(view, 0, ui.KeySpace, " ")
+	typeEditorKey(view, 0, ui.KeyX, "x")
 	want := snapshot.OriginalSlice(0, a) + " x" + snapshot.OriginalSlice(a, snapshot.Len())
 	if buffer.OriginalText() != want || s.Buffer() != buffer || s.anchor != a+2 || s.caret != a+2 {
 		t.Fatal("middle-of-run typing did not retain exact original source and selection")
 	}
 	after := keyboardViewportCaret(t, s, view, a+2)
-	if math.Abs(float64(after.Y-before.Y)) > float64(before.H+1) || math.Abs(float64(s.scroll.Y-scroll)) > float64(before.H+1) {
-		t.Fatalf("visible wrapped owner was unnecessarily scrolled as a whole: %+v -> %+v scroll=%g -> %g", before, after, scroll, s.scroll.Y)
+	if math.Abs(float64(after.Y-before.Y)) > float64(before.H+1) || math.Abs(float64(s.scroll.Y()-scroll)) > float64(before.H+1) {
+		t.Fatalf("visible wrapped owner was unnecessarily scrolled as a whole: %+v -> %+v scroll=%g -> %g", before, after, scroll, s.scroll.Y())
 	}
 }
 
@@ -258,7 +259,7 @@ func TestLiveKeyboardResizeAndFontZoomKeepVisibleSource(t *testing.T) {
 	s, view := keyboardViewportTester(source, at, 960, 1, false, false)
 	keyboardViewportCaret(t, s, view, at)
 	buffer, version := s.Buffer(), s.Buffer().Version()
-	view.SetSize(420, 420) // keep the current source selection; no synthetic reveal
+	view.Resize(420, 420) // keep the current source selection; no synthetic reveal
 	keyboardViewportCaret(t, s, view, at)
 	s.opts.Options.Theme.FontSize = 21
 	view.Frame()
@@ -274,7 +275,7 @@ func TestLiveKeyboardResizeAndZoomAfterUserScrollKeepContentAnchor(t *testing.T)
 	at := len(prefix)
 	s, view := keyboardViewportTester(source, at, 960, 1, false, false)
 	keyboardViewportCaret(t, s, view, at)
-	view.Scroll(400, 200, 0, 650)
+	view.Scroll(ui.Point{X: 400, Y: 200}, 0, 650)
 	if !s.viewport.valid || s.viewport.caretVisible {
 		keyboardViewportRunEvidence(t, s, at)
 		t.Fatal("user scroll-away did not record a visible source-content anchor")
@@ -287,7 +288,7 @@ func TestLiveKeyboardResizeAndZoomAfterUserScrollKeepContentAnchor(t *testing.T)
 	buffer, version := s.Buffer(), s.Buffer().Version()
 	for _, step := range []string{"resize", "zoom"} {
 		if step == "resize" {
-			view.SetSize(420, 420)
+			view.Resize(420, 420)
 		} else {
 			view.SetZoom(1.5)
 		}
@@ -328,7 +329,7 @@ func TestLiveKeyboardTablePaddingKeepsFormattedCellAndNativeSource(t *testing.T)
 						strong := false
 						for _, run := range s.runs {
 							for _, span := range run.spans {
-								strong = strong || strings.Contains(span.Text, "alpha") && span.Weight >= s.view.th.StrongWeight
+								strong = strong || strings.Contains(span.Text, "alpha") && style.Resolve(span.Style).FontWeight() >= s.view.th.StrongWeight
 							}
 						}
 						if !strong {
@@ -337,19 +338,19 @@ func TestLiveKeyboardTablePaddingKeepsFormattedCellAndNativeSource(t *testing.T)
 					}
 				}
 				assertPreview()
-				before, scroll := keyboardViewportCaret(t, s, view, at), s.scroll.Y
-				view.TypeKey(0, ui.KeySpace, " ")
+				before, scroll := keyboardViewportCaret(t, s, view, at), s.scroll.Y()
+				typeEditorKey(view, 0, ui.KeySpace, " ")
 				withSpace := snapshot.OriginalSlice(0, at) + " " + snapshot.OriginalSlice(at, snapshot.Len())
 				if buffer.OriginalText() != withSpace || s.Buffer() != buffer || s.anchor != at+1 || s.caret != at+1 {
 					t.Fatal("padding Space lost exact source, selection or the shared Buffer")
 				}
 				assertPreview()
 				after := keyboardViewportCaret(t, s, view, at+1)
-				if math.Abs(float64(after.Y-before.Y)) > .1 || s.scroll.Y != scroll {
-					t.Fatalf("padding moved the actual cell's caret: %+v -> %+v scroll=%g -> %g", before, after, scroll, s.scroll.Y)
+				if math.Abs(float64(after.Y-before.Y)) > .1 || s.scroll.Y() != scroll {
+					t.Fatalf("padding moved the actual cell's caret: %+v -> %+v scroll=%g -> %g", before, after, scroll, s.scroll.Y())
 				}
 				buffer.EndUndoGroup()
-				view.TypeKey(0, ui.KeyX, "x")
+				typeEditorKey(view, 0, ui.KeyX, "x")
 				if buffer.OriginalText() != snapshot.OriginalSlice(0, at)+" x"+snapshot.OriginalSlice(at, snapshot.Len()) || s.anchor != at+2 || s.caret != at+2 {
 					t.Fatal("typing in a cell-padding source position left that cell")
 				}
@@ -407,10 +408,16 @@ func TestLiveKeyboardTableLeadingPaddingIMEAndDelimiterProtection(t *testing.T) 
 		t.Fatal("a cell-padding edge deleted a pipe or a physical row boundary")
 	}
 	view.Type(`\`)
-	if buffer.OriginalText() != snapshot.OriginalSlice(0, cell.sourceEnd)+`\\`+snapshot.OriginalSlice(cell.sourceEnd, snapshot.Len()) {
+	// In the native 1.0 parser a backslash escapes an immediately
+	// following pipe, regardless of the escape run's parity. An
+	// invisible space protects the structural delimiter instead.
+	if buffer.OriginalText() != snapshot.OriginalSlice(0, cell.sourceEnd)+`\ `+snapshot.OriginalSlice(cell.sourceEnd, snapshot.Len()) {
 		t.Fatal("padding input escaped a structural cell delimiter")
 	}
-	keyboardViewportCaret(t, s, view, cell.sourceEnd+2)
+	if got := structuredCellText(s, 0, 1, 1); got != "beta" {
+		t.Fatalf("delimiter protection changed the next cell: %q", got)
+	}
+	keyboardViewportCaret(t, s, view, cell.sourceEnd+1)
 	view.Command("undo")
 	if buffer.OriginalText() != source {
 		t.Fatal("padding delimiter-protection input did not share the source undo history")
@@ -422,8 +429,8 @@ func TestLiveKeyboardReadOnlyTablePaddingKeepsFormattedPreview(t *testing.T) {
 	at := strings.Index(source, ") |") + 2
 	s, view := keyboardViewportTester(source, at, 960, 1, false, true)
 	buffer, version := s.Buffer(), s.Buffer().Version()
-	view.TypeKey(0, ui.KeySpace, " ")
-	view.TypeKey(0, ui.KeyX, "x")
+	typeEditorKey(view, 0, ui.KeySpace, " ")
+	typeEditorKey(view, 0, ui.KeyX, "x")
 	text := strings.Join(view.Texts(), "\n")
 	if buffer.OriginalText() != source || buffer.Version() != version || s.Buffer() != buffer || len(s.tableCells) != 4 || !strings.Contains(text, "alpha") || !strings.Contains(text, "link") || strings.Contains(text, "**") || strings.Contains(text, "](") {
 		t.Fatal("read-only cell padding became an editable/raw Markdown preview")
@@ -433,15 +440,15 @@ func TestLiveKeyboardReadOnlyTablePaddingKeepsFormattedPreview(t *testing.T) {
 func TestLiveKeyboardReadOnlySpaceRemainsReaderPaging(t *testing.T) {
 	source := strings.Repeat("只读中文😀段落。\n\n", 80)
 	s, view := keyboardViewportTester(source, len("只读中文😀段落。\n\n")*15, 700, 1, false, true)
-	s.scroll.Y = 300
+	s.scroll.ScrollTo(s.scroll.X(), 300)
 	view.Frame()
-	before, version := s.scroll.Y, s.Buffer().Version()
+	before, version := s.scroll.Y(), s.Buffer().Version()
 	view.Key(0, ui.KeySpace)
-	if s.scroll.Y <= before || s.Buffer().OriginalText() != source || s.Buffer().Version() != version {
+	if s.scroll.Y() <= before || s.Buffer().OriginalText() != source || s.Buffer().Version() != version {
 		t.Fatal("read-only Space stopped paging or mutated original text")
 	}
 	if active, _ := view.TextInputActive(); active {
 		t.Fatal("read-only fixture unexpectedly owns an editable native input client")
 	}
-	t.Logf("reader Space kept legacy paging: %g -> %g, version=%s", before, s.scroll.Y, fmt.Sprint(version))
+	t.Logf("reader Space kept legacy paging: %g -> %g, version=%s", before, s.scroll.Y(), fmt.Sprint(version))
 }

@@ -1,86 +1,138 @@
 package desktop
 
 import (
+	"slices"
+
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (s *app) renderDeveloperTools(c *ui.Context) {
-	p := setTheme(c, s.dark)
+type toolViewProjection struct {
+	publish func()
+}
+
+// A mounted tool can observe the values it presents without tying its input
+// controls or scroll state to the lifecycle of each conversion request.
+func projectDeveloperTool[T comparable](state *toolPageState, snapshot func() T) *ui.Signal[T] {
+	value := ui.NewSignal(snapshot())
+	state.mountToolProjection(func() { value.Set(snapshot()) })
+	return value
+}
+
+func (state *toolPageState) mountToolProjection(publish func()) {
+	if state.toolViewProjections == nil {
+		state.toolViewProjections = make(map[*toolViewProjection]struct{})
+	}
+	view := &toolViewProjection{publish: publish}
+	state.toolViewProjections[view] = struct{}{}
+	ui.OnCleanup(func() { delete(state.toolViewProjections, view) })
+}
+
+func (s *app) publishDeveloperToolsView() {
+	state := s.toolsUnit.state.tools
+	if state == nil {
+		return
+	}
+	for view := range state.toolViewProjections {
+		view.publish()
+	}
+}
+
+func (s *app) publishDeveloperToolChange() {
+	s.publishDeveloperToolsView()
+	s.refreshDesktop()
+}
+
+func (s *app) renderDeveloperTools() {
+	p := desktopPalette
 	state := s.ensureToolState()
 	tabs := s.visibleDeveloperToolTabs()
-	previousTab := state.activeTab
 	state.activeTab = reconcileDeveloperToolTab(state.activeTab, tabs)
-	revealTab := state.activeTab != previousTab
-	if _, ok := developerToolPrimaryActionForTab(state.activeTab); ok {
-		c.OnShortcut(ui.Cmd, ui.KeyEnter, func() {
-			s.runDeveloperToolPrimaryAction(state, state.activeTab)
-		})
-	}
-	ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Padding(16, 0, 0, 0).Gap(0).Children(func() {
-		if len(tabs) == 0 {
-			ui.Column(c).Grow(1).MinWidth(0).Padding(24).Children(func() {
-				label(c, "所有研发工具均已关闭。可在“设置 → 外观与交互 → 导航与快捷工具”中重新开启。", 13, p.muted).Wrap()
+	visible := ui.NewSignalFunc(tabs, slices.Equal)
+	active := ui.NewSignal(state.activeTab)
+	status := ui.NewSignal(s.developerToolStatus(state.activeTab))
+	state.mountToolProjection(func() {
+		tabs := s.visibleDeveloperToolTabs()
+		state.activeTab = reconcileDeveloperToolTab(state.activeTab, tabs)
+		visible.Set(tabs)
+		active.Set(state.activeTab)
+		status.Set(s.developerToolStatus(state.activeTab))
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyEnter, func() {
+		s.runDeveloperToolPrimaryAction(state, active.Peek())
+		s.publishDeveloperToolChange()
+	})
+	ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(16, 0, 0, 0)).Children(func() {
+		ui.Show(func() bool { return len(visible.Get()) != 0 }, func() {
+			s.renderDeveloperToolTabs(p, state, visible, active, status)
+			ui.Divider()
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(12, 20)).Children(func() {
+				ui.DynamicOn(active.Get, func(tab string) {
+					switch tab {
+					case "日期时间":
+						s.renderTimeTool(p, state)
+					case "文本对比":
+						s.renderDiffTool(p, state)
+					case "端口":
+						s.renderPortsTool(p, state)
+					case "Base64":
+						s.renderBase64Tool(p, state)
+					case "二维码":
+						s.renderQRTool(p, state)
+					case "文字计数":
+						s.renderTextCountTool(p, state)
+					default:
+						s.renderJSONTool(p, state)
+					}
+				})
 			})
-			return
-		}
-		s.renderDeveloperToolTabs(c, p, state, tabs, revealTab)
-		ui.Divider(c)
-		ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Padding(12, 20).Children(func() {
-			switch state.activeTab {
-			case "日期时间":
-				s.renderTimeTool(c, p, state)
-			case "文本对比":
-				s.renderDiffTool(c, p, state)
-			case "端口":
-				s.renderPortsTool(c, p, state)
-			case "Base64":
-				s.renderBase64Tool(c, p, state)
-			case "二维码":
-				s.renderQRTool(c, p, state)
-			case "文字计数":
-				s.renderTextCountTool(c, p, state)
-			default:
-				s.renderJSONTool(c, p, state)
-			}
+		}, func() {
+			ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Padding(24)).Children(func() {
+				label("所有研发工具均已关闭。可在「设置 → 外观与导航 → 导航与快捷工具」中重新开启。", 13, p.muted).Style(style.Wrap(true))
+			})
 		})
 	})
 }
 
-type developerToolTabScrollKey struct{}
-
-func (s *app) renderDeveloperToolTabs(c *ui.Context, p palette, state *toolPageState, tabs []developerToolTab, revealTab bool) {
-	scroll := ui.Local(c.Root(), developerToolTabScrollKey{}, func() ui.ScrollState { return ui.ScrollState{} })
-	ui.Row(c).FillWidth().Height(46).Shrink(0).Padding(0, 16).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.ScrollHorizontal(c.Key("native-tool-tabs")).Grow(1).MinWidth(0).Height(46).Padding(0, 0, 6).TrackScroll(scroll).Label("研发工具标签").Children(func() {
-			for _, tab := range tabs {
-				selected := state.activeTab == tab.key
-				ui.Column(c).Height(40).MinWidth(90).Shrink(0).AlignItems(ui.Center).Children(func() {
-					b := ui.ButtonBase(c.Key("native-tool-tab-"+tab.key)).FillWidth().Height(37).Padding(0, 16).Radius(0).Label(tab.title).Checked(selected)
-					fg := p.muted
-					if selected {
-						fg = p.blue
-					} else if b.Hovered() {
-						b.Background(p.soft)
-					}
-					b.Children(func() { label(c, tab.title, 14, fg).FontWeight(500).NoWrap() })
-					if b.Clicked() {
+func (s *app) renderDeveloperToolTabs(p palette, state *toolPageState, tabs *ui.Signal[[]developerToolTab], active, status *ui.Signal[string]) {
+	ui.Row().Style(style.Width(style.Fill), style.Height(46), style.NoShrink(true), style.Padding(0, 16), style.Gap(12), style.Align(style.Center)).Children(func() {
+		ui.ScrollView().Key("native-tool-tabs").Label("研发工具标签").Style(
+			style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Grow(1), style.MinWidth(0), style.Height(46), style.Padding(0, 0, 6),
+		).Children(func() {
+			ui.For(tabs, func(tab developerToolTab) string { return tab.key }, func(tab developerToolTab) {
+				selected := func() bool { return active.Get() == tab.key }
+				titleStyle := style.Of(style.FontSize(14), style.FontWeight(500), style.NoWrap(true))
+				width := max(24, ui.ShapeText(tab.title, titleStyle, 0).Width)
+				ui.Column().Style(style.Height(40), style.MinWidth(90), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+					button := ui.ButtonBase().Key("native-tool-tab-"+tab.key).Label(tab.title).Checked(selected).Style(
+						style.Width(style.Fill), style.Height(37), style.Padding(0, 16), style.Radius(0),
+						style.Hover(style.Background(p.soft)),
+					)
+					button.Children(func() {
+						ui.Text(tab.title).Style(titleStyle, style.TextColor(func() style.Color {
+							if selected() {
+								return p.blue
+							}
+							return p.muted
+						}))
+					})
+					button.OnClick(func() {
 						state.activeTab = tab.key
-						b.ScrollIntoView()
-					} else if selected && revealTab {
-						b.ScrollIntoView()
-					}
-					if selected {
-						width, _ := c.MeasureText(0, ui.Span{Text: tab.title, Size: 14, Weight: 500})
-						ui.Box(c).Height(3).Width(max(24, width)).Radius(1.5).Background(p.blue)
-					} else {
-						ui.Box(c).Height(3)
-					}
+						s.publishDeveloperToolChange()
+						button.ScrollIntoView(ui.ScrollIntoViewOptions{})
+					})
+					ui.Watch(selected, func(now, before bool) {
+						if now && !before {
+							button.ScrollIntoView(ui.ScrollIntoViewOptions{})
+						}
+					})
+					ui.Box().Style(style.Height(3), style.Width(width), style.Radius(1.5), style.When(selected, style.Background(p.blue)))
 				})
-			}
+			})
 		})
-		if status := s.developerToolStatus(state.activeTab); status != "" {
-			label(c, status, 12, p.muted).Shrink(0).Padding(0, 0, 6).NoWrap()
-		}
+		ui.Show(func() bool { return status.Get() != "" }, func() {
+			ui.Text(status).Style(style.FontSize(12), style.TextColor(p.muted), style.NoShrink(true), style.NoWrap(true), style.Padding(0, 0, 6))
+		})
 	})
 }
 
@@ -137,65 +189,63 @@ func reconcileDeveloperToolTab(current string, visible []developerToolTab) strin
 	return visible[0].key
 }
 
-func toolButton(c *ui.Context, key, text string, p palette, primary bool) bool {
-	b := ui.ButtonBase(c.Key(key)).Row().Height(32).Padding(0, 10).Gap(6).Radius(7).Label(text)
-	fg := p.blue
-	if primary {
-		fg = ui.Hex("#FFFFFF")
-		b.Padding(0, 12).Background(p.blue)
-	}
-	if b.Hovered() {
-		if primary {
-			b.Background(ui.Hex("#285CD3"))
-		} else {
-			b.Background(p.soft)
-		}
-	}
-	b.Children(func() { label(c, text, 14, fg).FontWeight(500).NoWrap() })
-	return b.Clicked()
+func toolButton(key, text string, p palette, primary bool) ui.Element {
+	return toolButtonWithEnabled(key, text, p, primary, true)
 }
 
-func toolButtonWithEnabled(c *ui.Context, key, text string, p palette, primary, enabled bool) bool {
-	b := ui.ButtonBase(c.Key(key)).Row().Height(32).Padding(0, 10).Gap(6).Radius(7).Label(text).Disabled(!enabled)
-	fg := p.blue
-	if primary {
-		fg = ui.Hex("#FFFFFF")
-		b.Padding(0, 12).Background(p.blue)
-	}
-	if !enabled {
-		fg = p.muted
-		if primary {
-			b.Background(p.soft)
-		}
-	} else if b.Hovered() {
-		if primary {
-			b.Background(ui.Hex("#285CD3"))
-		} else {
-			b.Background(p.soft)
-		}
-	}
-	b.Children(func() { label(c, text, 14, fg).FontWeight(500).NoWrap() })
-	return enabled && b.Clicked()
+func toolButtonWithEnabled(key, text string, p palette, primary, enabled bool) ui.Element {
+	return reactiveToolButton(key, text, p, primary, func() bool { return enabled })
 }
 
-func toolToggle(c *ui.Context, key, text string, checked bool, p palette) bool {
-	b := ui.ButtonBase(c.Key(key)).Row().Height(29).Padding(0, 9).Gap(6).Radius(7).Label(text)
-	fg, bg := p.muted, p.surface
-	if checked {
-		fg, bg = p.blue, p.selected
+func reactiveToolButton(key, text string, p palette, primary bool, enabled func() bool) ui.Element {
+	disabled := func() bool { return !enabled() }
+	button := ui.ButtonBase().Key(key).Label(text).Disabled(disabled).Style(
+		style.Direction(style.Horizontal), style.Height(32), style.Padding(0, 10), style.Gap(6), style.Radius(7),
+		style.Hover(style.Background(p.soft)),
+	)
+	textColor := p.blue
+	if primary {
+		textColor = style.Hex("#FFFFFF")
+		button.Style(style.Padding(0, 12), style.Background(p.blue), style.Hover(style.Background(style.Hex("#285CD3"))), style.Disabled(style.Background(p.soft)))
 	}
-	if b.Hovered() && !checked {
-		bg = p.soft
-	}
-	b.Background(bg).Children(func() {
-		mark := "□"
-		if checked {
-			mark = "✓"
-		}
-		label(c, mark, 11, fg)
-		label(c, text, 10, fg).NoWrap()
+	button.Children(func() {
+		ui.Text(text).Style(style.FontSize(14), style.FontWeight(500), style.NoWrap(true),
+			style.TextColor(func() style.Color {
+				if disabled() {
+					return p.muted
+				}
+				return textColor
+			}),
+		)
 	})
-	return b.Clicked()
+	return button
+}
+
+func toolToggle(key, text string, checked bool, p palette) ui.Element {
+	return reactiveToolToggle(key, text, func() bool { return checked }, p)
+}
+
+func reactiveToolToggle(key, text string, checked func() bool, p palette) ui.Element {
+	button := ui.ButtonBase().Key(key).Label(text).Checked(checked).Style(
+		style.Direction(style.Horizontal), style.Height(29), style.Padding(0, 9), style.Gap(6), style.Radius(7),
+		style.Background(p.surface), style.Hover(style.Background(p.soft)), style.When(checked, style.Background(p.selected)),
+	)
+	color := func() style.Color {
+		if checked() {
+			return p.blue
+		}
+		return p.muted
+	}
+	button.Children(func() {
+		ui.Text(func() string {
+			if checked() {
+				return "✓"
+			}
+			return "□"
+		}).Style(style.FontSize(11), style.TextColor(color))
+		ui.Text(text).Style(style.FontSize(10), style.TextColor(color), style.NoWrap(true))
+	})
+	return button
 }
 
 func bounded(value, lower, upper int) int {

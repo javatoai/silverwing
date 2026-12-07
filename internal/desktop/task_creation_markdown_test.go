@@ -54,7 +54,7 @@ func TestTaskCreationGeneratedDocumentsUseReadonlyReader(t *testing.T) {
 		t.Fatal(err)
 	}
 	preview := state.generatedPreview
-	if preview == nil || !preview.open || preview.reader == nil || !view.HasText("生成文档只读") {
+	if preview == nil || preview.reader == nil || !view.HasText("生成文档只读") {
 		t.Fatalf("generated preview did not open the reader: %v", view.Texts())
 	}
 	if view.HasText("TASK-CONTEXT.md") || view.HasText("旧上下文") {

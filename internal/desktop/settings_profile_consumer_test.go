@@ -3,7 +3,6 @@ package desktop
 import (
 	"testing"
 
-	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/productprofile"
 )
@@ -22,8 +21,8 @@ func TestSettingsProfileConsumersPreserveNamesAndReleaseLinks(t *testing.T) {
 	const repository = "https://github.com/javatoai/silverwing"
 	backend := &settingsSystemBackend{actions: make(chan application.Action, 2)}
 	state := &app{backend: backend}
-	about := settingsSystemPageTester(state, 640, false, func(context *ui.Context, theme palette) {
-		state.settingsAbout(context, theme)
+	about := settingsSystemPageTester(state, 640, false, func(theme palette) {
+		state.settingsAbout(theme)
 	})
 	if !about.HasText(want.name) || !about.HasText(repository) {
 		t.Fatalf("About changed its displayed identity: %v", about.Texts())

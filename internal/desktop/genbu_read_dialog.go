@@ -8,6 +8,7 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/production"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,6 +24,7 @@ func cancelGenbuRead(slot **genbuReadRequest) {
 }
 
 func (s *app) runGenbuRead(slot **genbuReadRequest, current func() bool, action application.Action, publish func(application.ActionResult, error)) {
+	defer s.publishGenbuReadDialogs()
 	cancelGenbuRead(slot)
 	if !current() || s.taskServicesUnit.stopped {
 		return
@@ -45,8 +47,9 @@ func (s *app) runGenbuRead(slot **genbuReadRequest, current func() bool, action 
 			return
 		}
 		done := make(chan struct{})
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			defer close(done)
+			defer s.publishGenbuReadDialogs()
 			if ctx.Err() != nil || *slot != request {
 				return
 			}
@@ -113,9 +116,17 @@ func (s *app) openProductionBuildLog(b production.Batch, tag production.Tag, cur
 }
 
 func (s *app) closeGenbuReadDialogs() {
+	if s.genbuBuildLog == nil && s.genbuApprovals == nil {
+		return
+	}
+	defer s.publishGenbuReadDialogs()
 	if d := s.genbuBuildLog; d != nil {
 		s.genbuBuildLog = nil
 		d.open = false
+		if d.cancelPoll != nil {
+			d.cancelPoll()
+			d.cancelPoll = nil
+		}
 		cancelGenbuRead(&d.logRequest)
 		d.text, d.preview = "", nativeCodePreviewState{}
 	}
@@ -130,66 +141,106 @@ func (s *app) closeGenbuReadDialogs() {
 	}
 }
 
-func (s *app) renderGenbuReadDialogs(c *ui.Context, p palette) {
-	if d := s.genbuBuildLog; d != nil {
-		if !s.genbuBuildLogCurrent(d) {
-			s.closeGenbuReadDialogs()
-			return
-		}
-		s.renderGenbuBuildLogDialog(c, p, d)
+func (s *app) genbuReadChanges() *ui.Signal[uint64] {
+	if s.genbuReadRevision == nil {
+		s.genbuReadRevision = ui.NewSignal(uint64(0))
 	}
-	if d := s.genbuApprovals; d != nil {
-		if !s.genbuApprovalsCurrent(d) {
-			s.closeGenbuReadDialogs()
-			return
-		}
-		s.renderGenbuApprovalsDialog(c, p, d)
+	return s.genbuReadRevision
+}
+
+func (s *app) publishGenbuReadDialogs() {
+	if s.genbuReadRevision != nil {
+		s.genbuReadRevision.Update(func(n uint64) uint64 { return n + 1 })
 	}
 }
 
-func genbuReadDialog(c *ui.Context, p palette, key, title, scope string, open *bool, closeDialog func(), content func(ui.Element)) {
-	width, height := c.Size()
-	dialog := ui.DialogBase(c.Key(key), open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, .38))
-		panel.Width(max(1, width*.85)).Height(max(1, height*.88)).Padding(18).Gap(10).
-			Background(p.surface).Border(1, p.line).Radius(16).Label(title).Description(scope)
-		panel.Children(func() {
-			ui.Row(c).FillWidth().Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					label(c, title, 17, p.text).FontWeight(600)
-					label(c, scope, 12, p.muted).SingleLine().Tooltip(scope)
+func (s *app) renderGenbuReadDialogs(p palette) {
+	changed := s.genbuReadChanges()
+	current := func() bool {
+		changed.Get()
+		if s.shell != nil {
+			s.shell.changes.Get()
+		}
+		switch {
+		case s.genbuBuildLog != nil:
+			return s.genbuBuildLogCurrent(s.genbuBuildLog)
+		case s.genbuApprovals != nil:
+			return s.genbuApprovalsCurrent(s.genbuApprovals)
+		default:
+			return false
+		}
+	}
+	ui.Watch(current, func(valid, _ bool) {
+		if !valid && (s.genbuBuildLog != nil || s.genbuApprovals != nil) {
+			s.closeGenbuReadDialogs()
+		}
+	})
+	ui.DynamicOn(func() *genbuBuildLogDialogState {
+		if current() {
+			return s.genbuBuildLog
+		}
+		return nil
+	}, func(d *genbuBuildLogDialogState) {
+		if d != nil {
+			s.renderGenbuBuildLogDialog(p, d)
+		}
+	})
+	ui.DynamicOn(func() *genbuApprovalsDialogState {
+		if current() {
+			return s.genbuApprovals
+		}
+		return nil
+	}, func(d *genbuApprovalsDialogState) {
+		if d != nil {
+			s.renderGenbuApprovalsDialog(p, d)
+		}
+	})
+}
+
+func genbuReadDialog(p palette, key string, title func() string, scope string, closeDialog func(), content func(ui.Element)) {
+	c := ui.Current()
+	open := ui.NewSignal(true)
+	ui.Watch(open.Get, func(open, wasOpen bool) {
+		if !open && wasOpen {
+			closeDialog()
+		}
+	})
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, .38)))
+		panel.Key(key).Style(
+			style.Width(func() style.Length { return style.Px(max(1, c.Size().Get().Width*.85)) }),
+			style.Height(func() style.Length { return style.Px(max(1, c.Size().Get().Height*.88)) }),
+			style.Padding(18), style.Gap(10), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(16)).
+			Label(title).Description(scope).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(8), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+					ui.Text(title).Style(style.FontSize(17), style.TextColor(p.text), style.FontWeight(600))
+					label(scope, 12, p.muted).Style(style.SingleLine(true)).Tooltip(scope)
 				})
-				if iconButton(c, key+"-close", "close", "关闭", p).Clicked() {
-					closeDialog()
-				}
+				iconButton(key+"-close", "close", "关闭", p).OnClick(closeDialog)
 			})
-			ui.Divider(c)
-			if *open {
-				content(panel)
-			}
+			ui.Divider()
+			content(panel)
 		})
 	})
-	if dialog.Dismissed() || !*open {
-		closeDialog()
-	}
 }
 
-func genbuReadPagination(c *ui.Context, p palette, page, size, total int, showTotal, disabled bool, move func(int)) {
+func genbuReadPagination(p palette, page, size, total int, showTotal, disabled bool, move func(int)) {
 	pages := 1
 	if total > 0 && size > 0 {
 		pages = (total-1)/size + 1
 	}
-	ui.Row(c).FillWidth().Shrink(0).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+	ui.Row().Style(style.Width(style.Fill), style.NoShrink(true), style.Gap(8), style.Align(style.Center), style.Wrap(true)).Children(func() {
 		pageLabel := fmt.Sprintf("第 %d / %d 页", page, pages)
 		if showTotal {
 			pageLabel += fmt.Sprintf(" · 共 %d 条", total)
 		}
-		label(c, pageLabel, 11, p.muted).Grow(1).NoWrap()
-		if ui.Button(c.Key("previous"), "上一页").Disabled(disabled || page <= 1).Clicked() {
+		label(pageLabel, 11, p.muted).Style(style.Grow(1), style.NoWrap(true))
+		ui.Button("上一页").Key("previous").Disabled(disabled || page <= 1).OnClick(func() {
 			move(page - 1)
-		}
-		if ui.Button(c.Key("next"), "下一页").Disabled(disabled || page >= pages).Clicked() {
+		})
+		ui.Button("下一页").Key("next").Disabled(disabled || page >= pages).OnClick(func() {
 			move(page + 1)
-		}
+		})
 	})
 }

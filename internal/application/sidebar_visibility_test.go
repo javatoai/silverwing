@@ -18,13 +18,15 @@ func TestSidebarVisibilityLeafUpdatePreservesOtherSettings(t *testing.T) {
 	}
 	app := &App{Config: store}
 	_, err := app.saveConfigurationFields(Action{Payload: map[string]any{"update": ConfigFieldsUpdate{ObjectFields: map[string]map[string]json.RawMessage{
-		"sidebarVisibility": {"requirements": json.RawMessage(`false`)},
+		"sidebarVisibility": {"codexDesktop": json.RawMessage(`false`)},
 	}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.Load()
-	if err != nil || got.SidebarVisibility.Requirements || got.SidebarVisibility.Services || !got.SidebarVisibility.Tools || !got.SidebarVisibility.Production || got.Theme != domain.ThemeDark || got.ToolVisibility != config.ToolVisibility {
+	wantVisibility := config.SidebarVisibility
+	wantVisibility.CodexDesktop = false
+	if err != nil || got.SidebarVisibility != wantVisibility || got.Theme != domain.ThemeDark || got.ToolVisibility != config.ToolVisibility {
 		t.Fatalf("leaf update replaced unrelated preferences: %+v %v", got.SidebarVisibility, err)
 	}
 	for _, changes := range []map[string]json.RawMessage{

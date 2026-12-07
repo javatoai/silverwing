@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -474,6 +475,47 @@ func TestUpdaterSource(t *testing.T) {
 	}
 }
 
+// cancelBeforeCommit observes the fully extracted native payload, so cancellation
+// happens after verification/extraction and before the replacement boundary.
+type cancelBeforeCommit struct {
+	context.Context
+	parent   string
+	observed bool
+}
+
+func (c *cancelBeforeCommit) Err() error {
+	matches, _ := filepath.Glob(filepath.Join(c.parent, ".*.update-*", "app", "*"))
+	for _, path := range matches {
+		if filepath.Base(path) == "main" || strings.HasSuffix(path, ".app") {
+			c.observed = true
+			return context.Canceled
+		}
+	}
+	return nil
+}
+
+func TestUpdaterCanceledBeforeCommit(t *testing.T) {
+	for _, delta := range []bool{false, true} {
+		t.Run(fmt.Sprint("delta=", delta), func(t *testing.T) {
+			from := ""
+			if delta {
+				from = "1.1.9"
+			}
+			_, key, manifest, _ := updateServer(t, "1.2.0", "new version", from)
+			target, main := installedApp(t)
+			ctx := &cancelBeforeCommit{Context: context.Background(), parent: filepath.Dir(target)}
+			err := installUpdate(ctx, httpGet, manifest, key, "1.1.9", target, nil)
+			if !ctx.observed || !errors.Is(err, context.Canceled) {
+				t.Fatalf("commit cancellation: observed=%v, err=%v", ctx.observed, err)
+			}
+			content, err := os.ReadFile(main)
+			if err != nil || string(content) != "v1" {
+				t.Fatalf("canceled update replaced installation: %q, %v", content, err)
+			}
+		})
+	}
+}
+
 // A gateway failing for a moment is asked again, and an error that stays
 // is returned.
 func TestHTTPGetRetries(t *testing.T) {
@@ -520,12 +562,11 @@ func TestHTTPGetRetries(t *testing.T) {
 // A server that accepts the connection and never answers is given up on,
 // rather than holding a check open until the socket times out.
 func TestHTTPGetHeaderTimeout(t *testing.T) {
-	transport := httpClient().Transport.(*http.Transport)
 	defer func(r []time.Duration, d time.Duration) {
-		httpRetries, transport.ResponseHeaderTimeout = r, d
-	}(httpRetries, transport.ResponseHeaderTimeout)
+		httpRetries, httpHeaderTimeout = r, d
+	}(httpRetries, httpHeaderTimeout)
 	httpRetries = []time.Duration{time.Millisecond}
-	transport.ResponseHeaderTimeout = 50 * time.Millisecond
+	httpHeaderTimeout = 50 * time.Millisecond
 
 	block := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -534,12 +575,14 @@ func TestHTTPGetHeaderTimeout(t *testing.T) {
 	defer srv.Close()
 	defer close(block)
 
-	start := time.Now()
-	if _, err := httpGet(t.Context(), srv.URL+"/file"); err == nil {
-		t.Fatal("a server that never answers returned no error")
+	if _, err := httpGet(t.Context(), srv.URL+"/file"); err == nil || !strings.Contains(err.Error(), "no response within") {
+		t.Fatalf("a server that never answers: %v", err)
 	}
-	if waited := time.Since(start); waited > 5*time.Second {
-		t.Fatalf("waited %v for the headers of a response", waited)
+	// The deadline holds for the app's transport too, which has none.
+	Updater.SetHTTPClient(&http.Client{Transport: &http.Transport{}})
+	defer Updater.SetHTTPClient(nil)
+	if _, err := httpGet(t.Context(), srv.URL+"/file"); err == nil || !strings.Contains(err.Error(), "no response within") {
+		t.Fatalf("a server that never answers, through the app's client: %v", err)
 	}
 }
 
@@ -698,5 +741,146 @@ func TestRelaunchArguments(t *testing.T) {
 	}
 	if _, err := os.Stat(work); !os.IsNotExist(err) {
 		t.Error("the update left its work")
+	}
+}
+
+// An update's request follows redirects only to HTTPS, or over the loopback,
+// and not past ten.
+func TestUpdateCheckRedirect(t *testing.T) {
+	req := func(u string) *http.Request {
+		r, err := http.NewRequest("GET", u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	via := []*http.Request{req("https://example.com/feed.json")}
+	if err := checkRedirect(req("https://cdn.example.com/feed.json"), via); err != nil {
+		t.Errorf("to HTTPS: %v", err)
+	}
+	if err := checkRedirect(req("http://cdn.example.com/feed.json"), via); err == nil {
+		t.Error("to plain HTTP: followed")
+	}
+	if err := checkRedirect(req("http://127.0.0.1:8080/feed.json"), via); err != nil {
+		t.Errorf("over the loopback: %v", err)
+	}
+	many := make([]*http.Request, 10)
+	for i := range many {
+		many[i] = via[0]
+	}
+	if err := checkRedirect(req("https://cdn.example.com/feed.json"), many); err == nil {
+		t.Error("an eleventh redirect: followed")
+	}
+
+	// httpGet gives up on a refused redirect at once: asked again, the
+	// server would only redirect again.
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.Redirect(w, r, "http://updates.example.invalid/feed.json", http.StatusFound)
+	}))
+	defer srv.Close()
+	if _, err := httpGet(context.Background(), srv.URL+"/feed.json"); !errors.Is(err, errRedirect) {
+		t.Errorf("httpGet = %v", err)
+	}
+	if n := asked.Load(); n != 1 {
+		t.Errorf("asked %d times", n)
+	}
+}
+
+func saveUpdateBuild() (feed, key, exe string) {
+	return packageUpdateFeed, packageUpdateKey, startExe
+}
+
+func restoreUpdateBuild(feed, key, exe string) {
+	packageUpdateFeed, packageUpdateKey, startExe = feed, key, exe
+}
+
+func TestCleanUpdateLeftoversKeepsLookAlikesOfABuildWithoutUpdates(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("darwin's updater leaves no entries of this shape to clean")
+	}
+	dir := t.TempDir()
+	foreign := filepath.Join(dir, ".notes.old-backup")
+	if err := os.WriteFile(foreign, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(dir, ".folder.old-1234", "nested")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "sentinel.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	feed, key, exe := saveUpdateBuild()
+	defer restoreUpdateBuild(feed, key, exe)
+	packageUpdateFeed, packageUpdateKey, startExe = "", "", filepath.Join(dir, "app")
+	cleanUpdateLeftovers()
+	if _, err := os.Stat(foreign); err != nil {
+		t.Fatalf("the unrelated file beside the executable was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".folder.old-1234", "nested", "sentinel.txt")); err != nil {
+		t.Fatalf("the unrelated folder beside the executable was removed: %v", err)
+	}
+}
+
+func TestCleanUpdateLeftoversRemovesTheLeftoversOfABuildWithUpdates(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("darwin's updater leaves no entries of this shape to clean")
+	}
+	dir := t.TempDir()
+	write := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	gone := []string{
+		write(".notes.old-1234"),
+		filepath.Dir(write(filepath.Join(".lib.old-99", "nested", "sentinel.txt"))),
+	}
+	kept := []string{
+		write(".notes.old-backup"),
+		write(".notes.old-" + strconv.Itoa(os.Getpid())), // this process's own, mid-update
+		write("notes.old-1234"),
+		write(".notes.old-"),
+	}
+	feed, key, exe := saveUpdateBuild()
+	defer restoreUpdateBuild(feed, key, exe)
+	packageUpdateFeed, packageUpdateKey, startExe = "https://updates.example/feed", "key", filepath.Join(dir, "app")
+	cleanUpdateLeftovers()
+	for _, p := range gone {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("the update leftover %s stayed: %v", filepath.Base(p), err)
+		}
+	}
+	for _, p := range kept {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s was removed: %v", filepath.Base(p), err)
+		}
+	}
+}
+
+func TestIsUpdateLeftover(t *testing.T) {
+	for name, want := range map[string]bool{
+		".app.exe.old-1234":  true,
+		".lib.so.old-7":      true,
+		".app.exe.old-42":    false, // the running process's
+		".notes.old-backup":  false,
+		".notes.old-12a":     false,
+		".notes.old-":        false,
+		".notes.old":         false,
+		"notes.old-1234":     false,
+		"..old-1234":         false,
+		".old-1234":          false,
+		".x.old-12345678901": false,
+	} {
+		if got := isUpdateLeftover(name, 42); got != want {
+			t.Errorf("isUpdateLeftover(%q) = %v, want %v", name, got, want)
+		}
 	}
 }

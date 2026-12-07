@@ -53,37 +53,55 @@ func (s *app) openMarkdownBitmapViewer(owner *markdownEditorState, bitmap *ui.Bi
 	s.dismissMarkdownBitmapViewer()
 	s.materialsUnit.state.markdownBitmapViewer = viewer
 	owner.closeBitmapViewer = func() { s.closeMarkdownBitmapViewerForOwner(owner) }
+	s.refreshDesktop()
 }
 
-func (s *app) renderMarkdownBitmapViewer(c *ui.Context, p palette) {
-	if viewer := s.materialsUnit.state.markdownBitmapViewer; viewer != nil && viewer.composer != nil {
-		return // Its owner dialog is drawn later; render this viewer above it.
-	}
-	s.renderMarkdownBitmapViewerLayer(c, p)
+func (s *app) renderMarkdownBitmapViewer(p palette) {
+	s.renderMarkdownBitmapViewerLayer(p, false)
 }
 
-func (s *app) renderCommentDraftBitmapViewer(c *ui.Context, p palette) {
-	if viewer := s.materialsUnit.state.markdownBitmapViewer; viewer != nil && viewer.composer != nil {
-		s.renderMarkdownBitmapViewerLayer(c, p)
-	}
+func (s *app) renderCommentDraftBitmapViewer(p palette) {
+	// The draft's viewer is mounted after its owner dialog.
+	s.renderMarkdownBitmapViewerLayer(p, true)
 }
 
-func (s *app) renderMarkdownBitmapViewerLayer(c *ui.Context, p palette) {
-	viewer := s.materialsUnit.state.markdownBitmapViewer
-	if viewer == nil {
-		return
-	}
-	if viewer.owner == nil || viewer.owner.closed || viewer.owner.doc == nil || viewer.owner.doc.Source() != viewer.source ||
-		viewer.owner.doc != viewer.document || s.page != viewer.page || s.settingsUnit.state.settingsPage != viewer.settingsPage || s.tab != viewer.tab ||
-		viewer.owner.commentReading && !s.markdownBitmapViewerCommentContextCurrent(viewer) {
-		s.dismissMarkdownBitmapViewer()
-		return
-	}
-	s.renderNativeImageViewer(c, p, viewer.media)
-	if !viewer.media.imageExpanded {
-		s.dismissMarkdownBitmapViewer()
-		c.Invalidate()
-	}
+func (s *app) renderMarkdownBitmapViewerLayer(p palette, draft bool) {
+	window := ui.Current()
+	changes := s.desktopState().changes
+	ui.DynamicOn(func() *markdownBitmapViewerState {
+		_ = changes.Get()
+		viewer := s.materialsUnit.state.markdownBitmapViewer
+		if viewer == nil || (viewer.composer != nil) != draft {
+			return nil
+		}
+		return viewer
+	}, func(viewer *markdownBitmapViewerState) {
+		if viewer == nil {
+			return
+		}
+		current := func() bool {
+			_ = changes.Get()
+			return s.markdownBitmapViewerCurrent(viewer)
+		}
+		ui.Show(current, func() { s.renderNativeImageViewer(p, viewer.media) })
+		ui.Watch(current, func(valid, _ bool) {
+			if !valid {
+				window.Post(func() {
+					if s.materialsUnit.state.markdownBitmapViewer == viewer && !s.markdownBitmapViewerCurrent(viewer) {
+						s.dismissMarkdownBitmapViewer()
+						s.refreshDesktop()
+					}
+				})
+			}
+		})
+	})
+}
+
+func (s *app) markdownBitmapViewerCurrent(viewer *markdownBitmapViewerState) bool {
+	return s.materialsUnit.state.markdownBitmapViewer == viewer && viewer.owner != nil && !viewer.owner.closed &&
+		viewer.owner.doc != nil && viewer.owner.doc == viewer.document && viewer.owner.doc.Source() == viewer.source &&
+		s.page == viewer.page && s.settingsUnit.state.settingsPage == viewer.settingsPage && s.tab == viewer.tab &&
+		(!viewer.owner.commentReading || s.markdownBitmapViewerCommentContextCurrent(viewer))
 }
 
 func (s *app) dismissMarkdownBitmapViewer() {
@@ -127,5 +145,6 @@ func closeMarkdownBitmapViewer(viewer *markdownBitmapViewerState) {
 		viewer.media.imageExpandedCancel = nil
 		viewer.media.imageDragging = false
 		viewer.media.imageOffsetX, viewer.media.imageOffsetY = 0, 0
+		viewer.media.publish()
 	}
 }

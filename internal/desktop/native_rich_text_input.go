@@ -2,9 +2,11 @@ package desktop
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -18,7 +20,8 @@ const (
 // IME draft. The Markdown document remains the source of truth; committed
 // changes leave this control through onReplace as one UTF-16 range patch.
 type nativeRichTextField struct {
-	handle     ui.Handle
+	handle     ui.Element
+	mount      *nativeRichTextMount
 	text       string
 	spans      []ui.Span
 	draftText  string
@@ -38,7 +41,7 @@ type nativeRichTextField struct {
 	pendingSpans         []ui.Span
 	hasPending           bool
 
-	layout         *ui.TextLayout
+	layout         *nativeRichTextLayout
 	layoutWidth    float32
 	layoutHeight   float32
 	boxHeight      float32
@@ -57,8 +60,8 @@ type nativeRichTextField struct {
 	onPointerDown      func()
 	onSelection        func(start, end int)
 	onComposition      func(bool)
-	onScroll           func(event ui.InputEvent) bool
-	onCommand          func(c *ui.Context, event ui.InputEvent) bool
+	onScroll           func(event ui.ScrollEvent) bool
+	onCommand          func(event ui.InputEvent) bool
 	onError            func(error)
 }
 
@@ -137,9 +140,11 @@ func (f *nativeRichTextField) setError(err error) {
 	}
 	if err == nil {
 		f.errorText = ""
+		f.schedulePresentation()
 		return
 	}
 	f.errorText = err.Error()
+	f.schedulePresentation()
 	if f.onError != nil {
 		f.onError(err)
 	}
@@ -270,35 +275,88 @@ func (f *nativeRichTextField) IndexForPoint(point ui.Point) (int, bool) {
 	return f.layout.IndexAt(ui.Point{X: point.X - nativeRichTextInsetX, Y: point.Y - nativeRichTextInsetY}), true
 }
 
-func renderNativeRichTextField(c *ui.Context, p palette, key string, field *nativeRichTextField) ui.Element {
+type nativeRichTextPresentation struct {
+	text     string
+	height   float32
+	revision uint64
+}
+
+type nativeRichTextMount struct {
+	context *ui.Context
+	value   *ui.Signal[nativeRichTextPresentation]
+	queued  bool
+}
+
+func (f *nativeRichTextField) schedulePresentation() {
+	mount := f.mount
+	if mount == nil || mount.queued {
+		return
+	}
+	mount.queued = true
+	mount.context.Post(func() {
+		mount.queued = false
+		if f.mount == mount {
+			mount.value.Set(nativeRichTextPresentation{
+				text: f.draftText, height: f.boxHeight, revision: mount.value.Peek().revision + 1,
+			})
+		}
+	})
+}
+
+func (f *nativeRichTextField) setFindHighlights(items []markdownEditorFindHighlight) {
+	if !slices.Equal(f.findHighlights, items) {
+		f.findHighlights = slices.Clone(items)
+		f.schedulePresentation()
+	}
+}
+
+func renderNativeRichTextField(p palette, key string, field *nativeRichTextField) ui.Element {
 	if field == nil {
 		field = newNativeRichTextField("", nil)
 	}
-	if field.layoutWidth <= 0 {
-		width, _ := c.Size()
-		field.layoutWidth = max(width-48, float32(320))
-	}
 	field.ensureLayout()
-	element := ui.Box(c.Key(key)).FillWidth().Height(max(field.boxHeight, nativeRichTextMinHeight)).
-		Bind(&field.handle).
-		Label("富文本编辑区").Role(ui.RoleTextField).Value(field.draftText).
-		HandleTextInput(field).
-		HandleInput(func(event ui.InputEvent) bool {
-			if event.Kind == ui.InputScroll && field.onScroll != nil && field.onScroll(event) {
-				return true
-			}
-			return field.handleInput(c, event)
-		})
-	focused, hovered := element.Focused(), element.Hovered()
-	element.Draw(func(painter *ui.Painter, bounds ui.Rect) {
-		contentWidth := max(bounds.W-2*nativeRichTextInsetX, float32(1))
-		if field.setLayoutWidth(contentWidth) {
-			c.Invalidate()
+	mount := &nativeRichTextMount{
+		context: ui.Current(),
+		value:   ui.NewSignal(nativeRichTextPresentation{text: field.draftText, height: field.boxHeight}),
+	}
+	field.mount = mount
+	ui.OnCleanup(func() {
+		if field.mount == mount {
+			field.mount = nil
+			field.handle = ui.Element{}
+			field.pointerDown = false
 		}
+	})
+	hovered := ui.NewSignal(false)
+	element := ui.Box().Key(key).Ref(&field.handle).Style(
+		s.Width(s.Fill), s.Height(func() s.Length { return s.Px(max(mount.value.Get().height, nativeRichTextMinHeight)) }),
+	).Label("富文本编辑区").Role(ui.RoleTextField).
+		Value(func() string { return mount.value.Get().text }).
+		TextInputClient(field).
+		OnHover(hovered.Set).
+		OnPointer(field.handlePointer).
+		OnKey(field.handleNativeKey).
+		OnScroll(func(event ui.ScrollEvent) bool {
+			return field.onScroll != nil && field.onScroll(event)
+		})
+	size := element.Size()
+	ui.Watch(func() float32 { return size.Get().Width }, func(width, _ float32) {
+		if width > 0 {
+			field.setLayoutWidth(max(1, width-2*nativeRichTextInsetX))
+		}
+	})
+	ui.Effect(func() {
+		_ = mount.value.Get()
+		_ = element.Focused()
+		_ = hovered.Get()
+		element.Repaint()
+	})
+	element.Draw(func(painter *ui.Painter, bounds ui.Rect) {
 		background, outline := p.surface, p.line
-		if hovered {
+		if hovered.Peek() {
 			background = p.soft
 		}
+		focused := element.Focused()
 		if focused {
 			outline = p.blue
 		}
@@ -309,7 +367,7 @@ func renderNativeRichTextField(c *ui.Context, p palette, key string, field *nati
 			outline = p.danger
 		}
 		painter.Fill(bounds, background, 7)
-		painter.Stroke(bounds, outline, 7, 1)
+		painter.Border(bounds, outline, 1, 7)
 		originX, originY := bounds.X+nativeRichTextInsetX, bounds.Y+nativeRichTextInsetY
 		for _, selected := range field.layout.SelectionRects(field.selection.Range) {
 			selected.X += originX
@@ -317,7 +375,7 @@ func renderNativeRichTextField(c *ui.Context, p palette, key string, field *nati
 			painter.Fill(selected, p.selected, 2)
 		}
 		paintMarkdownEditorFindHighlights(painter, field, p, originX, originY)
-		painter.TextLayout(field.layout, originX, originY, p.text)
+		field.layout.paint(painter, originX, originY, p.text)
 		if focused && field.selection.Range.Start == field.selection.Range.End {
 			caret := field.layout.CaretAt(field.caretPosition())
 			caret.X += originX
@@ -465,12 +523,9 @@ func (f *nativeRichTextField) setLayoutWidth(width float32) bool {
 	f.layoutWidth = width
 	styled := nativeRichTextMarkedSpans(f.draftText, f.draftSpans, f.marked)
 	zoom := clampMarkdownZoom(f.zoom)
+	f.layout = shapeNativeRichText(f.draftText, styled, f.font, f.lineHeight, width, zoom)
 	font := f.font
 	font.Size *= zoom
-	for index := range styled {
-		styled[index].Size *= zoom
-	}
-	f.layout = ui.ShapeRichTextWith(styled, font, ui.TextShape{Width: width, LineHeight: f.lineHeight})
 	_, contentHeight := f.layout.Size()
 	metrics := font.Metrics()
 	lineHeight := metrics.Ascent + metrics.Descent + metrics.LineGap
@@ -480,6 +535,7 @@ func (f *nativeRichTextField) setLayoutWidth(width float32) bool {
 	f.layoutHeight = max(contentHeight, lineHeight)
 	f.boxHeight = max(f.layoutHeight+2*nativeRichTextInsetY, nativeRichTextMinHeight)
 	f.layoutDirty = false
+	f.schedulePresentation()
 	return absNativeRichTextFloat(oldHeight-f.boxHeight) >= 0.5
 }
 

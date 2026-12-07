@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -12,8 +13,8 @@ func TestDiffViewerUnequalWidthsKeepWrappedLinesAligned(t *testing.T) {
 	for _, ratio := range []float32{.25, .75} {
 		d := &DiffState{Old: NewBuffer(common + "\nold\n" + common + "\ntail"),
 			New:    NewBuffer(common + "\nnew\ninserted\n" + common + "\ntail"),
-			Layout: DiffSplit, SplitRatio: ratio, ExpandUnchanged: true, Wrap: true}
-		tester := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 1000, 500)
+			Layout: DiffSplit, SplitPercent: ratio * 100, ExpandUnchanged: true, Wrap: true}
+		tester := ui.NewTester(func() { DiffView(d).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 1000, 500)
 		tester.Frame()
 		old, current := &d.eds[0].view.heights, &d.eds[1].view.heights
 		if old.total() != current.total() {
@@ -28,26 +29,59 @@ func TestDiffViewerUnequalWidthsKeepWrappedLinesAligned(t *testing.T) {
 }
 
 func TestDiffSplitRatioDividerKeepsFractionAndDoubleClickReset(t *testing.T) {
-	d := &DiffState{Old: NewBuffer("old"), New: NewBuffer("new"), SplitRatio: .4}
-	tester := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 901, 400)
+	d := &DiffState{Old: NewBuffer("old"), New: NewBuffer("new"), SplitPercent: 40}
+	tester := ui.NewTester(func() { DiffView(d).Style(style.Width(style.Fill), style.Height(style.Fill)) }, 901, 400)
 	divider, found := tester.Find("Divider")
 	if !found {
 		t.Fatal("split diff has no keyboard-accessible divider")
 	}
 	x, y := divider.X+divider.W/2, divider.Y+divider.H/2
-	tester.ClickAt(x, y)
+	tester.ClickAt(ui.Point{X: x, Y: y})
 	if !tester.Focused("Divider") {
 		t.Fatal("click did not focus the divider")
 	}
 	tester.Key(0, ui.KeyRight)
-	if d.SplitRatio <= .4 || d.SplitPercent != 0 {
-		t.Fatalf("keyboard adjustment changed the wrong split value: ratio=%v percent=%v", d.SplitRatio, d.SplitPercent)
+	if d.SplitPercent <= 40 {
+		t.Fatalf("keyboard adjustment did not move the split: %v%%", d.SplitPercent)
 	}
 	divider, _ = tester.Find("Divider")
 	x = divider.X + divider.W/2
-	tester.ClickAt(x, y)
-	tester.ClickAt(x, y)
-	if d.SplitRatio != .5 {
-		t.Fatalf("double-click reset ratio to %v, want .5", d.SplitRatio)
+	tester.ClickCount(ui.Point{X: x, Y: y}, 2)
+	if d.SplitPercent != 50 {
+		t.Fatalf("double-click reset split to %v%%, want 50%%", d.SplitPercent)
+	}
+}
+
+func TestDiffViewportTracksNavigationAndDivider(t *testing.T) {
+	d := &DiffState{
+		Old:    NewBuffer("head\nold one\nkeep\nold two\ntail\n"),
+		New:    NewBuffer("head\nnew one\nkeep\nnew two\ntail\n"),
+		Layout: DiffSplit, SplitPercent: 40,
+	}
+	var observed DiffViewport
+	tester := ui.NewTester(func() {
+		DiffView(d).Style(style.Width(style.Fill), style.Height(style.Fill))
+		ui.Watch(d.Viewport, func(value, _ DiffViewport) { observed = value })
+	}, 900, 400)
+	if observed.HunkCount != 2 || observed.SplitPercent != 40 {
+		t.Fatalf("initial diff viewport: %+v", observed)
+	}
+	d.GoToHunk(1)
+	tester.Frame()
+	if observed.Hunk != 1 || !observed.InsideHunk || observed.Cursor <= 0 {
+		t.Fatalf("navigation not observed: %+v", observed)
+	}
+	tester.ClickAt(d.eds[0].r.Center())
+	if observed.ActiveSide != DiffOld {
+		t.Fatalf("old pane focus not observed: %+v", observed)
+	}
+	divider, ok := tester.Find("Divider")
+	if !ok {
+		t.Fatal("native split divider not found")
+	}
+	tester.ClickAt(divider.Center())
+	tester.ClickCount(divider.Center(), 2)
+	if observed.SplitPercent != 50 {
+		t.Fatalf("divider reset not observed: %+v, actual split=%v viewport=%+v divider=%+v grip=%+v", observed, d.SplitPercent, d.Viewport(), divider, d.grip.Bounds())
 	}
 }

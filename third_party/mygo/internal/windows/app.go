@@ -19,9 +19,16 @@ import (
 // Backend is the Windows (Win32 + WebView2) implementation of
 // platform.Backend.
 type Backend struct {
-	h       platform.AppHandler
-	name    string
-	appHwnd uintptr // hidden window receiving app level messages
+	h    platform.AppHandler
+	name string
+	// background is AppOptions.Background (mygo dev -background):
+	// ShowInactive orders windows in behind another app's foreground
+	// window (behindForeground).
+	background bool
+	appHwnd    uintptr // hidden window receiving app level messages
+	// msg is the message Run's loop takes, on the heap: the window
+	// procedures GetMessageW and DispatchMessageW call may grow the stack.
+	msg     msg
 	running bool
 	// exiting is set by Exiting: the windows get only the default
 	// window procedure while they are destroyed.
@@ -33,6 +40,9 @@ type Backend struct {
 	posted   []func()
 
 	windows map[uintptr]*window // by HWND
+	// uncloaked tells that a window uncloaked since the test hooks last
+	// waited for DWM to compose it (awaitShown).
+	uncloaked bool
 	// languages are those SetLanguages told: the first is the language
 	// of the WebView2 environment, once made.
 	languages []string
@@ -75,7 +85,13 @@ type Backend struct {
 	taskbarFailed        bool
 	taskbarButtonCreated uint32
 
-	watchingPower    bool
+	watchingPower bool
+	// keepRunning counts the KeepRunning holders, and throttlingBefore is
+	// the power throttling policy the process had before the first of
+	// them, if throttlingKnown, which the last release puts back (power.go).
+	keepRunning      int
+	throttlingBefore powerThrottlingState
+	throttlingKnown  bool
 	clipboardChanged func()
 	notifications    map[string]*notification
 
@@ -103,11 +119,13 @@ type Backend struct {
 	// MyGo is showing: TrackPopupMenuEx runs the menu loop that creates
 	// their windows, and their submenus', unlike the loops of a menu bar's
 	// dropdowns and of Windows' window menu, which are not MyGo's
-	// (menuProc).
+	// (menuProc). popupDPI is the DPI of the monitor the popup shows on
+	// while one does, 0 otherwise (trackPopup).
 	menuHook    uintptr
 	menuGlass   bool
 	menuWindows map[uintptr]*menuWindow
 	popups      int
+	popupDPI    int
 	// comp shows the controls of windows with a material behind them
 	// (compositor.go). compRetry is when to try making it again after
 	// compFails failures in a row, and composeAt when timerCompose draws
@@ -147,6 +165,7 @@ func (b *Backend) IsMainThread() bool { return currentThreadID() == mainThreadID
 func (b *Backend) Init(h platform.AppHandler, opts platform.AppOptions) error {
 	b.h = h
 	b.name = opts.Name
+	b.background = opts.Background
 	theBackend = b
 	procCoInitializeEx.Call(0, coinitApartmentThreaded)
 	if has(procSetProcessDpiAwarenessContext) {
@@ -181,14 +200,14 @@ func (b *Backend) whenEnvironment(fn func()) {
 func (b *Backend) Run() error {
 	b.running = true
 	postMessage(b.appHwnd, wmAppReady, 0, 0)
-	var m msg
+	get, translate, dispatch := procGetMessageW.Addr(), procTranslateMessage.Addr(), procDispatchMessageW.Addr()
+	m := uintptr(unsafe.Pointer(&b.msg))
 	for {
-		r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
-		if int32(r) <= 0 {
+		if r := callN(get, m, 0, 0, 0); int32(r) <= 0 {
 			break
 		}
-		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
-		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+		callN(translate, m)
+		callN(dispatch, m)
 	}
 	b.running = false
 	return nil
@@ -209,8 +228,11 @@ func (b *Backend) Signal() {
 func (b *Backend) post(fn func()) {
 	b.postedMu.Lock()
 	b.posted = append(b.posted, fn)
+	first := len(b.posted) == 1
 	b.postedMu.Unlock()
-	postMessage(b.appHwnd, wmAppRun, 0, 0)
+	if first {
+		postMessage(b.appHwnd, wmAppRun, 0, 0)
+	}
 }
 
 func (b *Backend) runPosted() {
@@ -461,12 +483,13 @@ func (b *Backend) appMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
 		return 0, true
 	}
 	if m == b.taskbarCreated && m != 0 {
-		// Explorer restarted: the notification area forgot our icons. A
-		// temporary icon, which only carries a notification's balloon, has
-		// lost that balloon with the rest of explorer, so it is not added
-		// again: what is left of it is reclaimed on its own timer.
+		// Explorer started, or restarted: the notification area forgot our
+		// icons, or refused them while it was away. A temporary icon, which
+		// only carries a notification's balloon, has lost that balloon with
+		// the rest of explorer, so it is not added again: what is left of it
+		// is reclaimed on its own timer.
 		for _, t := range b.trays {
-			if t.added && !t.temporary {
+			if !t.temporary {
 				t.add()
 			}
 		}
@@ -571,9 +594,18 @@ func (a appController) Unhide() {
 	a.b.hidden = nil
 }
 
-func (a appController) IsHidden() bool        { return len(a.b.hidden) > 0 }
-func (a appController) SetBadge(label string) { a.b.badge = label }
-func (a appController) Badge() string         { return a.b.badge }
+func (a appController) IsHidden() bool { return len(a.b.hidden) > 0 }
+func (a appController) SetBadge(label string) {
+	a.b.badge = label
+	if badgeApply == nil {
+		return
+	}
+	for _, w := range a.b.windows {
+		badgeApply(w)
+	}
+}
+
+func (a appController) Badge() string { return a.b.badge }
 
 // IsActive reports whether the window in front is one of the app's.
 func (a appController) IsActive() bool {

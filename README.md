@@ -77,7 +77,7 @@
 
 Windows 免安装版需要完整解压，再运行 `silverwing/silverwing.exe`；请将 `resources` 目录保留在程序旁。安装包已包含 PDF 和图表所需的原生依赖，运行时无需安装 Go 或 JVM。
 
-升级时从发布页下载安装包，按当前安装类型手动安装。安装后可在“设置 → 数据与维护 → 关于”核对版本。 [安装与升级](doc/入门与基础/02-安装与升级.md)
+升级时从发布页下载安装包，按当前安装类型手动安装。安装后可在“设置 → 关于”核对版本。 [安装与升级](doc/入门与基础/02-安装与升级.md)
 
 macOS 应用使用 ad-hoc 签名，**尚未进行 Developer ID 签名或 Apple 公证**。系统可能拦截首次启动；核实下载来源后，可按需通过系统“隐私与安全性”设置允许打开。目前不提供 Intel Mac、Windows ARM 或 Linux 安装包。
 
@@ -111,7 +111,7 @@ Genbu 和任务资料 Git 同步均为可选能力。接入它们或 Meegle 之�
 | Codex／Cursor | 携带相应 Agent 上下文打开任务工作区 | 安装并配置需要使用的工具 |
 | Meegle／飞书项目 | 需求列表、任务创建、需求详情与评论 | 接入 Meegle CLI 和项目账号 |
 | 资料 Git 同步 | 按配置周期提交、拉取并推送任务资料 | 配置 Git 仓库并选择已有远程分支 |
-| Genbu / Dragon | 查看构建和 UAT 状态，提交青龙提测审批 | 在「设置 → 工具与连接 → 平台连接」使用原工具的共用账号并测试所需连接 |
+| Genbu / Dragon | 查看构建和 UAT 状态，提交青龙提测审批 | 在「设置 → 平台连接」使用原工具的共用账号并测试所需连接 |
 
 Genbu 和 Dragon 使用 `~/.snowball-config/credentials.json`（Windows 为 `%USERPROFILE%\.snowball-config\credentials.json`）。点击「保存账号」会更新该文件，所有 `--conf-dir` 共用账号，各自保存连接开关。
 

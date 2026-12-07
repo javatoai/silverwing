@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -19,7 +20,7 @@ type workspaceCopyTooltipFixture struct {
 	s      *app
 	task   task
 	w      application.Workspace
-	scroll ui.ScrollState
+	scroll *ui.ScrollState
 }
 
 func newWorkspaceCopyTooltipFixture(t *testing.T, long bool) *workspaceCopyTooltipFixture {
@@ -38,31 +39,31 @@ func newWorkspaceCopyTooltipFixture(t *testing.T, long bool) *workspaceCopyToolt
 	s.workspaceUnit.state.workspaceGit = &workspaceGitState{health: map[string]domain.WorkspaceGitHealth{
 		workspaceHealthPathKey(path): {State: domain.WorkspaceGitReady, ActualBranch: &branch, PushState: domain.LocalPushPushed},
 	}}
-	return &workspaceCopyTooltipFixture{s: s, task: taskItem, w: w}
+	return &workspaceCopyTooltipFixture{s: s, task: taskItem, w: w, scroll: ui.NewScrollState()}
 }
 
 func (f *workspaceCopyTooltipFixture) tester(width int, dark bool, top float32, right bool) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, dark)
-		ui.Scroll(c).Fill().TrackScroll(&f.scroll).Children(func() {
-			ui.Column(c).FillWidth().Padding(12).Gap(8).Children(func() {
-				ui.Box(c).Height(top)
-				ui.Row(c).FillWidth().Children(func() {
+	return ui.NewTester(func() {
+		p := setTheme(dark)
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).TrackScroll(f.scroll).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(12), style.Gap(8)).Children(func() {
+				ui.Box().Style(style.Height(top))
+				ui.Row().Style(style.Width(style.Fill)).Children(func() {
 					if right {
-						ui.Spacer(c)
+						ui.Spacer()
 					}
-					host := ui.Column(c).MinWidth(0).Label("复制卡片容器")
+					host := ui.Column().Style(style.MinWidth(0)).Label("复制卡片容器")
 					if right {
-						host.Width(420).MaxWidthPercent(100)
+						host.Style(style.Width(420), style.MaxWidth(style.Percent(100)))
 					} else {
-						host.Grow(1)
+						host.Style(style.Grow(1))
 					}
-					host.Children(func() { f.s.workspaceCard(c, p, f.task, f.w, 0) })
+					host.Children(func() { f.s.workspaceCard(p, f.task, f.w, 0) })
 				})
-				ui.Box(c).Height(600)
+				ui.Box().Style(style.Height(600))
 			})
 		})
-	}, width, 560)
+	}, float32(width), 560)
 }
 
 func workspaceCopyTooltipTargets(f *workspaceCopyTooltipFixture) []struct{ action, tooltip, value, feedback string } {
@@ -97,7 +98,7 @@ func assertWorkspaceCopyTooltip(t *testing.T, tester *ui.Tester, action, tooltip
 	if !ok || anchor.W <= 0 || anchor.H <= 0 {
 		t.Fatalf("missing copy anchor %q: %+v", action, anchor)
 	}
-	tester.Move(anchor.X+anchor.W/2, anchor.Y+anchor.H/2)
+	tester.MoveTo(anchor.Center())
 	tester.Advance(650 * time.Millisecond)
 	tip, ok := tester.Find(tooltip)
 	if !ok {
@@ -115,8 +116,28 @@ func assertWorkspaceCopyTooltip(t *testing.T, tester *ui.Tester, action, tooltip
 	if tester.HasText(tooltip) {
 		t.Fatal("Escape did not dismiss tooltip")
 	}
-	tester.Move(float32(width)-2, 558)
+	tester.MoveTo(ui.Point{X: float32(width) - 2, Y: 558})
 	tester.Frame()
+}
+
+func TestWorkspaceCardShortBranchKeepsActualGitClipboardValue(t *testing.T) {
+	f := newWorkspaceCopyTooltipFixture(t, false)
+	short := f.w.Branch
+	actual := "origin/" + short
+	f.w.Branch = actual
+	f.s.workspaceUnit.state.workspaceGit.health[workspaceHealthPathKey(f.w.Path)] = domain.WorkspaceGitHealth{
+		State: domain.WorkspaceGitReady, ActualBranch: &actual, SoleRemote: "origin",
+	}
+	tester := f.tester(1100, false, 0, false)
+	if !productionExactText(tester, short) || productionExactText(tester, actual) {
+		t.Fatal("workspace card did not display the short branch")
+	}
+	if err := tester.Click("复制分支名"); err != nil {
+		t.Fatal(err)
+	}
+	if tester.Clipboard() != actual {
+		t.Fatalf("copied %q, want the actual local Git branch %q", tester.Clipboard(), actual)
+	}
 }
 
 func TestWorkspaceCardCopyTooltipContentBoundsAndScale(t *testing.T) {
@@ -170,7 +191,7 @@ func TestWorkspaceCardCopyTooltipScrollAndViewportEdges(t *testing.T) {
 			tester := f.tester(1100, false, scenario.top, scenario.right)
 			if scenario.scroll > 0 {
 				before, _ := tester.Find("复制项目名")
-				f.scroll.Y = scenario.scroll
+				f.scroll.ScrollTo(f.scroll.X(), scenario.scroll)
 				tester.Frame()
 				after, _ := tester.Find("复制项目名")
 				if math.Abs(float64(before.Y-after.Y-scenario.scroll)) > 1 {
@@ -187,14 +208,14 @@ func TestWorkspaceCardCopyTooltipScrollAndViewportEdges(t *testing.T) {
 func TestWorkspaceCardCopyButtonKeyboardAndDisabled(t *testing.T) {
 	for _, disabled := range []bool{false, true} {
 		copied := false
-		tester := ui.NewTester(func(c *ui.Context) {
-			p := setTheme(c, false)
-			ui.Column(c).Fill().Padding(20).Children(func() {
-				button := workspaceCardCopyButton(c, "copy", "复制测试值", "完整提示", disabled)
-				button.Children(func() { label(c, "完整测试值", 13, p.text).SingleLine() })
-				if button.Clicked() {
+		tester := ui.NewTester(func() {
+			p := setTheme(false)
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20)).Children(func() {
+				button := workspaceCardCopyButton("copy", "复制测试值", "完整提示", disabled)
+				button.Children(func() { label("完整测试值", 13, p.text).Style(style.SingleLine(true)) })
+				button.OnClick(func() {
 					copied = true
-				}
+				})
 			})
 		}, 400, 200)
 		tester.Key(0, ui.KeyTab)

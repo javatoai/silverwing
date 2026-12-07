@@ -24,7 +24,7 @@ func TestCodeCardBottomRoomBalancesHeaderWithoutChangingSource(t *testing.T) {
 						var view *ui.Tester
 						var state *EditorState
 						if mode == "reader" {
-							view, _ = rvView(&source, options)
+							view, _ = rvView(t, source, options)
 						} else {
 							state, view = liveTester(source, 0, EditorOptions{Options: options, InPlaceCode: true, ReadOnly: mode == "readonly"})
 						}

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -19,9 +20,9 @@ func TestDiffToolSplitRatioCanBeAdjustedAndSurvivesResize(t *testing.T) {
 		toolsUnit: toolsController{state: toolsState{tools: state}},
 		page:      "tools",
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Padding(12).Children(func() {
-			s.renderDiffTool(c, setTheme(c, false), state)
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12)).Children(func() {
+			s.renderDiffTool(setTheme(false), state)
 		})
 	}, 1200, 720)
 
@@ -31,7 +32,7 @@ func TestDiffToolSplitRatioCanBeAdjustedAndSurvivesResize(t *testing.T) {
 		t.Fatalf("text diff panes not rendered: left=%v right=%v", leftOK, rightOK)
 	}
 	dividerX := left.X + left.W + (right.X-left.X-left.W)/2
-	tester.ClickAt(dividerX, left.Y+left.H/2)
+	tester.ClickAt(ui.Point{X: dividerX, Y: left.Y + left.H/2})
 	tester.Key(0, ui.KeyRight)
 	tester.Frame()
 	if state.diffSplitRatio <= .5 {
@@ -39,7 +40,7 @@ func TestDiffToolSplitRatioCanBeAdjustedAndSurvivesResize(t *testing.T) {
 	}
 
 	before := state.diffSplitRatio
-	tester.SetSize(1400, 720)
+	tester.Resize(1400, 720)
 	left, leftOK = tester.Find("左侧文本输入")
 	right, rightOK = tester.Find("右侧文本输入")
 	if !leftOK || !rightOK {

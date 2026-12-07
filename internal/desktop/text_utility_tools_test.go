@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/tools"
 )
@@ -13,10 +14,10 @@ func newTextUtilityTester(t *testing.T, tab string, width int) (*app, *toolPageS
 	t.Helper()
 	state := &toolPageState{activeTab: tab}
 	s := &app{page: "tools", toolsUnit: toolsController{state: toolsState{tools: state}}}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() { s.renderDeveloperTools(c) })
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { s.renderDeveloperTools() })
 		s.syncDeveloperToolJobVisibility()
-	}, width, 600)
+	}, float32(width), 600)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()

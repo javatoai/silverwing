@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 )
@@ -120,7 +121,7 @@ func (s *app) observeSourceBranchFormAt(now time.Time) {
 		if window.IsDestroyed() {
 			return
 		}
-		window.Update(func() {
+		s.postDesktop(window, func() {
 			jobs.mu.Lock()
 			closed := jobs.closed
 			jobs.mu.Unlock()
@@ -167,37 +168,38 @@ func (s *app) applySourceBranches(action application.Action, result application.
 	// or replace a manually entered tag/commit, including edits made in flight.
 }
 
-func (s *app) renderSourceBranchRef(c *ui.Context, p palette, field *formField) {
-	value := s.input("form:"+field.key, field.value)
-	combo := ui.ComboboxBase(c.Key("action-form-"+field.key), value)
-	combo.Input.FillWidth().Height(40).Padding(0, 12).Background(p.surface).Border(1, p.line).Radius(8).Label("来源分支、标签或提交").Placeholder("默认分支；也可输入分支、标签或提交")
+func (s *app) renderSourceBranchRef(p palette, field *formField) {
+	draft := s.input("form:"+field.key, field.value)
+	value := settingsDraftSignal(s, draft)
+	combo := ui.ComboboxBase(value)
+	combo.Input.Placeholder("默认分支；也可输入分支、标签或提交").Key("action-form-"+field.key).
+		Label("来源分支、标签或提交").Style(style.Width(style.Fill), style.Height(40), style.Padding(0, 12),
+		style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8)).
+		OnChange(func() { *draft = value.Peek() })
 	combo.Popup(func(panel ui.Element) {
-		panel.Padding(6).Gap(3).MaxHeight(240).Background(p.surface).Border(1, p.line).Radius(8)
-		ui.Scroll(c).FillWidth().MaxHeight(220).Gap(2).Children(func() {
-			item := func(ref, text string) {
-				row := combo.Item(ref).FillWidth().Padding(7, 10).Radius(5).Label(text)
-				if row.Highlighted() {
-					row.Background(p.selected)
+		panel.Style(style.Padding(6), style.Gap(3), style.MaxHeight(240), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(8))
+		ui.ScrollView().Style(style.Width(style.Fill), style.MaxHeight(220), style.Gap(2)).Children(func() {
+			ui.For(func() []string {
+				s.observeSettingsView()
+				query := strings.ToLower(strings.TrimSpace(combo.Filter()))
+				branches := []string{}
+				if query == "" || strings.Contains("默认分支（留空）", query) {
+					branches = append(branches, "")
 				}
-				row.Children(func() { label(c, text, 12, p.text).Wrap() })
-			}
-			query := ""
-			if combo.Filtering() {
-				query = strings.ToLower(strings.TrimSpace(*value))
-			}
-			if query == "" || strings.Contains("默认分支（留空）", query) {
-				item("", "默认分支（留空）")
-			}
-			seen := map[string]bool{"": true}
-			for _, branch := range s.settingsUnit.state.settingsBranchChoices {
-				if !seen[branch] && strings.Contains(strings.ToLower(branch), query) {
-					item(branch, branch)
-					seen[branch] = true
+				seen := map[string]bool{"": true}
+				for _, branch := range s.settingsUnit.state.settingsBranchChoices {
+					if !seen[branch] && strings.Contains(strings.ToLower(branch), query) {
+						branches = append(branches, branch)
+						seen[branch] = true
+					}
 				}
-			}
+				return branches
+			}, func(ref string) string { return ref }, func(ref string) {
+				text := firstNonEmpty(ref, "默认分支（留空）")
+				combo.Item(ref).Style(style.Width(style.Fill), style.Padding(7, 10), style.Radius(5), style.Checked(style.Background(p.selected))).
+					Label(text).OnClick(func() { *draft = ref }).
+					Children(func() { label(text, 12, p.text).Style(style.Wrap(true)) })
+			})
 		})
 	})
-	if ref, chosen := combo.Chosen(); chosen {
-		*value = ref
-	}
 }

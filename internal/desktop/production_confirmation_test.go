@@ -304,11 +304,13 @@ func TestProductionConfirmationLongPathAndCancelDefaults(t *testing.T) {
 			t.Fatal("Enter on default Cancel continued production action")
 		}
 		s.confirmProductionMain(v)
+		s.publishConfirmationDialog()
 		tester.Frame()
 		if s.confirmationDialog.DetailOpen {
 			t.Fatal("new dialog retained previous disclosure state")
 		}
 		s.settingsUnit.state.configJSON = `{"tagEnabled":false}`
+		s.syncConfirmationDialogOwner()
 		tester.Frame()
 		if s.confirmationDialog != nil {
 			t.Fatal("context change did not dismiss pending confirmation")

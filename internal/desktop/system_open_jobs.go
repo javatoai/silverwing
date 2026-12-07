@@ -11,7 +11,6 @@ import (
 	"silverwing-go/internal/application"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 type systemOpenScope struct {
@@ -262,6 +261,7 @@ func (s *app) dispatchScopedSystemOpen(action application.Action, taskScope *tas
 	if !independentSystemOpenAction(action.Kind) {
 		return false
 	}
+	defer s.refreshDesktop()
 	if s.backend == nil || (s.win != nil && s.win.IsDestroyed()) {
 		s.ensureSystemOpenJobs().setError("系统打开后端或窗口不可用，请重试。")
 		return true
@@ -269,15 +269,9 @@ func (s *app) dispatchScopedSystemOpen(action application.Action, taskScope *tas
 	request, err := s.beginScopedSystemOpenJob(action, taskScope)
 	if err != nil {
 		s.ensureSystemOpenJobs().setError(err.Error())
-		if s.win != nil {
-			s.win.Invalidate()
-		}
 		return true
 	}
 	if request != nil {
-		if s.win != nil {
-			s.win.Invalidate()
-		}
 		go s.runSystemOpenJob(request)
 	}
 	return true
@@ -314,7 +308,7 @@ func (s *app) runSystemOpenJob(request *systemOpenJob) {
 		return
 	}
 	updated := make(chan struct{})
-	win.Update(func() {
+	s.postDesktop(win, func() {
 		defer close(updated)
 		s.finishSystemOpenJob(request, result, err)
 	})
@@ -377,7 +371,7 @@ func (s *app) recordDevelopmentToolUnavailable(err error) bool {
 	return true
 }
 
-func (s *app) renderSystemOpenResultNotification(c *ui.Context) {
+func (s *app) renderSystemOpenResultNotification() {
 	jobs := s.systemOpenJobs
 	if jobs == nil {
 		return
@@ -385,20 +379,20 @@ func (s *app) renderSystemOpenResultNotification(c *ui.Context) {
 	if settings := jobs.developmentToolSettings; settings != nil && settings.home != s.snapshot.Home {
 		jobs.setError("")
 	}
-	if jobs.developmentToolSettings == nil || jobs.error == "" {
-		s.operationNotifications.present(c, "system-open", &jobs.message, &jobs.error)
+	settings := jobs.developmentToolSettings
+	if settings == nil || jobs.error == "" {
+		s.operationNotifications.present("system-open", &jobs.message, &jobs.error)
 		return
 	}
-	failure := jobs.error
-	s.operationNotifications.presentWithErrorAction(c, "system-open", &jobs.message, &jobs.error, "success", "打开 IDE 设置", func() {
-		settings := jobs.developmentToolSettings
-		if s.systemOpenJobs != jobs || settings == nil || settings.home != s.snapshot.Home || jobs.error != failure {
+	s.operationNotifications.presentWithErrorAction("system-open", &jobs.message, &jobs.error, "success", "打开 IDE 设置", func() {
+		if s.systemOpenJobs != jobs || jobs.developmentToolSettings != settings || settings.home != s.snapshot.Home {
 			return
 		}
 		if s.navigateSettingsPage("dev-tools", settings.target) {
 			s.markReadingInteraction()
 			s.page = "settings"
 			s.settingsUnit.state.settingsSearchQuery = ""
+			s.refreshDesktop()
 		}
 	})
 }
@@ -422,11 +416,16 @@ func (s *app) completeSystemOpenJob(request *systemOpenJob) {
 	}
 	jobs.mu.Unlock()
 	if request.window != nil && !request.window.IsDestroyed() {
-		request.window.Invalidate()
+		request.window.Update(func() {
+			if !request.window.IsDestroyed() {
+				s.refreshDesktop()
+			}
+		})
 	}
 }
 
 func (s *app) cancelSystemOpenJob(key string) {
+	defer s.refreshDesktop()
 	jobs := s.systemOpenJobs
 	if jobs == nil {
 		return
@@ -513,55 +512,4 @@ func (s *app) closeSystemOpenJobs(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-func (s *app) renderSystemOpenStatus(c *ui.Context, p palette) {
-	jobs := s.systemOpenJobs
-	if jobs == nil {
-		return
-	}
-	jobs.mu.Lock()
-	opening := jobs.opening
-	revealing := jobs.current["reveal"]
-	linking := jobs.current["link"]
-	directory := jobs.current["directory"]
-	terminal := jobs.current["terminal"]
-	ide := jobs.current["ide"]
-	cliTerminals := make([]*systemOpenJob, 0, len(settingsCLITabs))
-	for _, tab := range settingsCLITabs {
-		cliTerminals = append(cliTerminals, jobs.current["cli-terminal:"+tab.tool])
-	}
-	jobs.mu.Unlock()
-	requests := append([]*systemOpenJob{opening, revealing, linking, directory, terminal, ide}, cliTerminals...)
-	for _, request := range requests {
-		if request == nil {
-			continue
-		}
-		ui.Row(c).Height(36).Padding(0, 14).Gap(10).Background(p.selected).Children(func() {
-			text := "正在交给系统打开…"
-			switch request.key {
-			case "reveal":
-				text = "正在定位文件…"
-			case "link":
-				text = "正在交给系统打开链接…"
-			case "directory":
-				text = "正在交给系统打开目录…"
-			case "terminal":
-				text = "正在打开系统终端…"
-			case "ide":
-				text = "正在打开开发工具…"
-			default:
-				if strings.HasPrefix(request.key, "cli-terminal:") {
-					text = "正在系统终端运行 " + payloadString(request.action.Payload, "tool") + "…"
-				}
-			}
-			if request.ctx.Err() != nil {
-				text = "正在等待系统操作结束…"
-			}
-			label(c, text, 12, p.blue).Grow(1)
-			if request.ctx.Err() == nil && action(c, "system-open-stop-"+request.key, "close", "停止等待", p, false) {
-				s.cancelSystemOpenJob(request.key)
-			}
-		})
-	}
 }

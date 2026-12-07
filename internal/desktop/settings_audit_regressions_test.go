@@ -23,7 +23,7 @@ func (*settingsAuditCaptureBackend) Snapshot(context.Context) (application.Snaps
 
 func TestSettingsAuditMeeglePickerPreservesNewerInput(t *testing.T) {
 	s, b := newMeeglePopoverTestApp(t)
-	v := ui.NewTester(func(c *ui.Context) { s.settingsMeegleProjects(c, setTheme(c, false)) }, 900, 650)
+	v := ui.NewTester(func() { s.settingsMeegleProjects(setTheme(false)) }, 900, 650)
 	state := s.settingsUnit.state.meegleProjectCatalog
 	state.pickerOpen = true
 	s.submitMeegleProjectPickerSelection(state, state.projects[1])
@@ -80,7 +80,7 @@ func TestSettingsAuditImportUsesPreviewFingerprint(t *testing.T) {
 	archive := filepath.Join(t.TempDir(), "preview.zip")
 	preview := application.ConfigImportPreview{Path: archive, Fingerprint: "immutable-preview-digest", Changes: []string{"模拟配置变更"}}
 	s.applySettingsConfigPreview(preview)
-	tester := ui.NewTester(func(c *ui.Context) { s.settingsImportDialog(c, setTheme(c, false)) }, 800, 740)
+	tester := ui.NewTester(func() { s.settingsImportDialog(setTheme(false)) }, 800, 740)
 	for _, text := range []string{"配置恢复预览", "模拟配置变更", archive, "确认恢复"} {
 		if !tester.HasText(text) {
 			t.Fatalf("missing restore preview content %q", text)
@@ -130,7 +130,7 @@ func TestSettingsAuditFixedNamesRevealRealControls(t *testing.T) {
 			s.snapshot.Home = t.TempDir()
 			s.settingsUnit.state.configJSON = `{}`
 			s.openSettingsSearchResult(chosen)
-			v := ui.NewTester(func(c *ui.Context) { s.settingsScreen(c, setTheme(c, false)) }, 1200, 850)
+			v := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1200, 850)
 			for range 8 {
 				v.Frame()
 			}

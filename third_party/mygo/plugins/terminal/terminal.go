@@ -4,8 +4,8 @@
 //
 //	term, err := terminal.New(terminal.Options{})
 //	...
-//	mygo.NewWindow(mygo.WindowOptions{Title: "Terminal", Content: ui.View(func(c ui.Frame) {
-//		terminal.View(c, term).Fill()
+//	mygo.NewWindow(mygo.WindowOptions{Title: "Terminal", Content: ui.View(func() {
+//		terminal.View(term).Style(s.Width(s.Fill), s.Height(s.Fill)).Focus()
 //	})})
 //
 // It does what terminals do: colors, styles and Unicode (wide characters,
@@ -86,8 +86,8 @@ type Options struct {
 	// to a UTF-8 locale when no locale is set, as when the app starts from
 	// the Finder.
 	Env []string
-	// UnsetEnv removes named variables from the program's environment
-	// after applying Env. Names are case-insensitive on Windows.
+	// UnsetEnv removes named variables after applying Env. Names are
+	// case-insensitive on Windows.
 	UnsetEnv []string
 	// ShellIntegration marks a local zsh's prompt so resizing can clear its
 	// old layout before zsh redraws it, including right and multiline prompts.
@@ -244,16 +244,21 @@ type Options struct {
 	// once the search ends, with a zero status. A find bar shows its
 	// "1 of 3" this way.
 	OnSearch func(s SearchStatus)
+	// OnHoverLink runs on the main thread as the link Command (Control
+	// elsewhere) is held over in the view changes, as HoveredLink tells
+	// it: "" once there is none. An app shows a preview of the link with
+	// it, over the view.
+	OnHoverLink func(link string, path bool, at ui.Rect)
 
 	// OpenLink takes what a Command+click (Control+click elsewhere)
 	// opens: a hyperlink (OSC 8), a URL printed as text, or, only with
 	// OpenLink set, a file path printed as text (absolute, ~/, ./ or ../,
-	// one with a slash, or a file name with an extension), as printed, a
-	// :line:col suffix included; a relative one is the program's, as of
-	// Dir. It runs on the main thread and reports whether it opened the
-	// link; a hyperlink or a URL it leaves, or every one when it is nil,
-	// opens with the system (Context.OpenURL), and a path it leaves does
-	// nothing.
+	// one with a slash, a Windows one from its drive, as D:\dev\main.go,
+	// or a file name with an extension), as printed, a :line:col suffix
+	// included; a relative one is the program's, as of Dir. It runs on
+	// the main thread and reports whether it opened the link; a hyperlink
+	// or a URL it leaves, or every one when it is nil, opens with the
+	// system (Context.OpenURL), and a path it leaves does nothing.
 	OpenLink func(link string) bool
 	// OnPaste sees a paste of the clipboard (ActionPaste's keys, a Paste
 	// menu item, a secondary click with RightClickPaste) before the
@@ -563,7 +568,7 @@ type Terminal struct {
 	proc   *pty.PTY
 	launch *pty.Options
 	timer  *time.Timer // starts the program when no view does
-	// Optional internal launcher for deterministic lifecycle tests; guarded by mu.
+	// Optional launcher for lifecycle tests; guarded by mu.
 	startPTY func(pty.Options) (*pty.PTY, error)
 	// fg is the process group last seen in the foreground of proc's
 	// terminal (see resetLeftModes).
@@ -764,11 +769,13 @@ func (t *Terminal) start(o *pty.Options) {
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()
-		// Close raced with the OS spawn before proc/src were installed. Drain
-		// output for ConPTY's asynchronous console close, then wait for the
-		// actual process before Done lets its owner delete directories or exit.
+		// ConPTY needs a reader while it closes. Wait for process exit so
+		// Done never precedes completion of a spawn that raced with Close.
 		drained := make(chan struct{})
-		go func() { io.Copy(io.Discard, proc); close(drained) }()
+		go func() {
+			io.Copy(io.Discard, proc)
+			close(drained)
+		}()
 		proc.Close()
 		select {
 		case <-proc.Exited():

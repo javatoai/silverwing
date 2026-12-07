@@ -16,7 +16,7 @@ import (
 )
 
 const repositoryChoiceGitTimeout = 20 * time.Second
-const repositoryBranchCacheTTL = 30 * time.Second
+const repositoryChoicesCacheTTL = 30 * time.Second
 
 // RepositoryChoicesRequest selects either the local remote list or one
 // remote's read-only branch listing. Force bypasses the cache for that list.
@@ -52,6 +52,11 @@ type cachedRemoteBranches struct {
 	loadedAt time.Time
 }
 
+type cachedRepositoryRemotes struct {
+	names    []string
+	loadedAt time.Time
+}
+
 type remoteBranchLoad struct {
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -69,7 +74,7 @@ type remoteListLoad struct {
 
 type repositoryChoicesCache struct {
 	mu          sync.Mutex
-	remotes     map[repositoryChoiceIdentity][]string
+	remotes     map[repositoryChoiceIdentity]cachedRepositoryRemotes
 	remoteLoads map[repositoryChoiceIdentity]*remoteListLoad
 	branches    map[remoteBranchChoiceKey]cachedRemoteBranches
 	loads       map[remoteBranchChoiceKey]*remoteBranchLoad
@@ -96,11 +101,11 @@ func (a *App) repositoryChoices(ctx context.Context, action Action) (ActionResul
 	if err != nil {
 		return ActionResult{}, err
 	}
-	repository, ok := configuredRepository(config, request.RepositoryID)
-	if !ok {
-		return ActionResult{}, fmt.Errorf("找不到仓库：%s", request.RepositoryID)
-	}
 	git := a.git(config)
+	repository, err := a.repositoryChoiceRepository(ctx, config, git, action, request.RepositoryID)
+	if err != nil {
+		return ActionResult{}, err
+	}
 	identity, err := repositoryChoiceRepositoryIdentity(ctx, git, repository)
 	if err != nil {
 		return ActionResult{}, err
@@ -132,7 +137,7 @@ func (a *App) repositoryChoices(ctx context.Context, action Action) (ActionResul
 	})
 	result.Remotes = remotes
 	if err != nil {
-		if identityErr := a.requireCurrentRepositoryChoiceIdentity(ctx, identity); identityErr != nil {
+		if identityErr := a.requireCurrentRepositoryChoiceScope(ctx, action, identity); identityErr != nil {
 			return ActionResult{}, identityErr
 		}
 		return ActionResult{Message: "Git 远程加载失败", Data: result}, err
@@ -141,7 +146,7 @@ func (a *App) repositoryChoices(ctx context.Context, action Action) (ActionResul
 	if request.Remote != nil {
 		remote := *request.Remote
 		if !containsExact(remotes, remote) {
-			if identityErr := a.requireCurrentRepositoryChoiceIdentity(ctx, identity); identityErr != nil {
+			if identityErr := a.requireCurrentRepositoryChoiceScope(ctx, action, identity); identityErr != nil {
 				return ActionResult{}, identityErr
 			}
 			return ActionResult{Message: "远程分支加载失败", Data: result}, fmt.Errorf("找不到远程：%s", remote)
@@ -156,14 +161,14 @@ func (a *App) repositoryChoices(ctx context.Context, action Action) (ActionResul
 		})
 		result.Branches = branches
 		if branchErr != nil {
-			if identityErr := a.requireCurrentRepositoryChoiceIdentity(ctx, identity); identityErr != nil {
+			if identityErr := a.requireCurrentRepositoryChoiceScope(ctx, action, identity); identityErr != nil {
 				return ActionResult{}, identityErr
 			}
 			return ActionResult{Message: "远程分支加载失败", Data: result}, branchErr
 		}
 	}
 
-	if err := a.requireCurrentRepositoryChoiceIdentity(ctx, identity); err != nil {
+	if err := a.requireCurrentRepositoryChoiceScope(ctx, action, identity); err != nil {
 		return ActionResult{}, err
 	}
 	return ActionResult{Message: "仓库选择项已读取", Data: result}, nil
@@ -174,7 +179,7 @@ func (a *App) repositoryChoicesCache() *repositoryChoicesCache {
 		return existing.(*repositoryChoicesCache)
 	}
 	created := &repositoryChoicesCache{
-		remotes:     make(map[repositoryChoiceIdentity][]string),
+		remotes:     make(map[repositoryChoiceIdentity]cachedRepositoryRemotes),
 		remoteLoads: make(map[repositoryChoiceIdentity]*remoteListLoad),
 		branches:    make(map[remoteBranchChoiceKey]cachedRemoteBranches),
 		loads:       make(map[remoteBranchChoiceKey]*remoteBranchLoad),
@@ -189,9 +194,9 @@ func (c *repositoryChoicesCache) listRemotes(ctx context.Context, identity repos
 	}
 	c.mu.Lock()
 	if !force {
-		if cached, ok := c.remotes[identity]; ok {
+		if cached, ok := c.remotes[identity]; ok && time.Since(cached.loadedAt) < repositoryChoicesCacheTTL {
 			c.mu.Unlock()
-			return append([]string{}, cached...), nil
+			return append([]string{}, cached.names...), nil
 		}
 	}
 	if current := c.remoteLoads[identity]; current != nil {
@@ -221,7 +226,7 @@ func (c *repositoryChoicesCache) listRemotes(ctx context.Context, identity repos
 	if c.remoteLoads[identity] == flight {
 		delete(c.remoteLoads, identity)
 		if err == nil {
-			c.remotes[identity] = append([]string{}, values...)
+			c.remotes[identity] = cachedRepositoryRemotes{names: values, loadedAt: time.Now()}
 		}
 	}
 	close(flight.done)
@@ -241,7 +246,7 @@ func (c *repositoryChoicesCache) listRemoteBranches(
 	c.mu.Lock()
 	cached, hasCached := c.branches[key]
 	stale := append([]string{}, cached.branches...)
-	if !force && hasCached && time.Since(cached.loadedAt) < repositoryBranchCacheTTL {
+	if !force && hasCached && time.Since(cached.loadedAt) < repositoryChoicesCacheTTL {
 		branches := append([]string{}, cached.branches...)
 		c.mu.Unlock()
 		return branches, stale, nil
@@ -295,6 +300,44 @@ func configuredRepository(config domain.AppConfig, repositoryID string) (domain.
 	return domain.RepositoryConfig{}, false
 }
 
+// A checkout path selects the independent clone of an exact task module.
+// Resolve that checkout from the manifest before running any repository reads.
+func (a *App) repositoryChoiceRepository(ctx context.Context, config domain.AppConfig, git *workspace.GitClient, action Action, repositoryID string) (domain.RepositoryConfig, error) {
+	repository, ok := configuredRepository(config, repositoryID)
+	if !ok {
+		return domain.RepositoryConfig{}, fmt.Errorf("找不到仓库：%s", repositoryID)
+	}
+	if action.Path == "" {
+		return repository, nil
+	}
+	if action.TaskID == "" || action.ServiceID == "" || action.ModuleID == "" {
+		return domain.RepositoryConfig{}, errors.New("请选择具体任务工作区")
+	}
+	manifest, taskPath, err := a.taskInConfig(action, config)
+	if err != nil {
+		return domain.RepositoryConfig{}, err
+	}
+	if manifest.CreatedAt != textPayload(action, "taskCreatedAt") || manifest.LifecycleStatus != domain.TaskActive {
+		return domain.RepositoryConfig{}, errors.New("任务已变化，请重新打开分支选择")
+	}
+	items, err := selectedWorkspaces(manifest, action)
+	if err != nil {
+		return domain.RepositoryConfig{}, err
+	}
+	if len(items) != 1 || items[0].RepositoryID != repositoryID || items[0].Strategy != domain.WorkspaceIndependentClone ||
+		!sameTaskContextPath(action.Path, items[0].WorktreePath) {
+		return domain.RepositoryConfig{}, errors.New("独立克隆工作区已变化，请重新打开分支选择")
+	}
+	lifecycle := workspace.NewWorkspaceLifecycle(a.Manifests, git, workspace.NewTaskOperationLocks(a.Paths))
+	target, err := lifecycle.ValidateForMutationContext(ctx, config, taskPath, manifest, items[0])
+	if err != nil {
+		return domain.RepositoryConfig{}, err
+	}
+	repository.RootPath = target.Repository
+	repository.GitCommonDirectory = filepath.Join(target.Repository, ".git")
+	return repository, nil
+}
+
 func repositoryChoiceRepositoryIdentity(ctx context.Context, git *workspace.GitClient, repository domain.RepositoryConfig) (repositoryChoiceIdentity, error) {
 	if strings.TrimSpace(repository.RootPath) == "" || strings.TrimSpace(repository.GitCommonDirectory) == "" {
 		return repositoryChoiceIdentity{}, fmt.Errorf("仓库身份配置不完整：%s", repository.ID)
@@ -330,6 +373,10 @@ func repositoryChoiceRepositoryIdentity(ctx context.Context, git *workspace.GitC
 }
 
 func (a *App) requireCurrentRepositoryChoiceIdentity(ctx context.Context, expected repositoryChoiceIdentity) error {
+	return a.requireCurrentRepositoryChoiceScope(ctx, Action{}, expected)
+}
+
+func (a *App) requireCurrentRepositoryChoiceScope(ctx context.Context, action Action, expected repositoryChoiceIdentity) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -337,11 +384,11 @@ func (a *App) requireCurrentRepositoryChoiceIdentity(ctx context.Context, expect
 	if err != nil {
 		return err
 	}
-	repository, ok := configuredRepository(config, expected.repositoryID)
-	if !ok {
-		return fmt.Errorf("找不到仓库：%s", expected.repositoryID)
-	}
 	git := a.git(config)
+	repository, err := a.repositoryChoiceRepository(ctx, config, git, action, expected.repositoryID)
+	if err != nil {
+		return err
+	}
 	current, err := repositoryChoiceRepositoryIdentity(ctx, git, repository)
 	if err != nil {
 		return err

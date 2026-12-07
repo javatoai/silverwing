@@ -75,7 +75,7 @@ func (s *app) observePageLocalRead() {
 		if win.IsDestroyed() {
 			return
 		}
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			state.mu.Lock()
 			current := state.job == job && !state.closed
 			if state.job == job {

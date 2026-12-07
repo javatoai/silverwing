@@ -84,10 +84,10 @@ func (*sourceSnapshotRecorder) Tokens(_ int, _ string, dst []Token) ([]Token, bo
 func TestBufferHistoryHighlighterSnapshotsRetainSourceForEveryVersion(t *testing.T) {
 	b := NewBufferPreservingLineEndings("a\r\nb\rc\n")
 	recorder := &sourceSnapshotRecorder{}
-	b.SetLanguage(&Language{Highlighter: func(snapshot Snapshot, _ func()) Highlighter {
+	b.SetLanguage(&Language{Tokenizer: HighlighterFunc(func(snapshot Snapshot, _ func()) Highlighter {
 		recorder.snapshots = append(recorder.snapshots, snapshot)
 		return recorder
-	}})
+	})})
 	b.highlighter()
 	owner := new(int)
 	for _, edit := range []Edit{{Start: 0, End: 1, Text: "A"}, {Start: 2, End: 3, Text: "B"}} {

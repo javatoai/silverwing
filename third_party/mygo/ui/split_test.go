@@ -1,103 +1,168 @@
 package ui
 
 import (
-	"math"
+	"fmt"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-func TestSplitRatioHandleFollowsLayout(t *testing.T) {
-	ratio := float32(.3)
-	tt := coreNewTester(func(c *context) {
-		coreSplitRatio(c, &ratio, func() {}, func() {}).Fill()
-	}, 800, 200)
-	check := func() {
-		t.Helper()
-		divider, ok := tt.Find("Divider")
-		if !ok {
-			t.Fatal("divider missing")
-		}
-		handle, ok := tt.Find("Divider drag handle")
-		if !ok || math.Abs(float64(handle.X+handle.W/2-divider.X-divider.W/2)) > 1 {
-			t.Fatalf("handle %+v does not cover divider %+v", handle, divider)
-		}
-	}
-	check()
-	tt.SetSize(1000, 200)
-	check()
+// splitPanes returns the boxes of a split's panes, labeled a and b.
+func splitPanes(t *testing.T, tt *Tester) (Rect, Rect) {
+	t.Helper()
+	return box(t, tt, "a"), box(t, tt, "b")
 }
 
-func TestSplitRatioClampingRebuildsLayout(t *testing.T) {
-	ratio := float32(.25)
-	tt := newRepaintTester(func(c *context) {
-		coreSplitRatio(c, &ratio, func() {}, func() {}).Fill()
-	})
-	tt.h.w, ratio = 800, .25
-	tt.rt.changed()
-	tt.frame(time.Millisecond)
-	tt.frame(time.Millisecond)
-	ratio = .25
-	tt.rt.changed()
-	tt.frame(time.Millisecond)
-	tt.h.w = 400
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.SurfaceResize})
-	if built, more := tt.frame(time.Millisecond); !built || !more {
-		t.Fatalf("resize built %v, requested follow-up %v", built, more)
-	}
-	if built, _ := tt.frame(time.Millisecond); !built {
-		t.Fatal("clamping the split requested paint only, leaving the pane at its old width")
-	}
-	divider, _ := tt.Find("Divider")
-	if math.Abs(float64(divider.X-ratio*400)) > 1 {
-		t.Fatalf("divider at %v, want clamped position %v", divider.X, ratio*400)
-	}
-}
-
-func TestSplitRatioSubpixelWidthSettles(t *testing.T) {
-	ratio := float32(.5)
-	tt := newRepaintTester(func(c *context) {
-		coreSplitRatio(c, &ratio, func() {}, func() {}).Fill()
-	})
-	tt.h.w = .5
-	tt.rt.event(platform.SurfaceEvent{Kind: platform.SurfaceResize})
-	tt.frame(time.Millisecond)
-	_, more := tt.frame(time.Millisecond)
-	if ratio < 0 || ratio > 1 || more {
-		t.Fatalf("subpixel split ratio = %v, requested another frame = %v", ratio, more)
-	}
-}
-
-func TestSplitRatioDragAndDoubleClickReset(t *testing.T) {
-	ratio := float32(.5)
-	tt, now := motionTester(func(c *context) {
-		coreSplitRatio(c, &ratio, func() { coreBox(c).Grow(1) }, func() { coreBox(c).Grow(1) }).Fill()
-	})
-	tt.SetSize(800, 200)
-
-	// The synthetic pointer remains pressed while it moves across frames, as
-	// a desktop drag does. The divider is centered on the initial 400-DIP split.
-	throw(tt, now, 400, 50, 96, 0, 6)
-	tt.Release(496, 50)
-	if ratio <= .5 || ratio >= .9 {
-		t.Fatalf("dragging the divider changed ratio to %v, want a wider first pane", ratio)
-	}
-
-	// The handle follows the new split and a double-click restores an even one.
-	x := 800 * ratio
-	tt.ClickAt(x, 50)
-	tt.ClickAt(x, 50)
-	if math.Abs(float64(ratio-.5)) > 0.001 {
-		t.Fatalf("double-click reset ratio to %v, want .5", ratio)
-	}
-	ratio = .01
+func TestSplit(t *testing.T) {
+	size := NewSignal[float32](120)
+	var sp *SplitElement
+	tt := NewTester(func() {
+		sp = Split(size,
+			func() { Box().Label("a").Style(style.Width(style.Fill), style.Height(style.Fill)) },
+			func() {
+				Box().Label("b").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					for i := range 30 {
+						Textf("Line %d", i)
+					}
+				})
+			})
+		sp.Style(style.Width(style.Fill), style.Height(style.Fill))
+		sp.Reset(200)
+	}, 500, 300)
 	tt.Frame()
-	if ratio*800 < 159 {
-		t.Fatalf("splitter allowed a pane narrower than the reading minimum: %v", ratio)
+	a, b := splitPanes(t, tt)
+	if a.W != 120 || b.X != 121 || b.W != 379 {
+		t.Fatalf("panes %v and %v", a, b)
 	}
-	tt.SetSize(240, 200)
-	if math.Abs(float64(ratio-.5)) > .01 {
-		t.Fatalf("very narrow splitter did not keep the panes evenly readable: %v", ratio)
+	// Dragging the divider resizes the panes; the texts in the second are
+	// not shaped again (their width changes, their lines don't).
+	before := tt.Stats()
+	tt.Drag(Point{120.5, 150}, Point{180.5, 150})
+	tt.Frame()
+	if size.Peek() != 180 {
+		t.Fatalf("dragged 60 to %v", size.Peek())
+	}
+	a, b = splitPanes(t, tt)
+	if a.W != 180 || b.X != 181 {
+		t.Fatalf("after the drag, panes %v and %v", a, b)
+	}
+	if d := diff(tt.Stats(), before); d.Made != 0 || d.Painted > 50 {
+		t.Errorf("a drag: %+v", d)
+	}
+	// It stops 40 DIPs from either edge.
+	tt.Drag(Point{180.5, 150}, Point{490, 150})
+	tt.Frame()
+	if size.Peek() != 500-1-40 {
+		t.Errorf("dragged to the end: %v", size.Peek())
+	}
+	// The arrows move it, once it has the focus, as a press gives it.
+	tt.Key(0, KeyLeft)
+	if size.Peek() != 449 {
+		t.Errorf("Left: %v", size.Peek())
+	}
+	// A double click puts it back where Reset says.
+	r := box(t, tt, "a")
+	tt.ClickCount(Point{r.W + 0.5, 150}, 2)
+	tt.Frame()
+	if size.Peek() != 200 {
+		t.Errorf("double click: %v", size.Peek())
+	}
+	// With less room, the first pane gives way, keeping the size.
+	tt.Resize(150, 300)
+	tt.Frame()
+	a, b = splitPanes(t, tt)
+	if a.W != 150-1-40 || b.W != 40 || size.Peek() != 200 {
+		t.Errorf("narrow: panes %v and %v, size %v", a, b, size.Peek())
+	}
+	tt.Resize(500, 300)
+	tt.Frame()
+	if a, _ := splitPanes(t, tt); a.W != 200 {
+		t.Errorf("wide again: %v", a)
+	}
+	n := accessNode(t, tt.Access(), platform.RoleSplitter, "Divider")
+	if n.Now != 200 || n.Min != 40 || n.Max != 459 {
+		t.Errorf("the divider for assistive technology: %+v", n)
+	}
+}
+
+func TestSplitOptions(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		make  func(size *Signal[float32], first, second func()) *SplitElement
+		size  float32
+		apply func(*SplitElement)
+		a, b  Rect
+	}{
+		{"second", Split, 100, func(s *SplitElement) { s.Second() }, Rect{0, 0, 399, 200}, Rect{400, 0, 100, 200}},
+		{"gap", Split, 100, func(s *SplitElement) { s.Gap(8) }, Rect{0, 0, 100, 200}, Rect{108, 0, 392, 200}},
+		{"flush", Split, 100, func(s *SplitElement) { s.Gap(0) }, Rect{0, 0, 100, 200}, Rect{100, 0, 400, 200}},
+		{"percent", SplitPercent, 25, func(*SplitElement) {}, Rect{0, 0, 124.75, 200}, Rect{125.75, 0, 374.25, 200}},
+		{"vertical", SplitVertical, 50, func(*SplitElement) {}, Rect{0, 0, 500, 50}, Rect{0, 51, 500, 149}},
+		{"vertical percent", SplitVerticalPercent, 50, func(*SplitElement) {}, Rect{0, 0, 500, 99.5}, Rect{0, 100.5, 500, 99.5}},
+		{"first max", Split, 300, func(s *SplitElement) { s.Limits(SplitLimits{FirstMax: 200}) }, Rect{0, 0, 200, 200}, Rect{201, 0, 299, 200}},
+		{"second max", Split, 100, func(s *SplitElement) { s.Limits(SplitLimits{SecondMax: 250}) }, Rect{0, 0, 249, 200}, Rect{250, 0, 250, 200}},
+		{"second min", Split, 450, func(s *SplitElement) { s.Limits(SplitLimits{SecondMin: 100}) }, Rect{0, 0, 399, 200}, Rect{400, 0, 100, 200}},
+	} {
+		size := NewSignal(c.size)
+		tt := NewTester(func() {
+			s := c.make(size,
+				func() { Box().Label("a").Style(style.Width(style.Fill), style.Height(style.Fill)) },
+				func() { Box().Label("b").Style(style.Width(style.Fill), style.Height(style.Fill)) },
+			)
+			s.Style(style.Width(style.Fill), style.Height(style.Fill))
+			c.apply(s)
+		}, 500, 200)
+		tt.Frame()
+		if a, b := splitPanes(t, tt); a != c.a || b != c.b {
+			t.Errorf("%s: panes %v and %v, want %v and %v", c.name, a, b, c.a, c.b)
+		}
+	}
+	_ = fmt.Sprint
+}
+
+func TestSplitSecondDrag(t *testing.T) {
+	size := NewSignal[float32](100)
+	tt := NewTester(func() {
+		Split(size,
+			func() { Box().Label("a").Style(style.Width(style.Fill), style.Height(style.Fill)) },
+			func() { Box().Label("b").Style(style.Width(style.Fill), style.Height(style.Fill)) },
+		).Second().Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 500, 200)
+	tt.Frame()
+	// Toward the end, the second pane, which the size measures, shrinks.
+	tt.Drag(Point{399.5, 100}, Point{429.5, 100})
+	tt.Frame()
+	if size.Peek() != 70 {
+		t.Errorf("dragged 30 toward the end: %v", size.Peek())
+	}
+	tt.Key(0, KeyLeft)
+	if size.Peek() != 80 {
+		t.Errorf("Left: %v", size.Peek())
+	}
+}
+
+// The divider tells assistive technology its range in the room the split
+// has, from its first frame and as the room changes, though the size
+// stays.
+func TestSplitAccessRangeFollowsRoom(t *testing.T) {
+	size := NewSignal[float32](200)
+	tt := NewTester(func() {
+		Split(size,
+			func() { Box().Label("a").Style(style.Width(style.Fill), style.Height(style.Fill)) },
+			func() { Box().Label("b").Style(style.Width(style.Fill), style.Height(style.Fill)) },
+		).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 500, 300)
+	tt.UseScreenReader()
+	tt.Frame()
+	n := accessNode(t, tt.Access(), platform.RoleSplitter, "Divider")
+	if n.Now != 200 || n.Min != 40 || n.Max != 459 {
+		t.Errorf("first frame: %+v", n)
+	}
+	tt.Resize(150, 300)
+	tt.Frame()
+	n = accessNode(t, tt.Access(), platform.RoleSplitter, "Divider")
+	if n.Now != 109 || n.Min != 40 || n.Max != 109 {
+		t.Errorf("narrow: %+v", n)
 	}
 }

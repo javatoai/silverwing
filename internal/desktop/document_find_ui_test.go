@@ -11,11 +11,9 @@ func TestDocumentFindShortcutSelectsExistingQuery(t *testing.T) {
 	s.applyMaterialsActionResult(action, result)
 	materials := &s.materialsUnit.state
 	materials.documentSearch = "旧查询"
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		s.beginOverflowMenuFrame()
-		s.materials(c, p)
-		s.endOverflowMenuFrame()
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		s.materials(p)
 	}, 980, 650)
 
 	tester.Key(ui.Ctrl, ui.KeyF)
@@ -52,11 +50,11 @@ func TestDocumentFindShortcutDoesNotTargetHiddenBarForNativePreview(t *testing.T
 	if !s.materialsTextPreviewVisible() || s.currentMaterialsTextPreview() != nil {
 		t.Fatal("fixture must have a native preview that has not been bound yet")
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
-		p := setTheme(c, false)
-		c.OnShortcut(ui.Ctrl, ui.KeyF, func() { s.openDocumentFind(c) })
+	tester := ui.NewTester(func() {
+		p := setTheme(false)
+		ui.Shortcut(ui.Ctrl, ui.KeyF, s.openDocumentFind)
 		s.prepareDocumentFind()
-		s.renderDocumentFindBar(c, p)
+		s.renderDocumentFindBar(p)
 	}, 500, 180)
 
 	tester.Key(ui.Ctrl, ui.KeyF)

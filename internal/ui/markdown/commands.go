@@ -1,6 +1,7 @@
 package markdownui
 
 import (
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	md "github.com/egoist/mygo/ui/markdown"
 	"strings"
@@ -85,56 +86,67 @@ func (s *EditorState) commandMenu(menu *ui.Menu) {
 		{"删除当前块", EditorCommand{Kind: DeleteBlock}},
 	} {
 		state := s.CommandState(item.command)
-		if menu.Item(item.label).Disabled(!state.Enabled).Chosen() {
-			s.report(s.Execute(item.command))
-		}
+		menu.Item(item.label).Disabled(!state.Enabled).OnClick(func() { s.report(s.Execute(item.command)) })
 	}
 	for level := 1; level <= 6; level++ {
 		command := EditorCommand{Kind: Heading, Level: level}
-		if menu.Item(strings.Repeat("#", level) + " 标题").Disabled(!s.CommandState(command).Enabled).Chosen() {
-			s.report(s.Execute(command))
-		}
+		menu.Item(strings.Repeat("#", level) + " 标题").Disabled(!s.CommandState(command).Enabled).OnClick(func() { s.report(s.Execute(command)) })
 	}
 }
 
-func (s *EditorState) floatingToolbar(c *ui.Context) {
-	if s.closed || s.options.ReadOnly || s.Mode() != Live || s.insert != nil && s.insert.open || s.image != nil {
-		return
+func (s *EditorState) floatingToolbar() {
+	size := ui.Current().Size()
+	type selection struct {
+		rect ui.Rect
+		show bool
 	}
-	if _, selected := s.native.SelectedImage(); selected {
-		return
-	}
-	rect, ok := s.native.SelectionBounds()
-	if !ok {
-		return
-	}
-	width, height := c.Size()
-	x, y := max(6, min(rect.X, width-290)), rect.Y-38
-	if y < 6 {
-		y = min(height-40, rect.Y+rect.H+6)
-	}
-	version := s.Snapshot().Version
-	theme := c.Theme()
-	ui.Overlay(c, func() {
-		ui.Row(c.Key("markdown-selection-toolbar")).Absolute().Left(x).Top(y).KeepFocus().Padding(4).Gap(2).Radius(8).Background(theme.Surface).Border(1, theme.Border).Children(func() {
-			for _, item := range []struct {
-				label, tip string
-				kind       CommandKind
-			}{{"B", "加粗 · Ctrl+B", Bold}, {"I", "斜体 · Ctrl+I", Italic}, {"S", "删除线 · Ctrl+Shift+X", Strike}, {"代码", "行内代码 · Ctrl+`", InlineCode}, {"链接", "插入链接 · Ctrl+K", InsertLink}} {
-				command := EditorCommand{Kind: item.kind}
-				state := s.CommandState(command)
-				button := ui.Button(c, item.label).Label(item.tip).Tooltip(item.tip).KeepFocus().Height(28).MinWidth(30).FontSize(13).Disabled(!state.Enabled)
-				if state.Active {
-					button.Background(theme.Accent).TextColor(theme.AccentText)
-				}
-				if button.Clicked() {
-					if s.Snapshot().Version != version {
-						s.report(ErrStale)
-					} else {
-						s.report(s.Execute(command))
+	location := ui.NewMemo(func() selection {
+		s.native.Revision().Get()
+		mode := s.presentation.mode.Get()
+		insert, image := s.presentation.insert.Get(), s.presentation.image.Get()
+		rect, visible := s.native.SelectionBounds()
+		if !visible || s.closed || s.readOnly() || mode != Live || insert != nil || image != nil {
+			return selection{}
+		}
+		if _, selected := s.native.SelectedImage(); selected {
+			return selection{}
+		}
+		return selection{rect, true}
+	})
+	ui.Show(func() bool { return location.Get().show }, func() {
+		ui.Overlay(func() {
+			ui.Row().Key("markdown-selection-toolbar").Style(
+				style.Position(style.Absolute),
+				style.Left(func() style.Length { return style.Px(max(6, min(location.Get().rect.X, size.Get().Width-290))) }),
+				style.Top(func() style.Length {
+					r := location.Get().rect
+					if y := r.Y - 38; y >= 6 {
+						return style.Px(y)
 					}
+					return style.Px(min(size.Get().Height-40, r.Y+r.H+6))
+				}),
+				style.Padding(4), style.Gap(2), style.Radius(8), style.Background(style.Palette.Surface),
+				style.BorderWidth(1), style.BorderColor(style.Palette.Border),
+			).KeepFocus().Children(func() {
+				for _, item := range []struct {
+					label, tip string
+					kind       CommandKind
+				}{{"B", "加粗 · Ctrl+B", Bold}, {"I", "斜体 · Ctrl+I", Italic},
+					{"S", "删除线 · Ctrl+Shift+X", Strike}, {"代码", "行内代码 · Ctrl+`", InlineCode},
+					{"链接", "插入链接 · Ctrl+K", InsertLink}} {
+					command := EditorCommand{Kind: item.kind}
+					status := ui.NewMemo(func() CommandStatus {
+						s.native.Revision().Get()
+						return s.CommandState(command)
+					})
+					ui.Button(item.label).Label(item.tip).Tooltip(item.tip).KeepFocus().Style(
+						style.Height(28), style.MinWidth(30), style.FontSize(13),
+						style.When(func() bool { return status.Get().Active }, style.Background(style.Palette.Accent), style.TextColor(style.Palette.AccentText)),
+					).Disabled(func() bool { return !status.Get().Enabled }).OnClick(func() {
+						s.report(s.Execute(command))
+					})
 				}
-			}
+			})
 		})
 	})
 }

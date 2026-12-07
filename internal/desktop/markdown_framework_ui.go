@@ -2,15 +2,19 @@ package desktop
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"silverwing-go/internal/editor"
 	markdownui "silverwing-go/internal/ui/markdown"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
+
+const markdownDocumentFontSize float32 = 15
 
 // The application owns source, resource trust and reader state. MyGO owns the
 // complete ordinary Markdown view, including lists, tables and highlighted code.
@@ -73,6 +77,7 @@ func ensureFrameworkMarkdown(state *markdownEditorState) *frameworkMarkdownState
 		}
 	}
 	native.document = parser.Parse(native.projection.Source)
+	native.imageTargets = frameworkMarkdownImageTargets(native.document)
 	native.blocks = frameworkMarkdownBlocks(native.document)
 	state.frameworkMarkdown = native
 	return native
@@ -108,9 +113,9 @@ func (native *frameworkMarkdownState) partAt(state *markdownEditorState, offset 
 	return editor.Part{ID: uint64(raw+1) | 1<<63}
 }
 
-func (s *app) renderFrameworkMarkdown(c *ui.Context, p palette, state *markdownEditorState) {
+func (s *app) renderFrameworkMarkdown(p palette, state *markdownEditorState) {
 	native := ensureFrameworkMarkdown(state)
-	s.configureFrameworkMarkdown(c, p, state, native)
+	s.configureFrameworkMarkdown(p, state, native)
 	document := markdownui.Document{ID: s.snapshot.Home + "\x00" + markdownEditorHostID(state), Source: native.projection.Source, Path: state.path}
 	if state.componentReader == nil {
 		state.componentReader = markdownui.NewReaderState(document)
@@ -123,66 +128,97 @@ func (s *app) renderFrameworkMarkdown(c *ui.Context, p palette, state *markdownE
 		s.materialsUnit.state.documentLinkFragment = ""
 	}
 	options := markdownui.ReaderOptions{Native: &native.options, ContentOnly: true}
+	if isSkillMarkdownPreview(state) {
+		options.CopyProperty = func(_ *ui.Context, value string) { s.copySkillMarkdownProperty(value) }
+	}
 	if reader := state.readonlyReader; reader != nil {
 		options.PropertiesWidth = reader.propertiesWidth
 	}
-	markdownui.MarkdownReader(c.Key("framework-markdown-"+s.snapshot.Home+"-"+markdownEditorHostID(state)), state.componentReader, options).FillWidth().MinWidth(0)
+	component := state.componentReader
+	view := markdownui.MarkdownReader(component, options).Key("framework-markdown-"+s.snapshot.Home+"-"+markdownEditorHostID(state)).Style(style.Width(style.Fill), style.MinWidth(0))
+	if reader := state.readonlyReader; reader != nil {
+		find := &reader.find
+		c := ui.Current()
+		ui.Watch(find.revision, func(revision, _ uint64) {
+			active, ok := find.current()
+			key, matched := strings.CutPrefix(active.block, "mygo-markdown:")
+			if !ok || !matched {
+				return
+			}
+			block, err := strconv.Atoi(key)
+			if err != nil {
+				return
+			}
+			// Give the laid-out text its exact reveal first. The native block
+			// can reveal a target whose text has not reported its size yet.
+			c.Post(func() {
+				if view.Valid() && find.navigation == revision && find.lastReveal != revision && find.lastBlockReveal != revision {
+					find.lastBlockReveal = revision
+					component.RevealBlock(block)
+				}
+			})
+		})
+	}
 }
 
-func (s *app) configureFrameworkMarkdown(c *ui.Context, p palette, state *markdownEditorState, native *frameworkMarkdownState) {
+func (s *app) configureFrameworkMarkdown(p palette, state *markdownEditorState, native *frameworkMarkdownState, live ...func() *frameworkMarkdownState) {
+	current := func() *frameworkMarkdownState { return native }
+	if len(live) > 0 {
+		current = live[0]
+	}
+	c := ui.Current()
 	find := s.markdownFindStateFor(state)
+	if state.readonlyReader != nil {
+		find = &state.readonlyReader.find
+	} else if s.materialsUnit.state.markdown == state {
+		find = s.ensureDocumentFindState()
+	}
 	o := &native.options
-	o.Theme = &markdown.Theme{Font: markdownSansFontFamily, FontSize: 15 * state.zoom, LineHeight: 1.6,
+	o.Theme = &markdown.Theme{Font: markdownSansFontFamily, FontSize: markdownDocumentFontSize * state.zoom, LineHeight: 1.6,
 		Text: p.text, Muted: p.muted, Link: p.blue, Strong: p.text, Code: p.text, CodeFont: "monospace",
-		CodeSize: textEditorFontSize / 15, CodeLineHeight: textEditorLineHeight, CodeColors: textEditorTheme(p),
+		CodeSize: textEditorFontSize / markdownDocumentFontSize, CodeLineHeight: textEditorLineHeight, CodeColors: markdownCodeColors(p),
 		CodeBackground: p.soft, CodeBlockBackground: p.soft, CodeBlockBorder: p.line,
 		TableBorder: p.line, TableHeader: p.soft, QuoteBar: p.line, QuoteText: p.muted}
 	if s.materialsUnit.state.markdown == state {
 		s.bindMaterialsReadingContextMenu(state)
 	}
-	o.ContextMenu = state.contextMenu
+	o.ContextMenu = func(menu *ui.Menu) {
+		if state.contextMenu != nil {
+			state.contextMenu(c, menu)
+		}
+	}
 	o.OnLink = func(target string) { s.openMarkdownLink(state, target) }
 	o.CopySource = func(start, end int) string {
+		native := current()
 		return native.original[native.originalOffset(start):native.originalOffset(end)]
 	}
 	o.TransformText = func(block, offset int, spans []ui.Span) []ui.Span {
-		if find == nil || find.query == "" {
+		if find == nil {
+			return spans
+		}
+		find.revision()
+		if find.query == "" {
 			return spans
 		}
 		var decorated []ui.Span
 		for _, span := range spans {
-			for _, hit := range find.spans(frameworkMarkdownKey(block), span.Text, offset, span.Color, nil) {
+			for _, hit := range find.spans(frameworkMarkdownKey(block), span.Text, offset, style.Color{}, nil) {
 				copy := span
 				copy.Text = hit.Text
-				if hit.Background.A != 0 {
-					copy.Background = hit.Background
-				}
+				copy.Style = style.Of(span.Style, hit.Style)
 				decorated = append(decorated, copy)
 			}
 			offset += len(span.Text)
 		}
 		return decorated
 	}
-	o.OnText = func(c *ui.Context, element ui.Element, block, offset int, spans []ui.Span) {
-		if find == nil {
+	o.OnText = func(element ui.Element, block, offset int, spans []ui.Span) {
+		if find == nil || find.query == "" {
 			return
 		}
 		var text strings.Builder
 		for _, span := range spans {
 			text.WriteString(span.Text)
-		}
-		font := ui.Font{Family: markdownSansFontFamily, Size: 15 * state.zoom}
-		switch native.document.Block(block).Kind {
-		case parser.CodeBlock, parser.HTMLBlock, parser.MathBlock:
-			font.Family, font.Size = "Consolas, monospace", 15*state.zoom*.875
-		}
-		if len(spans) > 0 {
-			if spans[0].Font != "" {
-				font.Family = spans[0].Font
-			}
-			if spans[0].Size > 0 {
-				font.Size = spans[0].Size
-			}
 		}
 		var scroll *ui.ScrollState
 		if state.readonlyReader != nil {
@@ -190,19 +226,24 @@ func (s *app) configureFrameworkMarkdown(c *ui.Context, p palette, state *markdo
 		} else {
 			scroll = s.readingScrollState("markdown-native")
 		}
-		revealDocumentFindRichText(c, element, spans, font, frameworkMarkdownKey(block), text.String(), offset, find, scroll)
+		// OnText already follows the latest native layout and the find revision
+		// read by TransformText. The target may be outside the current viewport.
+		applyDocumentFindRichTextReveal(element, frameworkMarkdownKey(block), text.String(), offset, find, scroll)
 	}
-	o.Image = func(c *ui.Context, block, start, end int, target, alt string) {
+	o.Image = func(block, start, end int, target, alt string) {
+		native := current()
 		part := native.partAt(state, start)
 		node := editor.Node{Kind: "image", Destination: target, Text: alt, Range: editor.SourceRange{Start: native.originalOffset(start), End: native.originalOffset(end)}}
-		s.renderMarkdownImage(c, p, state, part, node, 15*state.zoom)
+		s.renderMarkdownImage(p, state, part, node, markdownDocumentFontSize*state.zoom)
 	}
-	o.ImageContent = func(c *ui.Context, block, start, end int, target, alt string) {
+	o.ImageContent = func(block, start, end int, target, alt string) {
+		native := current()
 		part := native.partAt(state, start)
 		node := editor.Node{Kind: "image", Destination: target, Text: alt, Range: editor.SourceRange{Start: native.originalOffset(start), End: native.originalOffset(end)}}
-		s.renderMarkdownImage(c, p, state, part, node, 15*state.zoom, true)
+		s.renderMarkdownImage(p, state, part, node, markdownDocumentFontSize*state.zoom, true)
 	}
 	o.OnImageOpen = func(info markdown.ImageInfo) {
+		native := current()
 		part := native.partAt(state, info.Start)
 		node := editor.Node{Kind: "image", Destination: info.Destination, Text: info.Alt, Range: editor.SourceRange{Start: native.originalOffset(info.Start), End: native.originalOffset(info.End)}}
 		image, err := s.ensureMarkdownImage(state, part, node)
@@ -236,18 +277,20 @@ func (s *app) configureFrameworkMarkdown(c *ui.Context, p palette, state *markdo
 		_, _, err = s.resolveTaskMarkdownImage(state, target)
 		return err
 	}
-	o.Link = func(c *ui.Context, in *parser.Inline, block, offset int) bool {
+	o.Link = func(in *parser.Inline, block, offset int) bool {
+		native := current()
 		raw := native.originalOffset(in.Start)
 		for _, preview := range native.projection.LinkPreviews {
 			if preview.Range.Start == raw && preview.Destination == in.Dest {
 				part := native.partAt(state, in.Start)
-				s.renderMarkdownLinkPreview(c, p, state, part, preview, 15*state.zoom, frameworkMarkdownKey(block), &offset, find)
+				s.renderMarkdownLinkPreview(p, state, part, preview, 15*state.zoom, frameworkMarkdownKey(block), &offset, find)
 				return true
 			}
 		}
 		return false
 	}
 	o.BlockLink = func(in *parser.Inline) bool {
+		native := current()
 		raw := native.originalOffset(in.Start)
 		for _, preview := range native.projection.LinkPreviews {
 			if preview.Range.Start == raw && preview.Destination == in.Dest {
@@ -256,18 +299,20 @@ func (s *app) configureFrameworkMarkdown(c *ui.Context, p palette, state *markdo
 		}
 		return false
 	}
-	o.Code = map[string]func(*ui.Context, *markdown.CodeBlockView){"mermaid": func(c *ui.Context, b *markdown.CodeBlockView) {
+	o.Code = map[string]func(*markdown.CodeBlockView){"mermaid": func(b *markdown.CodeBlockView) {
+		native := current()
 		part := native.partAt(state, native.document.Block(b.Index).Start)
 		if part.Kind != editor.PartMermaid {
 			part.Source = "```mermaid\n" + b.Code() + "```"
 			part.Kind = editor.PartMermaid
 		}
-		s.renderMarkdownMermaid(c, p, state, part)
+		s.renderMarkdownMermaid(p, state, part)
 	}}
 	// The native reader owns code layout, selection, highlighting and copy UI.
 	// Only clipboard delivery maps back to the host's untouched source bytes.
 	o.CodeBlock = nil
-	o.CopyCode = func(c *ui.Context, b *markdown.CodeBlockView) bool {
+	o.CopyCode = func(b *markdown.CodeBlockView) bool {
+		native := current()
 		part := native.partAt(state, native.document.Block(b.Index).Start)
 		code := b.Code()
 		if part.Kind == editor.PartCode {
@@ -275,6 +320,6 @@ func (s *app) configureFrameworkMarkdown(c *ui.Context, p palette, state *markdo
 				code = fence.Code(part.Source)
 			}
 		}
-		return s.copyTextToClipboard(c.Services(), code, "已复制")
+		return s.copyTextToClipboard(c, code, "已复制")
 	}
 }

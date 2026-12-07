@@ -9,6 +9,7 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/media"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -26,11 +27,10 @@ func (asset *taskFilesMediaAsset) dispose() {
 }
 
 type taskFilesMedia struct {
-	asset    *taskFilesMediaAsset
-	loading  bool
-	error    string
-	width    int
-	viewport ui.Handle
+	asset   *taskFilesMediaAsset
+	loading bool
+	error   string
+	width   int
 }
 
 func (state *taskFilesMedia) close(jobs *taskFilesJobs) {
@@ -181,73 +181,118 @@ func (s *app) renderTaskFilesPDFPage(view *taskFilesView, preview *taskFilesPrev
 	}, nil)
 }
 
-func (s *app) renderTaskFilesMedia(c *ui.Context, p palette, view *taskFilesView, preview *taskFilesPreview) {
+func (s *app) renderTaskFilesMedia(p palette, view *taskFilesView, preview *taskFilesPreview, viewport ui.Reader[ui.Size]) {
 	state := preview.media
 	position := view.position(preview.relative)
-	if state.asset == nil {
-		if state.error != "" {
-			s.renderTaskFilesFallback(c, p, view, preview, state.error)
-		} else {
-			label(c, "正在读取媒体…", 13, p.muted).Padding(20)
-		}
-		return
-	}
-	pdf := state.asset.pdf != nil
-	viewportWidth := state.viewport.Bounds(c).W
-	if viewportWidth <= 0 {
-		viewportWidth = 600
-	}
-	displayWidth := max(float32(64), viewportWidth-32) * float32(position.zoom) / 100
-	if !pdf {
-		if bitmap := state.asset.bitmap; bitmap != nil {
-			width, _ := bitmap.Size()
-			displayWidth = min(float32(width), max(float32(64), viewportWidth-32)) * float32(position.zoom) / 100
-		}
-	}
-	width := clampInt(int(displayWidth), 64, 2048)
-	ui.Row(c.Key("task-file-media-controls")).Height(34).FillWidth().Padding(0, 8).Gap(5).AlignItems(ui.Center).Children(func() {
-		if pdf {
-			if miniButton(c, p, "task-file-pdf-prev", "chevron-left", "上一页", false).Disabled(position.page <= 0).Clicked() {
-				position.page--
-				position.scroll = ui.ScrollState{}
-				s.renderTaskFilesPDFPage(view, preview, width)
-			}
-			label(c, fmt.Sprintf("%d / %d", position.page+1, state.asset.info.PageCount), 11, p.muted).NoWrap()
-			if miniButton(c, p, "task-file-pdf-next", "chevron", "下一页", false).Disabled(position.page+1 >= state.asset.info.PageCount).Clicked() {
-				position.page++
-				position.scroll = ui.ScrollState{}
-				s.renderTaskFilesPDFPage(view, preview, width)
-			}
-		}
-		if miniButton(c, p, "task-file-media-out", "minus", "缩小预览", false).Disabled(position.zoom <= 25).Clicked() {
-			position.zoom = max(25, position.zoom-25)
-		}
-		label(c, fmt.Sprintf("%d%%", position.zoom), 11, p.muted).NoWrap()
-		if miniButton(c, p, "task-file-media-in", "plus", "放大预览", false).Disabled(position.zoom >= 200).Clicked() {
-			position.zoom = min(200, position.zoom+25)
-		}
-		if ui.Button(c.Key("task-file-media-fit"), "适合宽度").Clicked() {
-			position.zoom = 100
-			position.scroll = ui.ScrollState{}
-		}
-	})
-	if pdf && !state.loading && state.error == "" && state.width != width {
-		s.renderTaskFilesPDFPage(view, preview, width)
-	}
-	if state.error != "" {
-		s.renderTaskFilesFallback(c, p, view, preview, state.error)
-		return
-	}
-	ui.ScrollBoth(c.Key("task-file-media-scroll")).Bind(&state.viewport).TrackScroll(&position.scroll).Grow(1).FillWidth().MinHeight(0).MinWidth(0).Padding(16).Children(func() {
-		if state.loading {
-			label(c, "正在渲染…", 12, p.muted)
+	ui.DynamicOn(func() *taskFilesMediaAsset {
+		view.observe()
+		return state.asset
+	}, func(asset *taskFilesMediaAsset) {
+		if asset == nil {
+			ui.Show(func() bool { view.observe(); return state.error == "" }, func() {
+				label("正在读取媒体…", 13, p.muted).Style(style.Padding(20))
+			}, func() {
+				s.renderTaskFilesFallback(p, view, preview, state.error)
+			})
 			return
 		}
-		if bitmap := state.asset.bitmap; bitmap != nil {
-			w, h := bitmap.Size()
-			if w > 0 && h > 0 {
-				ui.Image(c.Key("task-file-native-media"), bitmap).Width(displayWidth).Height(displayWidth * float32(h) / float32(w)).Label("任务文件媒体预览")
+		isPDF := asset.pdf != nil
+		displayWidth := func() float32 {
+			view.observe()
+			width := viewport.Get().Width
+			if width <= 0 {
+				width = 600
 			}
+			width = max(64, width-32)
+			if !isPDF && asset.bitmap != nil {
+				pixels, _ := asset.bitmap.Size()
+				width = min(width, float32(pixels))
+			}
+			return width * float32(position.zoom) / 100
 		}
+		renderPage := func() {
+			s.renderTaskFilesPDFPage(view, preview, clampInt(int(displayWidth()), 64, 2048))
+			view.publish()
+		}
+		if isPDF {
+			ui.Watch(func() int {
+				view.observe()
+				if !s.taskFilesCurrent(view) || view.preview != preview || state.loading || state.error != "" || viewport.Get().Width <= 0 {
+					return 0
+				}
+				return clampInt(int(displayWidth()), 64, 2048)
+			}, func(width, _ int) {
+				if width != 0 && width != state.width {
+					s.renderTaskFilesPDFPage(view, preview, width)
+					view.publish()
+				}
+			})
+		}
+		ui.Row().Key("task-file-media-controls").Style(style.Height(34), style.Width(style.Fill), style.Padding(0, 8),
+			style.Gap(5), style.Align(style.Center),
+		).Children(func() {
+			if isPDF {
+				miniButton(p, "task-file-pdf-prev", "chevron-left", "上一页", false).
+					Disabled(func() bool { view.observe(); return position.page <= 0 }).OnClick(func() {
+					if position.page > 0 {
+						position.page--
+						position.scroll.ScrollTo(0, 0)
+						renderPage()
+					}
+				})
+				ui.Text(func() string { view.observe(); return fmt.Sprintf("%d / %d", position.page+1, asset.info.PageCount) }).
+					Style(style.FontSize(11), style.TextColor(p.muted), style.NoWrap(true))
+				miniButton(p, "task-file-pdf-next", "chevron", "下一页", false).
+					Disabled(func() bool { view.observe(); return position.page+1 >= asset.info.PageCount }).OnClick(func() {
+					if position.page+1 < asset.info.PageCount {
+						position.page++
+						position.scroll.ScrollTo(0, 0)
+						renderPage()
+					}
+				})
+			}
+			miniButton(p, "task-file-media-out", "minus", "缩小预览", false).
+				Disabled(func() bool { view.observe(); return position.zoom <= 25 }).OnClick(func() {
+				position.zoom = max(25, position.zoom-25)
+				view.publish()
+			})
+			ui.Text(func() string { view.observe(); return fmt.Sprintf("%d%%", position.zoom) }).
+				Style(style.FontSize(11), style.TextColor(p.muted), style.NoWrap(true))
+			miniButton(p, "task-file-media-in", "plus", "放大预览", false).
+				Disabled(func() bool { view.observe(); return position.zoom >= 200 }).OnClick(func() {
+				position.zoom = min(200, position.zoom+25)
+				view.publish()
+			})
+			ui.Button("适合宽度").Key("task-file-media-fit").OnClick(func() {
+				position.zoom = 100
+				position.scroll.ScrollTo(0, 0)
+				view.publish()
+			})
+		})
+		ui.Show(func() bool { view.observe(); return state.error == "" }, func() {
+			ui.ScrollView().Key("task-file-media-scroll").TrackScroll(position.scroll).Style(style.Overflow(style.ScrollBoth),
+				style.Grow(1), style.Width(style.Fill), style.MinHeight(0), style.MinWidth(0), style.Padding(16),
+			).Children(func() {
+				ui.Show(func() bool { view.observe(); return state.loading }, func() {
+					label("正在渲染…", 12, p.muted)
+				})
+				ui.DynamicOn(func() *ui.Bitmap { view.observe(); return asset.bitmap }, func(bitmap *ui.Bitmap) {
+					if bitmap == nil {
+						return
+					}
+					width, height := bitmap.Size()
+					if width <= 0 || height <= 0 {
+						return
+					}
+					ratio := float32(height) / float32(width)
+					ui.Image(bitmap).Key("task-file-native-media").Label("任务文件媒体预览").Style(
+						style.Width(func() style.Length { return style.Px(displayWidth()) }),
+						style.Height(func() style.Length { return style.Px(displayWidth() * ratio) }),
+					)
+				})
+			})
+		}, func() {
+			s.renderTaskFilesFallback(p, view, preview, state.error)
+		})
 	})
 }

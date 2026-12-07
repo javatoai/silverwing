@@ -65,18 +65,20 @@ func TestTaskVirtualListKeyboardRevealFilterAndContextPin(t *testing.T) {
 	}
 	state := s.taskIndexBrowsingFor(false)
 	state.search = "task-00999"
+	s.refreshDesktop()
 	tester.Frame()
 	if !slices.Equal(state.visibleRows, []int{999}) || !tester.HasText(target.title) {
 		t.Fatal("filter lost the offscreen selected identity")
 	}
 	s.revealTaskInIndex(s.taskUnit.state.tasks[700])
+	s.refreshDesktop()
 	tester.Frame()
 	if state.revealTaskKey != "" || !tester.HasText(s.taskUnit.state.tasks[700].title) || state.search != "" {
 		t.Fatal("explicit reveal did not escape the filter and consume once")
 	}
-	position := state.scroll.Y
+	position := state.scroll.Y()
 	tester.Frame()
-	if state.scroll.Y != position {
+	if state.scroll.Y() != position {
 		t.Fatal("consumed reveal moved a later frame")
 	}
 }
@@ -134,6 +136,7 @@ func TestTaskIndexSearchByRequirementTitleAndNumber(t *testing.T) {
 	active := s.taskIndexBrowsingFor(false)
 	assertActiveRows := func(want ...int) {
 		t.Helper()
+		s.refreshDesktop()
 		view.Frame()
 		if !slices.Equal(active.visibleRows, want) {
 			t.Fatalf("search %q returned rows %v, want %v", active.search, active.visibleRows, want)
@@ -198,16 +201,17 @@ func TestTaskVirtualListRecreatedIDDoesNotInheritPinOrFocus(t *testing.T) {
 	tester.Key(0, ui.KeyDown)
 	oldKey := s.taskUnit.taskCatalog().keys[0]
 	oldDetail := s.taskWorkspaceDetailScroll(s.taskUnit.state.tasks[0])
-	oldDetail.Y = 123
+	oldDetail.ScrollTo(0, 123)
 	items := s.taskUnit.state.tasks
 	items[0].createdAt = "recreated"
 	s.taskUnit.replaceTasks(items, 0)
+	s.refreshDesktop()
 	tester.Frame()
 	state := s.taskIndexBrowsingFor(false)
 	if s.taskIsPinned(items[0]) || state.rowHandles[oldKey] != nil || tester.Focused(items[0].title) {
 		t.Fatal("same ID with new creation identity inherited pin/focus")
 	}
-	if detail := s.taskWorkspaceDetailScroll(items[0]); detail == oldDetail || detail.Y != 0 {
+	if detail := s.taskWorkspaceDetailScroll(items[0]); detail == oldDetail || detail.Y() != 0 {
 		t.Fatal("recreated task inherited the former task's detail position")
 	}
 }

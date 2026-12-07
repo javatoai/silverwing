@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"html"
 	"image"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	xhtml "golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -45,21 +47,25 @@ func writeBlocks(b *strings.Builder, paras []Paragraph) {
 		p := paras[i]
 		st := p.Style
 		if st.List == NoList || st.Quote {
-			closeLists(0)
+			// What is under an item goes in it, a quotation too, the lists
+			// to its depth open.
+			closeLists(min(st.Indent, len(open)))
 		}
 		align := ""
 		switch st.Align {
-		case ui.Center:
+		case AlignCenter:
 			align = ` style="text-align:center"`
-		case ui.End:
+		case AlignEnd:
 			align = ` style="text-align:right"`
 		}
 		switch {
 		case st.Quote:
 			j := i
 			var quoted []Paragraph
-			for ; j < len(paras) && paras[j].Style.Quote; j++ {
+			under := len(open)
+			for ; j < len(paras) && paras[j].Style.Quote && paras[j].Style.Indent >= under; j++ {
 				q := paras[j]
+				q.Style.Indent -= under
 				q.Style.QuoteDepth = q.Style.quoteDepth() - 1
 				q.Style.Quote = q.Style.QuoteDepth > 0
 				quoted = append(quoted, q)
@@ -98,18 +104,31 @@ func writeBlocks(b *strings.Builder, paras []Paragraph) {
 					b.WriteString(`<input type="checkbox" disabled> `)
 				}
 			}
+			if len(p.Runs) == 0 {
+				// An empty item has a line of its own, before a list or
+				// a block under it too.
+				b.WriteString("<br>")
+			}
 			writeRuns(b, p.Runs)
 		case st.CodeBlock:
 			b.WriteString("<pre><code>")
+			empty := false
 			for ; i < len(paras) && paras[i].Style.CodeBlock; i++ {
+				empty = true
 				for _, r := range paras[i].Runs {
 					b.WriteString(html.EscapeString(r.Text))
+					empty = empty && r.Text == ""
 				}
 				if i+1 < len(paras) && paras[i+1].Style.CodeBlock {
 					b.WriteByte('\n')
 				}
 			}
 			i--
+			// A last line that is empty shows only with a line break
+			// after it.
+			if empty {
+				b.WriteByte('\n')
+			}
 			b.WriteString("</code></pre>")
 		default:
 			tag := blockTag(st)
@@ -117,7 +136,14 @@ func writeBlocks(b *strings.Builder, paras []Paragraph) {
 			if len(p.Runs) == 0 {
 				b.WriteString("<br>")
 			}
-			writeRuns(b, p.Runs)
+			runs := p.Runs
+			if st.Row == HeaderRow {
+				// A header row goes as bold text, as the editor read it
+				// before it had rows, so what's pasted elsewhere looks
+				// as it did.
+				runs = boldRuns(runs)
+			}
+			writeRuns(b, runs)
 			b.WriteString("</" + tag + ">")
 		}
 	}
@@ -254,7 +280,7 @@ func writeRun(b *strings.Builder, r Run) {
 }
 
 // cssColor returns c as CSS.
-func cssColor(c ui.Color) string {
+func cssColor(c style.Color) string {
 	if c.A == 255 {
 		return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
 	}
@@ -270,10 +296,10 @@ func cssFamily(f string) string {
 }
 
 // parseCSSColor reads a CSS color: #rgb, #rrggbb, rgb() and rgba().
-func parseCSSColor(s string) (ui.Color, bool) {
+func parseCSSColor(s string) (style.Color, bool) {
 	s = strings.TrimSpace(strings.ToLower(s))
 	if s == "" || s == "transparent" || s == "inherit" || s == "initial" {
-		return ui.Color{}, false
+		return style.Color{}, false
 	}
 	if strings.HasPrefix(s, "#") {
 		h := s[1:]
@@ -281,16 +307,16 @@ func parseCSSColor(s string) (ui.Color, bool) {
 			h = string([]byte{h[0], h[0], h[1], h[1], h[2], h[2]})
 		}
 		if len(h) != 6 && len(h) != 8 {
-			return ui.Color{}, false
+			return style.Color{}, false
 		}
 		v, err := strconv.ParseUint(h, 16, 32)
 		if err != nil {
-			return ui.Color{}, false
+			return style.Color{}, false
 		}
 		if len(h) == 8 {
-			return ui.Color{R: uint8(v >> 24), G: uint8(v >> 16), B: uint8(v >> 8), A: uint8(v)}, true
+			return style.Color{R: uint8(v >> 24), G: uint8(v >> 16), B: uint8(v >> 8), A: uint8(v)}, true
 		}
-		return ui.RGB(uint8(v>>16), uint8(v>>8), uint8(v)), true
+		return style.RGB(uint8(v>>16), uint8(v>>8), uint8(v)), true
 	}
 	if inner, ok := strings.CutPrefix(s, "rgba("); ok {
 		s = "rgb(" + inner
@@ -299,14 +325,14 @@ func parseCSSColor(s string) (ui.Color, bool) {
 		inner = strings.TrimSuffix(inner, ")")
 		parts := strings.FieldsFunc(inner, func(r rune) bool { return r == ',' || r == ' ' || r == '/' })
 		if len(parts) < 3 {
-			return ui.Color{}, false
+			return style.Color{}, false
 		}
 		var c [4]float64
 		c[3] = 1
 		for i, p := range parts[:min(len(parts), 4)] {
 			f, err := strconv.ParseFloat(strings.TrimSuffix(p, "%"), 64)
 			if err != nil {
-				return ui.Color{}, false
+				return style.Color{}, false
 			}
 			if strings.HasSuffix(p, "%") {
 				f = f / 100 * 255
@@ -317,11 +343,11 @@ func parseCSSColor(s string) (ui.Color, bool) {
 			c[i] = f
 		}
 		if c[3] <= 0 {
-			return ui.Color{}, false
+			return style.Color{}, false
 		}
-		return ui.RGBA(uint8(min(c[0], 255)), uint8(min(c[1], 255)), uint8(min(c[2], 255)), float32(min(c[3], 1))), true
+		return style.RGBA(uint8(min(c[0], 255)), uint8(min(c[1], 255)), uint8(min(c[2], 255)), float32(min(c[3], 1))), true
 	}
-	return ui.Color{}, false
+	return style.Color{}, false
 }
 
 // htmlBuilder builds a Text from the nodes of an HTML document.
@@ -332,10 +358,22 @@ type htmlBuilder struct {
 	started bool
 	// space is set after whitespace, which collapses into one space.
 	space bool
+	// br is set after a <br>, until the next flush: a <br> that is the
+	// last of a block starts no line, as browsers show it.
+	br bool
 	// lists are the lists open: their kinds.
 	lists []ListKind
+	// items are the list items open, innermost last: their depth in the
+	// lists, and whether their first paragraph has ended, after which
+	// what they hold is under them.
+	items []openItem
 	style ParagraphStyle
 	pre   int
+}
+
+type openItem struct {
+	depth int
+	done  bool
 }
 
 // ParseHTML returns the attributed text of an HTML document or fragment,
@@ -355,9 +393,15 @@ func ParseHTML(s string) Text {
 	if len(b.paras) == 0 {
 		return Text{}
 	}
-	// Leading and trailing empty paragraphs are the document's margins.
+	// Leading and trailing empty paragraphs are the document's margins,
+	// but for the lines of a block of code and the items of a list, as
+	// Markdown keeps them.
 	paras := b.paras
-	for len(paras) > 1 && len(paras[len(paras)-1].Runs) == 0 {
+	for len(paras) > 1 {
+		last := paras[len(paras)-1]
+		if len(last.Runs) > 0 || last.Style.CodeBlock || last.Style.List != NoList {
+			break
+		}
 		paras = paras[:len(paras)-1]
 	}
 	return TextOf(paras...)
@@ -365,6 +409,7 @@ func ParseHTML(s string) Text {
 
 // flush ends the paragraph being built.
 func (b *htmlBuilder) flush() {
+	b.br = false
 	if !b.started {
 		return
 	}
@@ -378,12 +423,27 @@ func (b *htmlBuilder) flush() {
 	}
 	b.paras = append(b.paras, p)
 	b.cur, b.started, b.space = Paragraph{}, false, true
+	b.firstDone()
+}
+
+// firstDone ends the first paragraph of the innermost item, if it is in
+// the innermost list: what the item holds after it is under it.
+func (b *htmlBuilder) firstDone() {
+	if n := len(b.items); n > 0 && b.items[n-1].depth == len(b.lists) {
+		b.items[n-1].done = true
+	}
 }
 
 // begin starts a paragraph of style, unless one is being built.
 func (b *htmlBuilder) begin() {
 	if !b.started {
-		b.cur = Paragraph{Style: b.style}
+		st := b.style
+		if n := len(b.items); n > 0 && b.items[n-1].done && b.items[n-1].depth == len(b.lists) {
+			// After an item's first paragraph, what it holds is under it,
+			// as Markdown reads it.
+			st.List, st.Checked, st.Indent = NoList, false, len(b.lists)
+		}
+		b.cur = Paragraph{Style: st}
 		b.started = true
 	}
 }
@@ -453,6 +513,7 @@ func (b *htmlBuilder) node(n *xhtml.Node, a Attributes) {
 	case atom.Br:
 		b.begin()
 		b.flush()
+		b.br = true
 		return
 	case atom.Img:
 		src, alt := attr(n, "src"), attr(n, "alt")
@@ -499,6 +560,9 @@ func (b *htmlBuilder) node(n *xhtml.Node, a Attributes) {
 		a.Link = safeLink(attr(n, "href"))
 	case atom.Ul, atom.Ol:
 		b.flush()
+		// A list first in an item, which has no line of its own, ends its
+		// first paragraph too.
+		b.firstDone()
 		kind := Bullets
 		if n.DataAtom == atom.Ol {
 			kind = Numbers
@@ -519,6 +583,8 @@ func (b *htmlBuilder) node(n *xhtml.Node, a Attributes) {
 		}
 		b.style = ParagraphStyle{List: kind, Indent: max(len(b.lists)-1, 0), Align: saved.Align, Quote: saved.Quote, QuoteDepth: saved.QuoteDepth}
 		block = true
+		b.items = append(b.items, openItem{depth: len(b.lists)})
+		defer func() { b.items = b.items[:len(b.items)-1] }()
 	case atom.P, atom.Div, atom.Section, atom.Article, atom.Header, atom.Footer, atom.Main, atom.Aside, atom.Nav,
 		atom.Figure, atom.Figcaption, atom.Tr, atom.Dt, atom.Dd, atom.Address, atom.Center:
 		b.flush()
@@ -549,17 +615,22 @@ func (b *htmlBuilder) node(n *xhtml.Node, a Attributes) {
 	if block {
 		switch strings.ToLower(attr(n, "align")) {
 		case "center":
-			b.style.Align = ui.Center
+			b.style.Align = AlignCenter
 		case "right":
-			b.style.Align = ui.End
+			b.style.Align = AlignEnd
 		}
 	}
+	paras := len(b.paras)
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		b.node(c, a)
 	}
 	if block {
-		if n.DataAtom == atom.P && !b.started && b.pre == 0 {
-			// An empty paragraph shows as one.
+		if n.DataAtom == atom.P && !b.started && !b.br && b.pre == 0 {
+			// An empty paragraph shows as one; <p><br></p> as one too.
+			b.begin()
+		}
+		if n.DataAtom == atom.Li && !b.started && len(b.paras) == paras {
+			// An empty item too, but not one holding only a list.
 			b.begin()
 		}
 		b.flush()
@@ -607,11 +678,11 @@ func applyCSS(style string, a Attributes, ps *ParagraphStyle, block bool) Attrib
 			if block {
 				switch value {
 				case "center":
-					ps.Align = ui.Center
+					ps.Align = AlignCenter
 				case "right", "end":
-					ps.Align = ui.End
+					ps.Align = AlignEnd
 				case "left", "start", "justify":
-					ps.Align = ui.Start
+					ps.Align = AlignStart
 				}
 			}
 		}
@@ -632,4 +703,15 @@ func hasAttr(n *xhtml.Node, key string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// boldRuns returns runs bold where they have no weight of their own.
+func boldRuns(runs []Run) []Run {
+	out := slices.Clone(runs)
+	for k := range out {
+		if out[k].Attributes.Weight == 0 {
+			out[k].Attributes.Weight = 700
+		}
+	}
+	return out
 }

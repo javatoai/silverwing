@@ -148,7 +148,7 @@ func (s *app) requestTaskCreationAINamingJob(force bool) {
 			return
 		}
 		updated := make(chan struct{})
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			defer close(updated)
 			s.finishTaskCreationAINaming(request, result, err)
 		})

@@ -2,11 +2,13 @@ package desktop
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	codeeditor "github.com/egoist/mygo/ui/editor"
 )
@@ -27,19 +29,21 @@ type documentFindHit struct {
 }
 
 type documentFindState struct {
-	focus    ui.Handle
+	focus    *ui.TextInputElement
 	viewport ui.Rect
+	changes  *ui.Signal[uint64]
 
 	nativePreview *nativeCodePreviewState
 
-	identity   string
-	query      string
-	blocks     []documentFindBlock
-	hits       []documentFindHit
-	active     int
-	truncated  bool
-	navigation uint64
-	lastReveal uint64
+	identity        string
+	query           string
+	blocks          []documentFindBlock
+	hits            []documentFindHit
+	active          int
+	truncated       bool
+	navigation      uint64
+	lastReveal      uint64
+	lastBlockReveal uint64
 
 	previewPath   string
 	previewKind   string
@@ -58,7 +62,46 @@ type documentFindState struct {
 type documentSyntaxSpan struct {
 	start int
 	end   int
-	color ui.Color
+	color style.Color
+}
+
+func (f *documentFindState) revision() uint64 {
+	if f == nil {
+		return 0
+	}
+	if f.changes == nil {
+		f.changes = ui.NewSignal(f.navigation)
+	}
+	return f.changes.Get()
+}
+
+func (f *documentFindState) navigate() {
+	f.setNavigation(f.navigation + 1)
+}
+
+func (f *documentFindState) setNavigation(revision uint64) {
+	f.navigation = revision
+	if f.changes != nil {
+		f.changes.Set(revision)
+	}
+}
+
+func (f *documentFindState) focusField() {
+	if input := f.focus; input != nil && input.Element.Valid() {
+		input.Element.Focus()
+		input.SetTextSelection(0, math.MaxInt)
+	}
+}
+
+func (f *documentFindState) bindField(input *ui.TextInputElement) {
+	f.focus = input
+	input.SetTextSelection(0, math.MaxInt)
+	input.Element.AutoFocus()
+	ui.OnCleanup(func() {
+		if f.focus == input {
+			f.focus = nil
+		}
+	})
 }
 
 func (s *app) ensureDocumentFindState() *documentFindState {
@@ -82,7 +125,7 @@ func (f *documentFindState) set(identity, query string, blocks []documentFindBlo
 	if f.active >= len(f.hits) {
 		f.active = maxInt(len(f.hits)-1, 0)
 	}
-	f.navigation++
+	f.navigate()
 }
 
 func sameDocumentFindBlocks(left, right []documentFindBlock) bool {
@@ -154,7 +197,7 @@ func (f *documentFindState) move(delta int) {
 		return
 	}
 	f.active = int((int64(f.active) + int64(delta) + int64(len(f.hits))) % int64(len(f.hits)))
-	f.navigation++
+	f.navigate()
 }
 
 func (f *documentFindState) close() {
@@ -165,7 +208,7 @@ func (f *documentFindState) close() {
 	f.hits = nil
 	f.active = 0
 	f.truncated = false
-	f.navigation++
+	f.navigate()
 }
 
 func (f *documentFindState) block(key string) (documentFindBlock, bool) {
@@ -221,14 +264,15 @@ func (f *documentFindState) targetScroll() (float32, bool) {
 	return block.scrollY + float32(line)*block.lineSize, true
 }
 
-func (f *documentFindState) spans(key, text string, baseOffset int, baseColor ui.Color, syntax []documentSyntaxSpan) []ui.Span {
+func (f *documentFindState) spans(key, text string, baseOffset int, baseColor style.Color, syntax []documentSyntaxSpan) []ui.Span {
+	f.revision()
 	if text == "" {
 		return nil
 	}
 	type paintRange struct {
 		start, end int
-		color      ui.Color
-		background ui.Color
+		color      style.Color
+		background style.Color
 	}
 	var paints []paintRange
 	for _, token := range syntax {
@@ -238,7 +282,6 @@ func (f *documentFindState) spans(key, text string, baseOffset int, baseColor ui
 		}
 	}
 	active, hasActive := f.activeInBlock(key)
-	darkText := baseColor.R > 140 && baseColor.G > 140 && baseColor.B > 140
 	for _, hit := range f.hits {
 		if hit.block != key {
 			continue
@@ -247,20 +290,14 @@ func (f *documentFindState) spans(key, text string, baseOffset int, baseColor ui
 		if end <= start {
 			continue
 		}
-		background := ui.Hex("#C9D7FF")
-		if darkText {
-			background = ui.Hex("#344A67")
-		}
+		background := style.LightDark(style.Hex("#C9D7FF"), style.Hex("#344A67"))
 		if hasActive && hit == active {
-			background = ui.Hex("#92AFFF")
-			if darkText {
-				background = ui.Hex("#526F9C")
-			}
+			background = style.LightDark(style.Hex("#92AFFF"), style.Hex("#526F9C"))
 		}
 		paints = append(paints, paintRange{start: start - baseOffset, end: end - baseOffset, background: background})
 	}
 	if len(paints) == 0 {
-		return []ui.Span{{Text: text, Color: baseColor}}
+		return []ui.Span{{Text: text, Style: style.TextColor(baseColor)}}
 	}
 	boundaries := []int{0, len(text)}
 	for _, paint := range paints {
@@ -275,30 +312,30 @@ func (f *documentFindState) spans(key, text string, baseOffset int, baseColor ui
 		if start < 0 || end > len(text) || end <= start || !utf8.RuneStart(text[start]) || end < len(text) && !utf8.RuneStart(text[end]) {
 			continue
 		}
-		span := ui.Span{Text: text[start:end], Color: baseColor}
+		foreground, background := baseColor, style.Color{}
 		for _, paint := range paints {
 			if paint.start <= start && end <= paint.end {
-				if paint.color.A != 0 {
-					span.Color = paint.color
+				if paint.color.IsSet() {
+					foreground = paint.color
 				}
-				if paint.background.A != 0 {
-					span.Background = paint.background
+				if paint.background.IsSet() {
+					background = paint.background
 				}
 			}
 		}
-		if len(spans) > 0 && spans[len(spans)-1].Color == span.Color && spans[len(spans)-1].Background == span.Background {
-			spans[len(spans)-1].Text += span.Text
-		} else {
-			spans = append(spans, span)
+		attrs := style.TextColor(foreground)
+		if background.IsSet() {
+			attrs = style.Of(attrs, style.Background(background))
 		}
+		spans = append(spans, ui.Span{Text: text[start:end], Style: attrs})
 	}
 	if len(spans) == 0 {
-		return []ui.Span{{Text: text, Color: baseColor}}
+		return []ui.Span{{Text: text, Style: style.TextColor(baseColor)}}
 	}
 	return spans
 }
 
-func (s *app) openDocumentFind(c *ui.Context) {
+func (s *app) openDocumentFind() {
 	if s.materialsUnit.state.documentPath == "" {
 		return
 	}
@@ -311,8 +348,9 @@ func (s *app) openDocumentFind(c *ui.Context) {
 	}
 	f := s.ensureDocumentFindState()
 	s.materialsUnit.state.documentFindOpen = true
-	f.navigation++
-	f.focus.SelectAll(c)
+	f.navigate()
+	f.focusField()
+	s.refreshDesktop()
 }
 
 func (s *app) closeDocumentFind() {
@@ -322,9 +360,9 @@ func (s *app) closeDocumentFind() {
 	s.materialsUnit.state.documentFindOpen = false
 	s.materialsUnit.state.documentSearch = ""
 	if f := s.materialsUnit.state.documentFind; f != nil {
-		f.focus.CancelFocus()
 		f.close()
 	}
+	s.refreshDesktop()
 }
 
 func (s *app) moveDocumentFind(delta int) {
@@ -341,6 +379,7 @@ func (s *app) moveDocumentFind(delta int) {
 	}
 	if pdf := s.currentPDFDocumentFind(); pdf != nil {
 		s.movePDFDocumentFind(pdf, delta)
+		s.refreshDesktop()
 		return
 	}
 	f := s.ensureDocumentFindState()
@@ -354,12 +393,13 @@ func (s *app) applyDocumentFindNavigation(scrollID string) {
 	}
 	if offset, ok := f.targetScroll(); ok {
 		if scroll := s.readingScrollState(scrollID); scroll != nil {
-			scroll.Y = maxFloat32(offset, 0)
+			scroll.ScrollTo(scroll.X(), maxFloat32(offset, 0))
 		}
 	}
 }
 
 func documentFindStatus(f *documentFindState) string {
+	f.revision()
 	if f == nil {
 		return "0 / 0"
 	}

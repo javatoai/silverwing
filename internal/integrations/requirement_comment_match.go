@@ -17,6 +17,10 @@ const commentPublishTimeout = 45 * time.Second
 // Matching never rewrites a draft or a remote comment. Only the exact uploaded
 // image nodes may differ; everything around them remains source-sensitive.
 func matchPublishedComment(d *domain.RequirementCommentDraft, comments []domain.RequirementComment) (domain.RequirementComment, string) {
+	return matchPublishedCommentWithEarlyTolerance(d, comments, 0)
+}
+
+func matchPublishedCommentWithEarlyTolerance(d *domain.RequirementCommentDraft, comments []domain.RequirementComment, earlyTolerance time.Duration) (domain.RequirementComment, string) {
 	if d == nil || d.Attempt == nil {
 		return domain.RequirementComment{}, "缺少本次发布记录，请保留草稿并核对原需求。"
 	}
@@ -63,7 +67,7 @@ func matchPublishedComment(d *domain.RequirementCommentDraft, comments []domain.
 			if c.ID != d.Attempt.CommentID {
 				continue
 			}
-		} else if !commentCreatedInPublishWindow(d.Attempt.StartedAt, c.CreatedAt) {
+		} else if !commentCreatedInPublishWindow(d.Attempt.StartedAt, c.CreatedAt, earlyTolerance) {
 			reason = "新增评论的创建时间无法确认属于本次发布，请核对原需求。"
 			continue
 		}
@@ -112,7 +116,7 @@ func matchPublishedComment(d *domain.RequirementCommentDraft, comments []domain.
 	return domain.RequirementComment{}, reason
 }
 
-func commentCreatedInPublishWindow(started, created string) bool {
+func commentCreatedInPublishWindow(started, created string, earlyTolerance time.Duration) bool {
 	start, err := time.Parse(time.RFC3339Nano, started)
 	if err != nil {
 		return false
@@ -128,7 +132,7 @@ func commentCreatedInPublishWindow(started, created string) bool {
 		return false
 	}
 	stamp = stamp.Truncate(time.Second)
-	return !stamp.Before(start.Truncate(time.Second)) && !stamp.After(start.Add(commentPublishTimeout).Truncate(time.Second))
+	return !stamp.Before(start.Truncate(time.Second).Add(-earlyTolerance)) && !stamp.After(start.Add(commentPublishTimeout).Truncate(time.Second))
 }
 
 func commentUploadURLMatches(raw string, receipt domain.CommentUpload) bool {

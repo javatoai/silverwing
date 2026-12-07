@@ -1,46 +1,47 @@
 package desktop
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
-// The diagnostic scrolls inside this height; retry never shares its scroll.
-// Picker chrome reserves this same height plus its inter-child gap.
+// The diagnostic scrolls separately from the retry button.
 const workspaceHistoryPageErrorHeight float32 = 64
 
 type workspaceHistoryDiagnosticState struct {
 	message string
-	// Done can build both the closing picker and the page banner in one
-	// frame. Each presentation therefore owns its own scroll handle.
 	scrolls map[string]*ui.ScrollState
 }
 
-func (s *app) renderWorkspaceHistoryPageError(c *ui.Context, p palette, state *workspaceHistoryState, key string) {
-	diagnostic := &state.HistoryPageDiagnostic
-	if diagnostic.message != state.HistoryPageError {
-		diagnostic.message = state.HistoryPageError
-		diagnostic.scrolls = nil
-	}
-	if state.HistoryPageError == "" {
-		return
-	}
-	if diagnostic.scrolls == nil {
-		diagnostic.scrolls = make(map[string]*ui.ScrollState)
-	}
-	scroll := diagnostic.scrolls[key]
-	if scroll == nil {
-		scroll = &ui.ScrollState{}
-		diagnostic.scrolls[key] = scroll
-	}
-	ui.Row(c).FillWidth().MinWidth(0).Height(workspaceHistoryPageErrorHeight).Shrink(0).
-		Gap(8).Padding(8, 10).Radius(8).Background(p.amberBg).AlignItems(ui.Center).Clip().Children(func() {
-		ui.Scroll(c.Key(key + "-history-diagnostic")).Grow(1).MinWidth(0).
-			Height(workspaceHistoryPageErrorHeight - 16).TrackScroll(scroll).
-			Label("提交历史错误详情").Children(func() {
-			label(c, "提交历史读取失败："+state.HistoryPageError, 11, p.danger).FillWidth().MinWidth(0).Wrap().Selectable()
-		})
-		ui.Row(c).Shrink(0).AlignItems(ui.Center).Children(func() {
-			if action(c, key+"-history-retry", "refresh", "重试提交历史", p, state.HistoryLoading) {
-				s.retryWorkspaceHistoryPage(state)
-			}
+func (s *app) renderWorkspaceHistoryPageError(p palette, state *workspaceHistoryState, key string) {
+	changes := state.historyChanges()
+	ui.DynamicOn(func() string { changes.Get(); return state.HistoryPageError }, func(message string) {
+		diagnostic := &state.HistoryPageDiagnostic
+		if diagnostic.message != message {
+			diagnostic.message = message
+			diagnostic.scrolls = nil
+		}
+		if message == "" {
+			return
+		}
+		if diagnostic.scrolls == nil {
+			diagnostic.scrolls = make(map[string]*ui.ScrollState)
+		}
+		scroll := diagnostic.scrolls[key]
+		if scroll == nil {
+			scroll = ui.NewScrollState()
+			diagnostic.scrolls[key] = scroll
+		}
+		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Height(workspaceHistoryPageErrorHeight), style.NoShrink(true), style.Gap(8), style.Padding(8, 10), style.Radius(8), style.Background(p.amberBg), style.Align(style.Center), style.Overflow(style.Clip)).Children(func() {
+			ui.ScrollView().Key(key+"-history-diagnostic").Style(style.Grow(1), style.MinWidth(0), style.Height(workspaceHistoryPageErrorHeight-16)).TrackScroll(scroll).
+				Label("提交历史错误详情").Children(func() {
+				label("提交历史读取失败："+message, 11, p.danger).Style(style.Width(style.Fill), style.MinWidth(0), style.Wrap(true)).Selectable()
+			})
+			ui.Row().Style(style.NoShrink(true), style.Align(style.Center)).Children(func() {
+				action(key+"-history-retry", "refresh", "重试提交历史", p, false).
+					Disabled(func() bool { changes.Get(); return state.HistoryLoading }).
+					OnClick(func() { s.retryWorkspaceHistoryPage(state) })
+			})
 		})
 	})
 }

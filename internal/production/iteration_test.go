@@ -18,7 +18,7 @@ func TestProductionInspectionUsesRemoteNamesWithoutFetchingUnrelatedTags(t *test
 	git := &observedGit{Git: f.git}
 	f.s.Git = git
 	p, err := f.s.Inspect(context.Background(), f.selection)
-	if err != nil || p.ProductionTag != "2.3.43.1" || p.ProductionSHA != f.base {
+	if err != nil || p.SoleRemote != "origin" || p.ProductionTag != "2.3.43.1" || p.ProductionSHA != f.base {
 		t.Fatalf("could not resolve automatic production Tag: %+v / %v", p, err)
 	}
 	if strings.Join(p.Tags, ",") != "2.3.43,2.3.43.1,2.3.44.2,9.0.0" || p.SuggestedVersion != "2.3.45" {

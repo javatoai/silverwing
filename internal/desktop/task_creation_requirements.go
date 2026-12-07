@@ -227,7 +227,7 @@ func (s *app) startTaskCreationRequirementCandidates(form *taskCreationState, st
 			return
 		}
 		updated := make(chan struct{})
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			defer close(updated)
 			s.finishTaskCreationRequirementCandidates(request, result, err)
 		})
@@ -445,7 +445,7 @@ func (s *app) startTaskCreationRequirementRead(form *taskCreationState, state *t
 			return
 		}
 		updated := make(chan struct{})
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			defer close(updated)
 			s.finishTaskCreationRequirementRead(request, result, err)
 		})

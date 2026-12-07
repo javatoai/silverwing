@@ -77,14 +77,19 @@ func TestRequirementNamingPreparationStaysSilentAndDoesNotRestartOnRender(t *tes
 			case <-time.After(time.Second):
 				t.Fatal("background did not start")
 			}
-			tt := ui.NewTester(func(c *ui.Context) {
+			tt := ui.NewTester(func() {
 				s.observeRequirementNamingPreparation()
-				s.requirementList(c, setTheme(c, false), true)
+				p := setTheme(false)
+				s.requirementList(p, true)
+				s.renderRequirementNamingPreparation(p)
 			}, 480, 400)
 			assertQuiet := func() {
 				t.Helper()
 				for _, text := range tt.Texts() {
-					for _, bad := range []string{"预热", "命名已准备", "fixture background failure", "缓存命名"} {
+					if text == "查看 AI 命名预热状态" {
+						continue
+					}
+					for _, bad := range []string{"预热", "已准备", "fixture background failure", "缓存命名"} {
 						if strings.Contains(text, bad) {
 							t.Fatalf("background UI leaked %q", text)
 						}
@@ -107,7 +112,7 @@ func TestRequirementNamingPreparationStaysSilentAndDoesNotRestartOnRender(t *tes
 				time.Sleep(time.Millisecond)
 			}
 			snapshot := s.requirementUnit.state.requirementNaming.queue.snapshot()
-			if snapshot.Running || (!fail && snapshot.Completed != 1) || (fail && len(snapshot.Failures) != 1) {
+			if snapshot.Running || (!fail && snapshot.Completed != 1) || (fail && snapshot.Failed != 1) {
 				t.Fatalf("fake outcome %+v", snapshot)
 			}
 			for i := 0; i < 6; i++ {

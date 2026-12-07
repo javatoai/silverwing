@@ -12,7 +12,15 @@ func TestFullReviewWheelZoomRetainsLegacyMotion(t *testing.T) {
 		for _, vertical := range []bool{false, true} {
 			for _, control := range []bool{false, true} {
 				base := platform.SurfaceEvent{X: 23, Y: 47, Mods: platform.ModCtrl}
-				ev := pointerWheelEvent(base, vertical, delta, 7, control)
+				message := uint32(wmMouseHWheel)
+				if vertical {
+					message = wmMouseWheel
+				}
+				wp := uintptr(uint16(int16(delta))) << 16
+				if control {
+					wp |= 0x0008 // MK_CONTROL
+				}
+				ev := pointerWheelEvent(base, message, wp, 7)
 				zoom := vertical && int(delta)%120 != 0 && control
 				wantKind := platform.PointerScroll
 				if zoom {
@@ -38,7 +46,7 @@ func TestFullReviewWheelZoomRetainsLegacyMotion(t *testing.T) {
 		}
 	}
 	// Native MK_CONTROL can describe a gesture while the physical key is up.
-	ev := pointerWheelEvent(platform.SurfaceEvent{}, true, 30, 3, true)
+	ev := pointerWheelEvent(platform.SurfaceEvent{}, wmMouseWheel, uintptr(30)<<16|0x0008, 3)
 	if ev.Kind != platform.PointerZoom || ev.Mods != 0 || ev.DY != -24.75 {
 		t.Fatal("gesture invented physical modifiers or lost fallback")
 	}

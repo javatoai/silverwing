@@ -6,6 +6,7 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -28,13 +29,13 @@ func (s *app) tagWorkspaceCanBuild(t task, w application.Workspace) bool {
 	return strings.EqualFold(w.State, "READY") || strings.EqualFold(w.State, "READY_WITH_WARNINGS")
 }
 
-func workspaceTagActionLabel(w application.Workspace) string {
+func (s *app) workspaceTagActionLabel(w application.Workspace) string {
 	if w.Record.TagMode == domain.TagBuildCurrentBranch {
-		return "构建测试Tag · 当前分支 " + w.Record.Branch
+		return "构建测试Tag · 当前分支 " + s.workspaceDisplayBranch(w, w.Record.Branch)
 	}
 	target := "未设置"
 	if w.Record.TagTargetRef != nil && strings.TrimSpace(*w.Record.TagTargetRef) != "" {
-		target = *w.Record.TagTargetRef
+		target = s.workspaceDisplayBranch(w, *w.Record.TagTargetRef)
 	}
 	return "构建测试Tag · 目标 " + target
 }
@@ -46,6 +47,7 @@ func (s *app) beginWorkspaceTagBuild(t task, w application.Workspace) {
 	current := s.taskUnit.currentTask()
 	if current.id != t.id || current.path != t.path || current.createdAt != t.createdAt || !tagBuildWorkspaceCurrent(current, w) {
 		s.lastError = "任务工作区已变化，请刷新后重新构建。"
+		s.refreshDesktop()
 		return
 	}
 	s.act("tag.build", t.id, w.ServiceID, w.ModuleID, w.Path, "", nil)
@@ -92,6 +94,7 @@ func (s *app) openTagBuildBatch(t task) {
 		Home: s.snapshot.Home, TaskRoot: s.configString("taskRoot"),
 		Workspaces: workspaces, Selected: make(map[string]bool),
 	}
+	s.refreshDesktop()
 }
 
 func tagBuildWorkspaceKey(w application.Workspace) string { return w.ServiceID + ":" + w.ModuleID }
@@ -129,6 +132,7 @@ func (s *app) tagBuildIdentityCurrent(state *tagBuildViewState) bool {
 }
 
 func (s *app) submitTagBuildBatch() {
+	defer s.refreshDesktop()
 	state := s.releaseUnit.state.tagBuild
 	if state == nil || !state.Open || s.tagBuildSelectedBusy(state) {
 		return
@@ -155,83 +159,108 @@ func (s *app) submitTagBuildBatch() {
 	}
 }
 
-func (s *app) renderTagBuildDialog(c *ui.Context, p palette) {
+func (s *app) renderTagBuildDialog(p palette) {
 	state := s.releaseUnit.state.tagBuild
 	if state == nil || !state.Open {
 		return
 	}
-	if !s.tagBuildIdentityCurrent(state) {
-		state.Error = "任务工作区或测试目标已变化，请关闭后重新选择。"
+	size := ui.Current().Size()
+	changes := s.desktopState().changes
+	open := ui.NewSignal(true)
+	ui.Watch(open.Get, func(show, _ bool) {
+		if !show && s.releaseUnit.state.tagBuild == state {
+			state.Open = false
+			s.releaseUnit.state.tagBuild = nil
+			s.refreshDesktop()
+		}
+	})
+	message := func() string {
+		changes.Get()
+		if !s.tagBuildIdentityCurrent(state) {
+			return "任务工作区或测试目标已变化，请关闭后重新选择。"
+		}
+		return state.Error
 	}
-	ui.DialogBase(c.Key("tag-build-batch-dialog"), &state.Open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.34))
-		w, h := c.Size()
-		panel.Width(max(320, min(680, w-48))).MaxHeight(max(260, min(650, h-48))).Padding(18).Gap(12).
-			Background(p.surface).Border(1, p.line).Radius(14)
-		panel.Children(func() {
-			label(c, "批量测试Tag", 18, p.text).FontWeight(600)
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				label(c, "选择要构建的服务模块", 12, p.muted).Grow(1)
-				ui.Row(c).Gap(8).Children(func() {
-					if action(c, "tag-build-select-all", "", "全选", p, false) {
-						for _, w := range state.Workspaces {
-							if !s.tagWorkspaceBusy(s.taskUnit.currentTask(), w) {
-								state.Selected[tagBuildWorkspaceKey(w)] = true
+	selected := make(map[string]*ui.Signal[bool], len(state.Workspaces))
+	for _, workspace := range state.Workspaces {
+		key := tagBuildWorkspaceKey(workspace)
+		selected[key] = ui.NewSignal(state.Selected[key])
+	}
+	setSelected := func(key string, value bool) {
+		selected[key].Set(value)
+		if value {
+			state.Selected[key] = true
+		} else {
+			delete(state.Selected, key)
+		}
+	}
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.34)))
+		panel.Key("tag-build-batch-dialog").Style(
+			style.Width(func() float32 { return max(320, min(680, size.Get().Width-48)) }),
+			style.MaxHeight(func() float32 { return max(260, min(650, size.Get().Height-48)) }),
+			style.Padding(18), style.Gap(12), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(14),
+		).Children(func() {
+			label("批量测试Tag", 18, p.text).Style(style.FontWeight(600))
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+				label("选择要构建的服务模块", 12, p.muted).Style(style.Grow(1))
+				ui.Row().Style(style.Gap(8)).Children(func() {
+					action("tag-build-select-all", "", "全选", p, false).OnClick(func() {
+						t := s.taskUnit.currentTask()
+						for _, workspace := range state.Workspaces {
+							if !s.tagWorkspaceBusy(t, workspace) {
+								setSelected(tagBuildWorkspaceKey(workspace), true)
 							}
 						}
-					}
-					if action(c, "tag-build-select-none", "", "全不选", p, false) {
-						state.Selected = make(map[string]bool)
-					}
+						s.refreshDesktop()
+					})
+					action("tag-build-select-none", "", "全不选", p, false).OnClick(func() {
+						for key := range selected {
+							setSelected(key, false)
+						}
+						s.refreshDesktop()
+					})
 				})
 			})
-			ui.Scroll(c).FillWidth().MinHeight(120).MaxHeight(420).Gap(6).Children(func() {
-				for _, workspace := range state.Workspaces {
-					item := workspace
-					key := tagBuildWorkspaceKey(item)
-					selected := state.Selected[key]
-					name := firstNonEmpty(item.Record.ModuleName, item.Record.ServiceName, item.Name)
-					// One native checkbox owns the entire row, including its box,
-					// text and padding, so a pointer gesture only toggles once.
-					row := ui.Checkbox(c.Key("tag-build-row-"+key), &selected, "").FillWidth().Padding(8).Gap(10).AlignItems(ui.Center).
-						Background(p.soft).Radius(8).Label("选择构建 " + name).Disabled(s.tagWorkspaceBusy(s.taskUnit.currentTask(), item)).OnChange(func() {
-						if selected {
-							state.Selected[key] = true
-						} else {
-							delete(state.Selected, key)
-						}
-					})
-					if selected {
-						row.Background(p.selected)
-					} else if row.Hovered() && !s.tagWorkspaceBusy(s.taskUnit.currentTask(), item) {
-						row.Background(p.line)
-					}
-					row.Children(func() {
-						ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-							label(c, name, 13, p.text).FontWeight(600).Wrap()
-							label(c, firstNonEmpty(item.Record.ServiceName, item.Name)+" · "+item.Record.Branch, 11, p.muted).Wrap()
-							label(c, workspaceTagActionLabel(item), 11, p.muted).Wrap()
+			ui.ScrollView().Style(style.Width(style.Fill), style.MinHeight(120), style.MaxHeight(420), style.Gap(6)).Children(func() {
+				ui.For(func() []application.Workspace {
+					changes.Get()
+					return state.Workspaces
+				}, tagBuildWorkspaceKey, func(workspace application.Workspace) {
+					key := tagBuildWorkspaceKey(workspace)
+					checked := selected[key]
+					name := firstNonEmpty(workspace.Record.ModuleName, workspace.Record.ServiceName, workspace.Name)
+					// A single checkbox owns the entire row, including its text and padding.
+					ui.Checkbox(checked, "").Key("tag-build-row-"+key).Style(
+						style.Width(style.Fill), style.Padding(8), style.Gap(10), style.Align(style.Center), style.Radius(8),
+						style.Background(p.soft), style.Hover(style.Background(p.line)), style.Checked(style.Background(p.selected)),
+					).Label("选择构建 " + name).Disabled(func() bool {
+						changes.Get()
+						return s.tagWorkspaceBusy(s.taskUnit.currentTask(), workspace)
+					}).OnChange(func() {
+						setSelected(key, checked.Peek())
+						s.refreshDesktop()
+					}).Children(func() {
+						ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(3)).Children(func() {
+							label(name, 13, p.text).Style(style.FontWeight(600), style.Wrap(true))
+							label(firstNonEmpty(workspace.Record.ServiceName, workspace.Name)+" · "+workspace.Record.Branch, 11, p.muted).Style(style.Wrap(true))
+							label(s.workspaceTagActionLabel(workspace), 11, p.muted).Style(style.Wrap(true))
 						})
 					})
-				}
+				})
 			})
-			if state.Error != "" {
-				label(c, state.Error, 12, p.danger).Wrap()
-			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if action(c, "tag-build-cancel", "", "取消", p, false) {
-					state.Open = false
-				}
-				canSubmit := len(state.Selected) > 0 && state.Error == "" && !s.tagBuildSelectedBusy(state)
-				if toolButtonWithEnabled(c, "tag-build-submit", "开始构建", p, true, canSubmit) {
-					s.submitTagBuildBatch()
-				}
+			ui.Show(func() bool { return message() != "" }, func() {
+				ui.Text(message).Style(style.FontSize(12), style.TextColor(p.danger), style.Wrap(true))
+			})
+			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+				action("tag-build-cancel", "", "取消", p, false).OnClick(func() { open.Set(false) })
+				reactiveToolButton("tag-build-submit", "开始构建", p, true, func() bool {
+					changes.Get()
+					return len(state.Selected) > 0 && message() == "" && !s.tagBuildSelectedBusy(state)
+				}).OnClick(s.submitTagBuildBatch)
 			})
 		})
 	})
-	if !state.Open && s.releaseUnit.state.tagBuild == state {
-		s.releaseUnit.state.tagBuild = nil
-	}
 }
 
 func (s *app) tagBuildSelectedBusy(state *tagBuildViewState) bool {

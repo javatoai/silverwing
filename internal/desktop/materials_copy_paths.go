@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
 	"silverwing-go/internal/application"
 )
 
@@ -29,7 +28,7 @@ func materialsSelectedPaths(state *materialsFileManagementState) []string {
 	return state.materialsSelection.copyPaths()
 }
 
-func (s *app) copyMaterialsSelectionPaths(services ui.Services) {
+func (s *app) copyMaterialsSelectionPaths(clipboard textClipboard) {
 	state := s.ensureMaterialsFileManagementState()
 	paths := materialsSelectedPaths(state)
 	if len(paths) == 0 || state.pathCopyRequest != nil || s.backend == nil || s.win == nil || s.win.IsDestroyed() {
@@ -39,6 +38,7 @@ func (s *app) copyMaterialsSelectionPaths(services ui.Services) {
 	request := &materialsPathCopyRequest{cancel: cancel, taskID: state.taskID, root: state.root}
 	state.pathCopyRequest = request
 	backend, win := s.backend, s.win
+	s.refreshDesktop()
 	go func() {
 		defer cancel()
 		result, err := backend.Dispatch(ctx, application.Action{Kind: "document.copy-paths", TaskID: request.taskID, Payload: map[string]any{"paths": paths}})
@@ -46,7 +46,7 @@ func (s *app) copyMaterialsSelectionPaths(services ui.Services) {
 			return
 		}
 		updated := make(chan struct{})
-		win.Update(func() {
+		s.postDesktop(win, func() {
 			defer close(updated)
 			if ctx.Err() != nil || win.IsDestroyed() || s.materialsUnit.state.materialsFileManagement != state || state.pathCopyRequest != request {
 				return
@@ -60,7 +60,7 @@ func (s *app) copyMaterialsSelectionPaths(services ui.Services) {
 				s.lastError = err.Error()
 				return
 			}
-			s.applyMaterialsSelectionPaths(services, paths, result)
+			s.applyMaterialsSelectionPaths(clipboard, paths, result)
 		})
 		select {
 		case <-updated:
@@ -69,11 +69,11 @@ func (s *app) copyMaterialsSelectionPaths(services ui.Services) {
 	}()
 }
 
-func (s *app) applyMaterialsSelectionPaths(services ui.Services, paths []string, result application.ActionResult) {
+func (s *app) applyMaterialsSelectionPaths(clipboard textClipboard, paths []string, result application.ActionResult) {
 	resolved, decodeErr := decodeData[string](result.Data)
 	if decodeErr != nil || len(resolved) != len(paths) {
 		s.lastError = "复制路径的读取结果不完整，请刷新后重试。"
 		return
 	}
-	s.copyTextToClipboard(services, strings.Join(resolved, "\n"), fmt.Sprintf("已复制 %d 个路径", len(resolved)))
+	s.copyTextToClipboard(clipboard, strings.Join(resolved, "\n"), fmt.Sprintf("已复制 %d 个路径", len(resolved)))
 }

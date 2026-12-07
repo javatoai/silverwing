@@ -120,22 +120,25 @@ func TestProductionUnchangedTagDiffUsesEmptyState(t *testing.T) {
 				s.openProductionDiff(v, "本次构建差异", b.ReleaseBranch, "release 初始提交", b.ReleaseSHA, b.InitialSHA, false)
 				d := s.releaseUnit.state.production.diffDialog
 				d.Review.TargetCommit, d.Review.BaseCommit = b.ReleaseSHA, b.InitialSHA
+				s.publishProductionPresentation()
 				tester.Frame()
 				if !tester.HasText("无差异") || tester.HasText("选择文件查看变更") {
 					t.Fatal("verified empty diff still asks to select a nonexistent file")
 				}
 				captureProductionSummary(t, tester, fmt.Sprintf("unchanged-tag-diff-%d-dark-%t", width, dark))
-				modal := ui.NewTester(func(c *ui.Context) { s.renderProductionDiffDialog(c, setTheme(c, dark)) }, width, 900)
+				modal := ui.NewTesterWith(func() { s.renderProductionDiffDialog(setTheme(dark)) }, float32(width), float32(900), ui.TesterOptions{Now: time.Now()})
 				if !modal.HasText("无差异") {
 					t.Fatal("empty diff dialog did not explain its empty file list")
 				}
 				// A failed or unfinished read must not be presented as no differences.
 				d.Review.Error = "读取失败"
+				s.publishProductionPresentation()
 				modal.Frame()
 				if !modal.HasText("读取失败") || modal.HasText("无差异") {
 					t.Fatal("empty state hid the read failure")
 				}
 				d.Review.Error, d.Review.FilesLoading = "", true
+				s.publishProductionPresentation()
 				modal.Frame()
 				if modal.HasText("无差异") {
 					t.Fatal("unfinished diff read displayed a successful empty result")

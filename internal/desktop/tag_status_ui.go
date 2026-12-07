@@ -8,6 +8,7 @@ import (
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -145,40 +146,38 @@ func tagHistoryRetryable(record application.TagRecord) bool {
 	}
 }
 
-func renderTagGenbuStages(c *ui.Context, p palette, dark bool, record application.TagRecord) {
+func renderTagGenbuStages(p palette, dark bool, record application.TagRecord) {
 	status := record.GenbuStatus
 	build, uat := status.Build, status.UAT
 	if status.NotFound {
 		build, uat = domain.GenbuUnknown, domain.GenbuUnknown
 	}
-	ui.Row(c).Height(tagHistoryActionHeight).Shrink(0).Padding(2).Gap(2).AlignItems(ui.Center).
-		Radius(8).Background(p.surface).Border(1, p.line).Label("构建与 UAT 状态").Children(func() {
-		renderGenbuStage(c.Key("build"), p, dark, "构建", build)
-		renderGenbuStage(c.Key("uat"), p, dark, "UAT", uat)
+	ui.Row().Style(style.Height(tagHistoryActionHeight), style.NoShrink(true), style.Padding(2), style.Gap(2), style.Align(style.Center), style.Radius(8), style.Background(p.surface), style.BorderWidth(1), style.BorderColor(p.line)).Label("构建与 UAT 状态").Children(func() {
+		renderGenbuStage(p, dark, "构建", build)
+		renderGenbuStage(p, dark, "UAT", uat)
 	})
 }
 
-func renderTagGenbuNotes(c *ui.Context, p palette, dark bool, record application.TagRecord, requestError string) {
+func renderTagGenbuNotes(p palette, dark bool, record application.TagRecord, requestError string) {
 	if requestError != "" {
-		label(c, "Genbu 刷新失败："+requestError, 11, tagStatusErrorColor(dark)).LineHeight(1.4)
+		label("Genbu 刷新失败："+requestError, 11, tagStatusErrorColor(dark)).Style(style.LineHeight(1.4))
 	}
 	status := record.GenbuStatus
 	if status.NotFound {
-		label(c, "Genbu：未找到该 Tag", 11, p.muted)
+		label("Genbu：未找到该 Tag", 11, p.muted)
 	} else if status.FailureReason != nil && strings.TrimSpace(*status.FailureReason) != "" {
-		label(c, "Genbu 查询失败："+strings.TrimSpace(*status.FailureReason), 11, tagStatusErrorColor(dark)).LineHeight(1.4)
+		label("Genbu 查询失败："+strings.TrimSpace(*status.FailureReason), 11, tagStatusErrorColor(dark)).Style(style.LineHeight(1.4))
 	}
 }
 
-func renderGenbuStage(c *ui.Context, p palette, dark bool, stage string, status domain.GenbuStageStatus) {
+func renderGenbuStage(p palette, dark bool, stage string, status domain.GenbuStageStatus) {
 	name, tint := genbuStageLabel(status)
 	if stage == "UAT" && status == domain.GenbuBuilding {
 		name = "发布中"
 	}
 	text := stage + " " + name
-	ui.Box(c).Width(82).Shrink(0).Height(tagHistoryActionHeight - 4).Center().Radius(5).
-		Background(tint.background(p, dark)).Label(text).Tooltip(text).Children(func() {
-		label(c, text, 11, tint.foreground(p, dark)).NoWrap()
+	ui.Box().Style(style.Width(82), style.NoShrink(true), style.Height(tagHistoryActionHeight-4), style.Align(style.Center), style.Justify(style.Center), style.Radius(5), style.Background(tint.background(p, dark))).Label(text).Tooltip(text).Children(func() {
+		label(text, 11, tint.foreground(p, dark)).Style(style.NoWrap(true))
 	})
 }
 
@@ -206,7 +205,7 @@ func genbuStageLabel(status domain.GenbuStageStatus) (string, genbuStageTint) {
 	}
 }
 
-func (t genbuStageTint) background(p palette, dark bool) ui.Color {
+func (t genbuStageTint) background(p palette, dark bool) style.Color {
 	switch t {
 	case genbuTintActive:
 		return p.selected
@@ -214,15 +213,15 @@ func (t genbuStageTint) background(p palette, dark bool) ui.Color {
 		return p.greenBg
 	case genbuTintFailed:
 		if dark {
-			return ui.Hex("#4A1C1B")
+			return style.Hex("#4A1C1B")
 		}
-		return ui.Hex("#FEE4E2")
+		return style.Hex("#FEE4E2")
 	default:
 		return p.soft
 	}
 }
 
-func (t genbuStageTint) foreground(p palette, dark bool) ui.Color {
+func (t genbuStageTint) foreground(p palette, dark bool) style.Color {
 	switch t {
 	case genbuTintActive:
 		return p.blue
@@ -235,9 +234,9 @@ func (t genbuStageTint) foreground(p palette, dark bool) ui.Color {
 	}
 }
 
-func tagStatusErrorColor(dark bool) ui.Color {
+func tagStatusErrorColor(dark bool) style.Color {
 	if dark {
-		return ui.Hex("#FDA29B")
+		return style.Hex("#FDA29B")
 	}
-	return ui.Hex("#B42318")
+	return style.Hex("#B42318")
 }

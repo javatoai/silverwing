@@ -103,7 +103,10 @@ func TestTaskTabsTemporaryNavigationAndRestore(t *testing.T) {
 func TestProjectInstructionsTaskTabVisibilitySetting(t *testing.T) {
 	s := newApp(nil, Options{Page: "settings"})
 	path := taskTabsPreferencesFixture(t, s)
-	tester := ui.NewTester(func(c *ui.Context) { s.settingsTaskTabs(c, setTheme(c, false)) }, 1100, 700)
+	tester := ui.NewTester(func() {
+		s.mountSettingsView()
+		s.settingsTaskTabs(setTheme(false))
+	}, 1100, 700)
 	if tester.HasText("项目资料") {
 		t.Fatal("settings showed project materials without a repository")
 	}
@@ -111,6 +114,7 @@ func TestProjectInstructionsTaskTabVisibilitySetting(t *testing.T) {
 	const configured = `{"projectInstructionsGitUrl":"https://example.invalid/project.git"}`
 	s.settingsUnit.state.configJSON = configured
 	s.tab = taskProjectInstructionsTab
+	s.publishSettingsView()
 	tester.Frame()
 	files, hasFiles := tester.Find("任务文件")
 	project, hasProject := tester.Find("项目资料")
@@ -221,7 +225,7 @@ func TestTaskTabsPreferenceNormalizationAndUnrelatedWrites(t *testing.T) {
 		t.Fatal("layout write overwrote hidden tabs", value, err)
 	}
 	section, ok := settingsSectionForPage("task-tabs")
-	if !ok || section.name != "外观与交互" || !s.navigateSettingsPage("task-tabs", "") {
+	if !ok || section.name != "任务界面" || !s.navigateSettingsPage("task-tabs", "") {
 		t.Fatal("settings entry is unreachable")
 	}
 }

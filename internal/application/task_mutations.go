@@ -152,6 +152,9 @@ func (a *App) RetryTaskTool(ctx context.Context, request TaskToolRetryRequest) (
 		return OperationResult[domain.TaskManifest]{}, errors.New("任务打开工具已移除 Cursor 支持")
 	}
 	return a.mutateTask(ctx, request.Target, "task.tools-retry", map[string]any{"toolId": request.ToolID}, func(ctx context.Context, config domain.AppConfig, service *workspace.TaskApplicationService, manifest domain.TaskManifest, path string) (OperationResult[domain.TaskManifest], error) {
+		if request.ToolID == "codex" {
+			service.WorkspaceTools.Registry.Launchers["codex"] = platformCodexWorkspaceLauncher{service: a.Platform}
+		}
 		updated, err := service.RetryWorkspaceTool(ctx, config, path, manifest, request.ToolID)
 		return OperationResult[domain.TaskManifest]{Message: "工作区工具重试已返回", Data: updated}, err
 	})

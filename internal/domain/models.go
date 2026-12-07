@@ -1,5 +1,7 @@
 package domain
 
+import "strings"
+
 // Persisted schema versions are deliberately independent of the product version.
 const (
 	CurrentProductVersion            = "0.0.32"
@@ -241,6 +243,8 @@ type AppConfig struct {
 	DefaultDevelopmentTool                 DevelopmentToolType            `json:"defaultDevelopmentTool"`
 	AllowTemporaryDevelopmentToolSelection bool                           `json:"allowTemporaryDevelopmentToolSelection"`
 	DefaultWorkspaceToolIDs                []string                       `json:"defaultWorkspaceToolIds"`
+	CodexAutoSendFirstMessage              bool                           `json:"codexAutoSendFirstMessage"`
+	CodexFirstMessage                      string                         `json:"codexFirstMessage"`
 	ShowTaskDetailGitActionGroup           bool                           `json:"showTaskDetailGitActionGroup"`
 	ShowTaskDetailPathActionGroup          bool                           `json:"showTaskDetailPathActionGroup"`
 	ShowWorkspaceGitActionGroup            bool                           `json:"showWorkspaceGitActionGroup"`
@@ -542,10 +546,19 @@ func DefaultCommandProxyTargets(endpoint *string) []CommandProxyTarget {
 
 func DefaultAppConfig() AppConfig {
 	endpoint := DefaultCommandProxyURL
-	return AppConfig{SchemaVersion: CurrentAppConfigSchemaVersion, DefaultBranchPrefix: "", Repositories: []RepositoryConfig{}, Services: []ServiceConfig{}, Groups: []GroupConfig{{ID: DefaultGroupID, Name: DefaultGroupName, TagEnabled: true, Services: []GroupServiceConfig{}}}, Theme: ThemeSystem, ToolVisibility: defaultToolVisibilitySettings(), SidebarVisibility: SidebarVisibilitySettings{Requirements: true, Tools: true, Production: true, Services: true}, TagEnabled: true, TagHistoryMaxGroups: DefaultTagHistoryMaxGroups, DevelopmentTools: []DevelopmentToolConfig{}, DefaultDevelopmentTool: DevelopmentToolIntelliJIdea, DefaultWorkspaceToolIDs: []string{"codex"}, BlockedGitWriteBranches: []string{"master", "main"}, MeegleProjects: []MeegleProjectConfig{}, CommandProxyURL: &endpoint, CommandProxyTargets: DefaultCommandProxyTargets(&endpoint), CodexPluginMarketplaceSources: []CodexPluginMarketplaceSource{}, SkillSources: []SkillSource{}, AIRequirementNamingEnabled: true, AIRequirementNamingPrewarmEnabled: true, AIRequirementNamingModel: DefaultAIRequirementNamingModel}
+	return AppConfig{SchemaVersion: CurrentAppConfigSchemaVersion, DefaultBranchPrefix: "", Repositories: []RepositoryConfig{}, Services: []ServiceConfig{}, Groups: []GroupConfig{{ID: DefaultGroupID, Name: DefaultGroupName, TagEnabled: true, Services: []GroupServiceConfig{}}}, Theme: ThemeSystem, ToolVisibility: defaultToolVisibilitySettings(), SidebarVisibility: SidebarVisibilitySettings{Requirements: true, Tools: true, Production: true, Services: true}, TagEnabled: true, TagHistoryMaxGroups: DefaultTagHistoryMaxGroups, DevelopmentTools: []DevelopmentToolConfig{}, DefaultDevelopmentTool: DevelopmentToolIntelliJIdea, DefaultWorkspaceToolIDs: []string{"codex"}, CodexAutoSendFirstMessage: true, BlockedGitWriteBranches: []string{"master", "main"}, MeegleProjects: []MeegleProjectConfig{}, CommandProxyURL: &endpoint, CommandProxyTargets: DefaultCommandProxyTargets(&endpoint), CodexPluginMarketplaceSources: []CodexPluginMarketplaceSource{}, SkillSources: []SkillSource{}, AIRequirementNamingEnabled: true, AIRequirementNamingPrewarmEnabled: true, AIRequirementNamingModel: DefaultAIRequirementNamingModel}
 }
 
 const DefaultAIRequirementNamingModel = "gpt-6-luna"
+
+const DefaultCodexFirstMessage = "请阅读任务目录的 `AGENTS.md`、需求正文和相关项目研发资料，梳理现有实现与本次需求的差异。把待确认的口径和影响列出来，向我询问。口径对齐后，给出修改计划和验证方式。等我明确确认口径和计划后，再开始改代码。如果缺少需求或资料，请告诉我还需要什么。"
+
+func (c AppConfig) EffectiveCodexFirstMessage() string {
+	if strings.TrimSpace(c.CodexFirstMessage) == "" {
+		return DefaultCodexFirstMessage
+	}
+	return c.CodexFirstMessage
+}
 
 func DefaultTaskManifest() TaskManifest {
 	return TaskManifest{SchemaVersion: CurrentTaskManifestSchemaVersion, RequirementLink: "", RequirementMaterials: RequirementMaterialsDirectory{Status: MaterialsNotRequested}, LifecycleStatus: TaskActive, Services: []ServiceWorkspace{}, GroupID: DefaultGroupID, WorkspaceToolLaunches: []WorkspaceToolLaunch{}, AgentDocumentLayout: AgentDocumentReferencedV2}

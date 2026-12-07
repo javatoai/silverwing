@@ -44,9 +44,11 @@ type taskState struct {
 	taskNotesUI            *taskNotesUIState
 	taskCreationWarning    string
 	requirementCommentSync *taskRequirementCommentSyncView
+	codexFirstMessages     taskCodexFirstMessageJobs
 }
 
 func (s *taskController) stopFeature() {
+	s.state.codexFirstMessages.lifecycle.Close()
 	s.stopTaskRequirementCommentSync()
 	s.closeTaskCreationRequirements()
 	s.closeTaskCreationAINaming()
@@ -84,13 +86,16 @@ func (s *taskController) leaveTaskSelection(transition TaskTransition, view task
 // The desktop compatibility boundary selects narrow application capabilities.
 // Real application backends use typed operations; small older test backends may
 // still implement Dispatch. Identity guards are copied by the request adapters.
-func executeTaskOperation(ctx context.Context, backend application.Backend, action application.Action, progress func(workspace.TaskCreationProgress)) (application.ActionResult, error) {
+func executeTaskOperation(ctx context.Context, backend application.Backend, action application.Action, progress func(workspace.TaskCreationProgress), scheduleCodexFirstMessage ...func(application.TaskCodexFirstMessageJob)) (application.ActionResult, error) {
 	switch action.Kind {
 	case "task.create":
 		if port, ok := backend.(application.TaskCreator); ok {
 			request, err := application.TaskCreateRequestFromAction(action)
 			if err != nil {
 				return application.ActionResult{}, err
+			}
+			if len(scheduleCodexFirstMessage) != 0 {
+				request.ScheduleCodexFirstMessage = scheduleCodexFirstMessage[0]
 			}
 			return legacyOperation(port.CreateTask(ctx, request, progress))
 		}

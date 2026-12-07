@@ -8,6 +8,8 @@ type unsupportedPlatform struct{}
 
 func NewPlatform() Platform { return unsupportedPlatform{} }
 
+func discoverBundledCLI(context.Context) (string, error) { return "", ErrUnsupported }
+
 func (unsupportedPlatform) Discover(context.Context) (AppIdentity, error) {
 	return AppIdentity{}, ErrUnsupported
 }

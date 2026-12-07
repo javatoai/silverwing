@@ -57,6 +57,8 @@ type TaskCreateRequest struct {
 	workspace.CreateTaskRequest
 	// Nil uses configured defaults; a pointer to an empty slice disables tools.
 	WorkspaceToolIDs *[]string
+	// The desktop owns the background job after the task is committed.
+	ScheduleCodexFirstMessage func(TaskCodexFirstMessageJob)
 }
 
 type TaskArchiveRequest struct {

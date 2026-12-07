@@ -133,6 +133,10 @@ func windowsIdentityFromManifest(location string, manifest io.Reader, gui func(s
 }
 
 func windowsCodexGUI(path string) bool {
+	return windowsExecutableSubsystem(path, pe.IMAGE_SUBSYSTEM_WINDOWS_GUI)
+}
+
+func windowsExecutableSubsystem(path string, subsystem uint16) bool {
 	executable, err := pe.Open(path)
 	if err != nil {
 		return false
@@ -140,12 +144,22 @@ func windowsCodexGUI(path string) bool {
 	defer executable.Close()
 	switch header := executable.OptionalHeader.(type) {
 	case *pe.OptionalHeader64:
-		return header.Subsystem == pe.IMAGE_SUBSYSTEM_WINDOWS_GUI
+		return header.Subsystem == subsystem
 	case *pe.OptionalHeader32:
-		return header.Subsystem == pe.IMAGE_SUBSYSTEM_WINDOWS_GUI
+		return header.Subsystem == subsystem
 	default:
 		return false
 	}
+}
+
+func discoverBundledCLI(ctx context.Context) (string, error) {
+	app, err := (windowsCodexPlatform{}).Discover(ctx)
+	if err != nil {
+		return "", err
+	}
+	return selectBundledCLI(filepath.Dir(app.Executable), []string{filepath.Join("resources", "codex.exe")}, func(path string) bool {
+		return windowsExecutableSubsystem(path, pe.IMAGE_SUBSYSTEM_WINDOWS_CUI)
+	})
 }
 
 func windowsCodexPowerShell(ctx context.Context, script string) (*exec.Cmd, error) {

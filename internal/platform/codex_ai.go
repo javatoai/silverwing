@@ -262,16 +262,24 @@ func (s *Service) openCodexWorkspace(ctx context.Context, payload map[string]any
 	if err != nil {
 		return nil, err
 	}
-	if s.codexURIOpener != nil {
-		if err := s.codexURIOpener(ctx, deepLink); err != nil {
-			return nil, fmt.Errorf("打开 Codex 深链失败：%w", err)
-		}
-		return map[string]any{"opened": true, "url": deepLink, "workspacePath": absolute, "threadId": nullableString(threadID), "forceNew": forceNew}, nil
-	}
-	if err := s.openCodexURI(ctx, deepLink); err != nil {
-		return nil, fmt.Errorf("打开 Codex 深链失败：%w", err)
+	if err := s.activateCodexDeepLink(ctx, deepLink); err != nil {
+		return nil, err
 	}
 	return map[string]any{"opened": true, "url": deepLink, "workspacePath": absolute, "threadId": nullableString(threadID), "forceNew": forceNew}, nil
+}
+
+func (s *Service) activateCodexDeepLink(ctx context.Context, link string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	open := s.codexURIOpener
+	if open == nil {
+		open = s.openCodexURI
+	}
+	if err := open(ctx, link); err != nil {
+		return fmt.Errorf("打开 Codex 深链失败：%w", err)
+	}
+	return nil
 }
 
 func (s *Service) openCodexURI(ctx context.Context, deepLink string) error {
@@ -363,6 +371,10 @@ func (s *Service) codexBoundThread(cwd string) (*string, error) {
 }
 
 func (s *Service) setCodexBoundThread(cwd string, threadID *string) error {
+	return s.updateCodexBoundThread(cwd, threadID, false)
+}
+
+func (s *Service) updateCodexBoundThread(cwd string, threadID *string, preserveBinding bool) error {
 	release, err := storage.AcquireLock(filepath.Join(s.paths.Locks, "codex-task-bindings.lock"))
 	if err != nil {
 		return err
@@ -373,6 +385,16 @@ func (s *Service) setCodexBoundThread(cwd string, threadID *string) error {
 		return err
 	}
 	key := filepath.Clean(cwd)
+	if preserveBinding {
+		for path, bound := range bindings {
+			if bound != "" && samePath(path, key) && (threadID == nil || !strings.EqualFold(bound, *threadID)) {
+				return fmt.Errorf("此任务已关联其他 Codex 会话，请保留当前关联并在 Codex 中查看自动发送的会话")
+			}
+		}
+		if bindings[key] != "" {
+			return nil
+		}
+	}
 	if threadID == nil {
 		delete(bindings, key)
 	} else {

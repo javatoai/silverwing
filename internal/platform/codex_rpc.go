@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +56,11 @@ type codexRPCSession struct {
 	cancel        context.CancelFunc
 	outputErr     error
 	mu            sync.Mutex
+}
+
+type codexRPCSessionOptions struct {
+	checkConfig bool
+	desktopHome string
 }
 
 func codexRPCConfiguration(config domain.AppConfig) string {
@@ -111,9 +117,22 @@ func (s *Service) withCodexRPCSession(ctx context.Context, cfg domain.AppConfig,
 	if err != nil {
 		return nil, err
 	}
+	return s.withCodexRPCCommand(ctx, cfg, command, cwd, timeout, codexRPCSessionOptions{checkConfig: checkConfig}, operation)
+}
+
+func (s *Service) withCodexRPCCommand(ctx context.Context, cfg domain.AppConfig, command, cwd string, timeout time.Duration,
+	options codexRPCSessionOptions, operation func(context.Context) (any, error)) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	env, removals := commandEnvironment(cfg, domain.ProxyTargetCodex)
 	for name, value := range cliEnvironmentWithRunner(ctx, s.runner, executable.ToolCodex, command) {
 		env[name] = value
+	}
+	if options.desktopHome != "" {
+		// The desktop-bundled binary uses the current user's desktop profile.
+		// Terminal overrides may point at a separate account or session store.
+		removals = append(removals, "CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
 	}
 	var value any
 	var operationErr error
@@ -131,15 +150,20 @@ func (s *Service) withCodexRPCSession(ctx context.Context, cfg domain.AppConfig,
 		func(exchangeContext context.Context, stdin io.WriteCloser, output <-chan process.StreamEvent) error {
 			defer stdin.Close()
 			session = &codexRPCSession{service: s, configuration: codexRPCConfiguration(cfg), scope: s.codexRPCScope(cfg, cwd),
-				checkConfig: checkConfig, stdin: stdin, output: output, nextID: 1, cancel: cancelOperation}
+				checkConfig: options.checkConfig, stdin: stdin, output: output, nextID: 1, cancel: cancelOperation}
 			initialize := map[string]any{"clientInfo": map[string]any{"name": "silverwing", "version": codexRPCVersion},
 				"capabilities": map[string]any{"experimentalApi": true}}
 			initializeTimeout := timeout
-			if checkConfig {
+			if options.checkConfig || options.desktopHome != "" {
 				initializeTimeout = min(initializeTimeout, 30*time.Second)
 			}
-			if _, err := session.request(exchangeContext, cfg, "initialize", initialize, initializeTimeout); err != nil {
+			initialized, err := session.request(exchangeContext, cfg, "initialize", initialize, initializeTimeout)
+			if err != nil {
 				operationErr = err
+				return nil
+			}
+			if options.desktopHome != "" && !samePath(firstString(initialized, "codexHome"), options.desktopHome) {
+				operationErr = errors.New("无法确认 Codex 使用桌面端会话目录")
 				return nil
 			}
 			if err := session.write(map[string]any{"method": "initialized"}); err != nil {
@@ -147,7 +171,7 @@ func (s *Service) withCodexRPCSession(ctx context.Context, cfg domain.AppConfig,
 				return nil
 			}
 			value, operationErr = operation(context.WithValue(exchangeContext, codexRPCSessionKey{}, session))
-			if operationErr == nil && checkConfig {
+			if operationErr == nil && options.checkConfig {
 				current, err := s.loadConfig()
 				if err != nil {
 					operationErr = err
@@ -171,6 +195,9 @@ func (s *Service) withCodexRPCSession(ctx context.Context, cfg domain.AppConfig,
 		return nil, wrapCommandDisplayError(fmt.Sprintf("Codex 配置服务错误：%s", redactProxy(cfg, runErr.Error())), errors.Join(runErr, operationErr))
 	}
 	if errors.Is(operationErr, errCodexRPCNoResponse) {
+		if options.desktopHome != "" {
+			return nil, errors.New("Codex App Server 未返回操作结果")
+		}
 		message := strings.TrimSpace(result.Stderr)
 		if message == "" {
 			message = strings.TrimSpace(result.Stdout)
@@ -215,6 +242,13 @@ func (s *codexRPCSession) write(value map[string]any) error {
 }
 
 func (s *codexRPCSession) request(ctx context.Context, cfg domain.AppConfig, method string, params map[string]any, timeout time.Duration) (map[string]any, error) {
+	return s.requestWithNotifications(ctx, cfg, method, params, timeout, nil)
+}
+
+type codexRPCNotificationHandler func(method string, params json.RawMessage)
+
+func (s *codexRPCSession) requestWithNotifications(ctx context.Context, cfg domain.AppConfig, method string, params map[string]any,
+	timeout time.Duration, onNotification codexRPCNotificationHandler) (map[string]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.outputErr != nil {
@@ -235,9 +269,58 @@ func (s *codexRPCSession) request(ctx context.Context, cfg domain.AppConfig, met
 		return nil, wrapCommandDisplayError("Codex 配置服务未能写入请求", err)
 	}
 	for {
+		envelope, err := s.read(requestContext)
+		if err != nil {
+			return nil, err
+		}
+		rawID, hasID := envelope["id"]
+		if !hasID && onNotification != nil {
+			var notificationMethod string
+			if json.Unmarshal(envelope["method"], &notificationMethod) == nil {
+				onNotification(notificationMethod, envelope["params"])
+			}
+		}
+		var responseID int
+		if !hasID || json.Unmarshal(rawID, &responseID) != nil || responseID != id {
+			continue
+		}
+		if codexRPCHasError(envelope) {
+			remoteError, remoteCode := codexRPCErrorMessage(envelope["error"])
+			message := categorizeCodexError(redactProxy(cfg, remoteError))
+			code, codeErr := strconv.Atoi(remoteCode)
+			if message == "Codex 未完成此操作，请检查配置后重试" {
+				if codeErr != nil {
+					remoteCode = "未知错误"
+				}
+				message = fmt.Sprintf("Codex 未完成此操作（%s），请检查配置后重试", remoteCode)
+			}
+			return nil, &codexRPCRequestError{message: message, code: code}
+		}
+		var response map[string]any
+		if rawResult, exists := envelope["result"]; exists {
+			_ = json.Unmarshal(rawResult, &response)
+		}
+		if response == nil {
+			response = map[string]any{}
+		}
+		return response, nil
+	}
+}
+
+type codexRPCRequestError struct {
+	message string
+	code    int
+}
+
+func (e *codexRPCRequestError) Error() string { return e.message }
+
+// read consumes protocol frames until one is available for the caller. Server
+// requests always get a rejection here because Silverwing cannot approve them.
+func (s *codexRPCSession) read(ctx context.Context) (map[string]json.RawMessage, error) {
+	for {
 		select {
-		case <-requestContext.Done():
-			return nil, requestContext.Err()
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		case event, ok := <-s.output:
 			if !ok {
 				return nil, errCodexRPCNoResponse
@@ -261,26 +344,7 @@ func (s *codexRPCSession) request(ctx context.Context, cfg domain.AppConfig, met
 				}
 				continue
 			}
-			var responseID int
-			if !hasID || json.Unmarshal(rawID, &responseID) != nil || responseID != id {
-				continue
-			}
-			if codexRPCHasError(envelope) {
-				remoteError, remoteCode := codexRPCErrorMessage(envelope["error"])
-				message := categorizeCodexError(redactProxy(cfg, remoteError))
-				if message == "Codex 未完成此操作，请检查配置后重试" {
-					message = fmt.Sprintf("Codex 未完成此操作（%s），请检查配置后重试", remoteCode)
-				}
-				return nil, errors.New(redactProxy(cfg, message))
-			}
-			var response map[string]any
-			if rawResult, exists := envelope["result"]; exists {
-				_ = json.Unmarshal(rawResult, &response)
-			}
-			if response == nil {
-				response = map[string]any{}
-			}
-			return response, nil
+			return envelope, nil
 		}
 	}
 }

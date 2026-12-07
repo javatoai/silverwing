@@ -164,7 +164,7 @@ func TestTaskOpenToolsDisabledBusyAndChangedConfig(t *testing.T) {
 }
 
 func TestTaskOpenToolsSettingsCard(t *testing.T) {
-	s, _ := taskMenuFixture(t)
+	s, backend := taskMenuFixture(t)
 	configureTaskOpenTools(t, s, []string{"codex", "cursor"})
 	s.page, s.settingsUnit.state.settingsPage = "settings", "task-creation"
 	state := s.ensureSettingsExtensionRequests()
@@ -179,6 +179,42 @@ func TestTaskOpenToolsSettingsCard(t *testing.T) {
 	}, 960, 760)
 	if !tester.HasText("任务打开工具") || !tester.HasText("启用 Codex") || tester.HasText("启用 Cursor") || tester.HasText("Cursor") {
 		t.Fatalf("unexpected workspace tool settings: %v", tester.Texts())
+	}
+	parent, hasParent := tester.Find("创建后打开 Codex")
+	control, hasControl := tester.AccessByRole(ui.RoleSwitch, "自动发送首条消息")
+	editor, hasEditor := tester.AccessByRole(ui.RoleTextField, "首条消息")
+	if !hasParent || !hasControl || !control.Checked || control.Disabled || !hasEditor || !editor.Multiline || editor.Disabled ||
+		editor.Value != domain.DefaultCodexFirstMessage || editor.Placeholder != "" || control.Bounds.Y <= parent.Y || editor.Bounds.Y <= control.Bounds.Y {
+		t.Fatalf("expected auto-send and multiline editor below Codex: parent=%+v switch=%+v editor=%+v", parent, control, editor)
+	}
+	configureTaskOpenTools(t, s, []string{})
+	state.workspaceToolsScope = s.settingsExtensionCurrentScope()
+	tester.Frame()
+	control, hasControl = tester.AccessByRole(ui.RoleSwitch, "自动发送首条消息")
+	editor, hasEditor = tester.AccessByRole(ui.RoleTextField, "首条消息")
+	if !hasControl || !control.Checked || !control.Disabled || !hasEditor || !editor.Disabled {
+		t.Fatalf("disabling Codex should preserve the saved switch and disable its inputs: switch=%+v editor=%+v", control, editor)
+	}
+	configureTaskOpenTools(t, s, []string{"codex"})
+	state.workspaceToolsScope = s.settingsExtensionCurrentScope()
+	tester.Frame()
+	if err := tester.Click("首条消息"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Key(ui.Cmd, ui.KeyA)
+	const customMessage = "阅读需求。\n整理待确认事项。"
+	tester.Type(customMessage)
+	s.flushSettingsAutosaves(true)
+	select {
+	case action := <-backend.calls:
+		update, ok := action.Payload["update"].(application.ConfigFieldsUpdate)
+		var message string
+		err := json.Unmarshal(update.Fields["codexFirstMessage"], &message)
+		if action.Kind != "config.fields.save" || !ok || len(update.Fields) != 1 || err != nil || message != customMessage {
+			t.Fatalf("custom message did not autosave: %+v", action)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("message autosave did not dispatch")
 	}
 	if !reloadsSnapshot("task.tools-launch") {
 		t.Fatal("manual launch results do not refresh")
@@ -205,7 +241,7 @@ func TestServiceOptionalDetailAndToolSettingsLayout(t *testing.T) {
 				settings := ui.NewTester(func(c *ui.Context) {
 					ui.Scroll(c).Fill().Padding(20).Gap(16).Children(func() { s.settingsTaskCreation(c, setTheme(c, dark)) })
 				}, width, 800)
-				for _, name := range []string{"任务打开工具", "Codex"} {
+				for _, name := range []string{"任务打开工具", "创建后打开 Codex", "自动发送首条消息", "首条消息"} {
 					bounds, found := settings.Find(name)
 					if !found || bounds.X < 0 || bounds.X+bounds.W > float32(width) {
 						t.Fatalf("settings control clipped: %s %+v", name, bounds)

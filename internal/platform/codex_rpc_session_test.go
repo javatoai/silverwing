@@ -18,11 +18,12 @@ import (
 )
 
 type codexRPCFixtureEvent struct {
-	Method           string `json:"method"`
-	ID               int    `json:"id"`
-	PID              int    `json:"pid"`
-	CWD, Home, Proxy string
-	Params           map[string]any `json:"params"`
+	Method                         string `json:"method"`
+	ID                             int    `json:"id"`
+	PID                            int    `json:"pid"`
+	CWD, Home, SQLiteHome, Proxy   string
+	HasAPIKey, HasEndpointOverride bool
+	Params, Error                  map[string]any
 }
 
 func init() {
@@ -40,22 +41,28 @@ func init() {
 	defer log.Close()
 	mode, _ := os.ReadFile(filepath.Join(root, "mode"))
 	cwd, _ := os.Getwd()
-	record := func(method string, id int, params map[string]any) {
+	record := func(method string, id int, params, responseError map[string]any) {
 		_ = json.NewEncoder(log).Encode(codexRPCFixtureEvent{Method: method, ID: id, PID: os.Getpid(), CWD: cwd,
-			Home: os.Getenv("CODEX_HOME"), Proxy: os.Getenv("HTTPS_PROXY"), Params: params})
+			Home: os.Getenv("CODEX_HOME"), SQLiteHome: os.Getenv("CODEX_SQLITE_HOME"), Proxy: os.Getenv("HTTPS_PROXY"),
+			HasAPIKey: os.Getenv("OPENAI_API_KEY") != "", HasEndpointOverride: os.Getenv("OPENAI_BASE_URL") != "", Params: params, Error: responseError})
 	}
-	record("$start", 0, nil)
+	record("$start", 0, nil, nil)
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		var message struct {
 			ID     int            `json:"id"`
 			Method string         `json:"method"`
 			Params map[string]any `json:"params"`
+			Error  map[string]any `json:"error"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &message) != nil {
 			os.Exit(3)
 		}
-		record(message.Method, message.ID, message.Params)
+		record(message.Method, message.ID, message.Params, message.Error)
+		if strings.HasPrefix(string(mode), "first-turn-") {
+			codexRPCFirstTurnFixture(string(mode), cwd, message.Method, message.ID, message.Params)
+			continue
+		}
 		if message.Method == "initialized" {
 			continue
 		}

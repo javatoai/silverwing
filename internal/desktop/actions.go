@@ -170,6 +170,10 @@ func (s *app) dispatchTaskContextActionWithCompletion(action application.Action,
 	}
 	migrationProgress, finishMigrationProgress := s.taskRootMigrationProgressUpdates(ctx, action)
 	taskCreationProgress := s.taskCreationProgressUpdates(ctx, action)
+	var scheduleCodexFirstMessage func(application.TaskCodexFirstMessageJob)
+	if action.Kind == "task.create" {
+		scheduleCodexFirstMessage = s.taskCodexFirstMessageScheduler()
+	}
 
 	started = true
 	go func() {
@@ -221,7 +225,7 @@ func (s *app) dispatchTaskContextActionWithCompletion(action application.Action,
 				result, err = typed.DispatchTaskRootMigration(ctx, action, migrationProgress)
 			} else {
 				backendDispatched = true
-				result, err = executeTaskOperation(ctx, s.backend, action, taskCreationProgress)
+				result, err = executeTaskOperation(ctx, s.backend, action, taskCreationProgress, scheduleCodexFirstMessage)
 			}
 			if (err == nil && reloadsSnapshot(action.Kind)) || application.DescribeAction(action.Kind).RefreshOnError || (migrationLease != nil && backendDispatched) {
 				refreshContext := ctx

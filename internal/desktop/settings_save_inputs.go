@@ -80,6 +80,7 @@ func settingsConfigInputValues(config map[string]any) (map[string]any, map[strin
 			}
 		}
 	}
+	text["setting:codexFirstMessage"] = firstNonEmpty(settingsConfigInputText(config["codexFirstMessage"]), domain.DefaultCodexFirstMessage)
 	gitSettings := domain.DefaultMaterialsGitSyncSettings()
 	if data, err := json.Marshal(config["materialsGitSync"]); err == nil && string(data) != "null" {
 		_ = json.Unmarshal(data, &gitSettings)

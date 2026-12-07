@@ -66,6 +66,13 @@ func (a *App) CreateTask(ctx context.Context, request TaskCreateRequest, progres
 	}
 	path := filepath.Join(taskRoot, manifest.TaskDirectoryName)
 	a.enqueueTaskRequirementComment(path, manifest)
+	if err := ctx.Err(); err == nil && request.ScheduleCodexFirstMessage != nil && config.CodexAutoSendFirstMessage {
+		var schedule bool
+		ids, schedule = separateCodexFirstMessageTool(ids)
+		if schedule {
+			request.ScheduleCodexFirstMessage(a.taskCodexFirstMessageJob(config, path, manifest))
+		}
+	}
 	return operationResultFromAction[domain.TaskManifest](finishCreatedTask(ctx, config, service, path, manifest, ids, progress))
 }
 

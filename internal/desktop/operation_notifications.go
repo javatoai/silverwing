@@ -46,6 +46,7 @@ func (s *app) renderOperationNotifications(c *ui.Context) {
 	s.operationNotifications.present(c, "operation", &s.lastMessage, &s.lastError)
 	emptyWarningError := ""
 	s.operationNotifications.presentWithKind(c, "task-create-warning", &s.taskUnit.state.taskCreationWarning, &emptyWarningError, "warning")
+	s.renderTaskCodexFirstMessageNotifications(c)
 	s.renderTaskRequirementCommentSyncNotifications(c)
 	if state := s.settingsUnit.state.pageLocalRead; state != nil {
 		empty := ""

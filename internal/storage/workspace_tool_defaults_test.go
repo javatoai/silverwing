@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"silverwing-go/internal/domain"
 )
 
 func TestWorkspaceToolDefaultsPreserveExplicitChoices(t *testing.T) {
@@ -58,5 +60,51 @@ func TestWorkspaceToolDefaultsPreserveExplicitChoices(t *testing.T) {
 				t.Fatalf("restore tool selection: %v %v", restored.DefaultWorkspaceToolIDs, err)
 			}
 		})
+	}
+}
+
+func TestCodexFirstMessageSettingsRoundTrip(t *testing.T) {
+	store := NewConfigStore(NewPaths(t.TempDir()))
+	config, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !config.CodexAutoSendFirstMessage || config.EffectiveCodexFirstMessage() != domain.DefaultCodexFirstMessage {
+		t.Fatal("new configuration did not default to automatic first message")
+	}
+	editConfigObject(t, store, "tools.json", func(fields map[string]json.RawMessage) {
+		delete(fields, "codexAutoSendFirstMessage")
+		delete(fields, "codexFirstMessage")
+	})
+	config, err = store.Load()
+	if err != nil || !config.CodexAutoSendFirstMessage || config.EffectiveCodexFirstMessage() != domain.DefaultCodexFirstMessage {
+		t.Fatalf("older configuration did not inherit first message defaults: %v", err)
+	}
+	config.CodexFirstMessage = " \t\n "
+	if config.EffectiveCodexFirstMessage() != domain.DefaultCodexFirstMessage {
+		t.Fatal("whitespace-only message did not fall back to the default")
+	}
+	const customMessage = "  核对需求。\n请列出待确认事项。\n"
+	config.CodexAutoSendFirstMessage = false
+	config.CodexFirstMessage = customMessage
+	config.DefaultWorkspaceToolIDs = []string{}
+	if err := store.Save(config); err != nil {
+		t.Fatal(err)
+	}
+	fields := readConfigObject(t, store, "tools.json")
+	assertConfigJSON(t, fields["codexAutoSendFirstMessage"], "false")
+	encodedMessage, err := json.Marshal(customMessage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertConfigJSON(t, fields["codexFirstMessage"], string(encodedMessage))
+
+	export := filepath.Join(t.TempDir(), "tools.zip")
+	if _, err := store.ExportTo(export); err != nil {
+		t.Fatal(err)
+	}
+	imported, err := NewConfigStore(NewPaths(t.TempDir())).ImportFrom(export)
+	if err != nil || imported.CodexAutoSendFirstMessage || imported.EffectiveCodexFirstMessage() != customMessage || len(imported.DefaultWorkspaceToolIDs) != 0 {
+		t.Fatalf("backup did not preserve the explicit settings: %v", err)
 	}
 }

@@ -594,7 +594,7 @@ func decodeShardsContext(ctx context.Context, files map[string][]byte) (decodedC
 		return decodedConfig{}, err
 	}
 	var tools toolsShard
-	if err := decode(files["tools.json"], &tools, toolsShard{Schema: configShardSchema, DevelopmentTools: []domain.DevelopmentToolConfig{}, DefaultDevelopmentTool: domain.DevelopmentToolIntelliJIdea, DefaultWorkspaceToolIDs: domain.DefaultAppConfig().DefaultWorkspaceToolIDs}, "tools.json"); err != nil {
+	if err := decode(files["tools.json"], &tools, shardsFor(domain.DefaultAppConfig()).Tools, "tools.json"); err != nil {
 		return decodedConfig{}, err
 	}
 	var git gitShard
@@ -627,6 +627,8 @@ func decodeShardsContext(ctx context.Context, files map[string][]byte) (decodedC
 	config.DefaultDevelopmentTool = tools.DefaultDevelopmentTool
 	config.AllowTemporaryDevelopmentToolSelection = tools.AllowTemporaryDevelopmentToolSelection
 	config.DefaultWorkspaceToolIDs = domain.WithoutLegacyCursorTool(tools.DefaultWorkspaceToolIDs)
+	config.CodexAutoSendFirstMessage = tools.CodexAutoSendFirstMessage
+	config.CodexFirstMessage = tools.CodexFirstMessage
 	config.BlockedGitWriteBranches = git.BlockedGitWriteBranches
 	config.GitExecutablePath = git.GitExecutablePath
 	config.MeegleProjects = integrations.MeegleProjects
@@ -729,8 +731,17 @@ func shardsFor(config domain.AppConfig) configShards {
 		Workspace: workspaceShard{Schema: configShardSchema, TaskRoot: config.TaskRoot, DefaultBranchPrefix: config.DefaultBranchPrefix, Repositories: config.Repositories},
 		Services:  servicesShard{Schema: configShardSchema, Services: config.ServiceCatalog()},
 		Tag:       tagShard{Schema: configShardSchema, TagEnabled: config.TagEnabled, TagHistoryMaxGroups: config.TagHistoryMaxGroups, AllowTaskTagTargetEditing: config.AllowTaskTagTargetEditing},
-		Tools:     toolsShard{Schema: configShardSchema, TerminalExecutable: config.TerminalExecutable, DevelopmentTools: config.DevelopmentTools, DefaultDevelopmentTool: config.DefaultDevelopmentTool, AllowTemporaryDevelopmentToolSelection: config.AllowTemporaryDevelopmentToolSelection, DefaultWorkspaceToolIDs: config.DefaultWorkspaceToolIDs},
-		Git:       gitShard{Schema: configShardSchema, BlockedGitWriteBranches: config.BlockedGitWriteBranches, GitExecutablePath: config.GitExecutablePath},
+		Tools: toolsShard{
+			Schema:                                 configShardSchema,
+			TerminalExecutable:                     config.TerminalExecutable,
+			DevelopmentTools:                       config.DevelopmentTools,
+			DefaultDevelopmentTool:                 config.DefaultDevelopmentTool,
+			AllowTemporaryDevelopmentToolSelection: config.AllowTemporaryDevelopmentToolSelection,
+			DefaultWorkspaceToolIDs:                config.DefaultWorkspaceToolIDs,
+			CodexAutoSendFirstMessage:              config.CodexAutoSendFirstMessage,
+			CodexFirstMessage:                      config.CodexFirstMessage,
+		},
+		Git: gitShard{Schema: configShardSchema, BlockedGitWriteBranches: config.BlockedGitWriteBranches, GitExecutablePath: config.GitExecutablePath},
 		Integrations: integrationsShard{
 			Schema:                            configShardSchema,
 			AIRequirementNamingEnabled:        config.AIRequirementNamingEnabled,
@@ -1153,6 +1164,8 @@ type toolsShard struct {
 	DefaultDevelopmentTool                 domain.DevelopmentToolType     "json:\"defaultDevelopmentTool\""
 	AllowTemporaryDevelopmentToolSelection bool                           "json:\"allowTemporaryDevelopmentToolSelection\""
 	DefaultWorkspaceToolIDs                []string                       "json:\"defaultWorkspaceToolIds\""
+	CodexAutoSendFirstMessage              bool                           "json:\"codexAutoSendFirstMessage\""
+	CodexFirstMessage                      string                         "json:\"codexFirstMessage\""
 }
 type gitShard struct {
 	Schema                  int      "json:\"schema\""

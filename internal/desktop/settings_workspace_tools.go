@@ -101,6 +101,10 @@ func (s *app) settingsWorkspaceTools(c *ui.Context, p palette) {
 		for _, option := range normalizeTaskCreationWorkspaceTools(state.workspaceTools, configured) {
 			tool := option
 			selected := containsString(configured, tool.ID)
+			title := tool.DisplayName
+			if tool.ID == "codex" {
+				title = "创建后打开 Codex"
+			}
 			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 				ui.Checkbox(c.Key("settings-workspace-tool-"+tool.ID), &selected, "").Shrink(0).
 					Label("启用 " + tool.DisplayName).Disabled(s.busy).OnChange(func() {
@@ -111,12 +115,33 @@ func (s *app) settingsWorkspaceTools(c *ui.Context, p palette) {
 					s.saveConfigField("defaultWorkspaceToolIds", ids)
 				})
 				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					settingsHelpLabel(c, p, tool.DisplayName, tool.Description, 12, 500)
+					settingsHelpLabel(c, p, title, tool.Description, 12, 500)
 					if !tool.Available {
 						label(c, "当前不可用："+firstNonEmpty(tool.Reason, "未检测到可执行入口"), 10, p.amber).Wrap()
 					}
 				})
 			})
+			if tool.ID == "codex" {
+				s.settingsCodexFirstMessage(c, p, selected)
+			}
 		}
+	})
+}
+
+func (s *app) settingsCodexFirstMessage(c *ui.Context, p palette, openCodex bool) {
+	const messageKey = "codexFirstMessage"
+	value := s.input("setting:"+messageKey, firstNonEmpty(s.configString(messageKey), domain.DefaultCodexFirstMessage))
+	observe := func() {
+		s.autosaveSettingsInput(settingsAutosaveFieldKey(messageKey), value, func(message string) {
+			s.saveConfigField(messageKey, message)
+		})
+	}
+	observe()
+	ui.Column(c).FillWidth().MinWidth(0).Gap(7).Padding(0, 0, 0, 24).Disabled(!openCodex || s.busy).Children(func() {
+		s.settingsSwitch(c, p, "codexAutoSendFirstMessage", "自动发送首条消息", "任务创建后，Codex 会在对应项目的聊天中发送首条消息。若 Codex 提示确认文件夹，请先点击信任。", true)
+		label(c, "首条消息（留空使用默认内容）", 11, p.text).Wrap()
+		ui.TextArea(c.Key("settings-text-"+messageKey), value).FillWidth().MinWidth(0).Height(100).Padding(10).
+			Background(p.surface).Border(1, p.line).Radius(8).
+			Label("首条消息").OnChange(observe)
 	})
 }

@@ -23,6 +23,9 @@ func BuildCodexOpenURI(workspacePath, threadID string, forceNew bool) (string, e
 		}
 		return "codex://threads/" + strings.ToLower(threadID), nil
 	}
-	encoded := strings.ReplaceAll(url.QueryEscape(workspacePath), "+", "%20")
-	return "codex://threads/new?path=" + encoded, nil
+	return "codex://threads/new?path=" + escapeCodexURIValue(workspacePath), nil
+}
+
+func escapeCodexURIValue(value string) string {
+	return strings.ReplaceAll(url.QueryEscape(value), "+", "%20")
 }

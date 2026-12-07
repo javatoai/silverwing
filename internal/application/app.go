@@ -33,6 +33,7 @@ type App struct {
 	Integrations                 *integrations.Service
 	Platform                     *platform.Service
 	codexDesktop                 codexDesktopService
+	codexFirstMessageClient      taskCodexFirstMessageClient
 	diffSessionsMu               sync.Mutex
 	diffSessions                 *workspace.WorkspaceGitDiffSessionManager
 	startupMigrationDiagnostics  []string

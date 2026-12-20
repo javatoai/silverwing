@@ -2,7 +2,6 @@ package releasenotice
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 )
 
@@ -42,7 +41,7 @@ func TestBranchCardDynamicLinkedHeadlineAndServiceTable(t *testing.T) {
 	if first["service"] != service || first["branch"] != branch {
 		t.Fatal("long service or branch changed", raw)
 	}
-	if table["rows"].([]any)[1].(map[string]any)["branch"] != "release/b" || strings.Contains(raw, "UAT") || strings.Contains(raw, "genbu") {
+	if table["rows"].([]any)[1].(map[string]any)["branch"] != "release/b" {
 		t.Fatal(raw)
 	}
 }

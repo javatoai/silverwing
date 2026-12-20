@@ -25,7 +25,7 @@ func tagHistoryScopeFromAction(action Action) TagHistoryScope {
 
 func (a *App) tagHistoryActionScope(config domain.AppConfig, action Action) ([]domain.TaskManifest, []domain.TaskManifest, error) {
 	_, scoped := action.Payload["tagHistoryTaskPath"]
-	required := scoped || action.Kind == "tag.history.delete" || action.Kind == "tag.history.clear" || action.Kind == "tag.history.build-log" || strings.HasPrefix(action.Kind, "tag.history.uat-")
+	required := scoped || action.Kind == "tag.history.delete" || action.Kind == "tag.history.clear" || action.Kind == "tag.history.build-log"
 	owner := tagHistoryScopeFromAction(action)
 	if !required {
 		// Legacy reads may omit the scope. Validate any supplied values.

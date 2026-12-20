@@ -63,7 +63,7 @@ func abortConflictFixture(t *testing.T, stage string) (*fixture, Batch) {
 		fix := f.feature("hotfix/online", "base.txt", "online change\n", f.base)
 		f.run(f.seed, "tag", "2.3.43.1", fix)
 		f.run(f.seed, "push", "origin", "2.3.43.1")
-		f.g.versions = []string{"2.3.43.1"}
+		f.baseline("2.3.43.1")
 		p, e := f.s.Inspect(context.Background(), f.selection)
 		if e != nil {
 			t.Fatal(e)
@@ -102,7 +102,6 @@ func TestProductionAbortAllMergeStagesPreservesHistoryAndAllowsRetry(t *testing.
 			beforeRefs := f.run(f.remote, "show-ref")
 			g := &abortGitHook{Git: f.s.Git}
 			f.s.Git = g
-			calls := f.g.calls
 			completed, err := f.s.AbortMerge(context.Background(), b.ID, b.Target, m)
 			if err != nil || completed.Intent != nil || completed.Phase != "READY" || completed.Ended || completed.TagPlan != nil {
 				t.Fatalf("abort failed: %+v / %v", completed, err)
@@ -121,8 +120,8 @@ func TestProductionAbortAllMergeStagesPreservesHistoryAndAllowsRetry(t *testing.
 			if text, err := os.ReadFile(filepath.Join(m.Worktree, "untracked-user-note.txt")); err != nil || string(text) != "keep this\n" {
 				t.Fatal("untracked file lost")
 			}
-			if f.run(f.remote, "show-ref") != beforeRefs || f.g.calls != calls || g.aborts(t) != 1 {
-				t.Fatal("abort changed remote refs, rechecked Genbu, or ran twice")
+			if f.run(f.remote, "show-ref") != beforeRefs || g.aborts(t) != 1 {
+				t.Fatal("abort changed remote refs, or ran twice")
 			}
 			if _, err := f.s.AbortMerge(context.Background(), b.ID, b.Target, m); err == nil || g.aborts(t) != 1 {
 				t.Fatal("duplicate confirmation performed another mutation")
@@ -160,7 +159,6 @@ func TestProductionAbortRecoversCommandCancellationAndCompletionSaveFailure(t *t
 				// Each previous case finished its abort. Start an independent
 				// merge/worktree without rebuilding the same remote and Tag history.
 				f.s = New(f.s.Paths, f.s.Config, f.git, process.NewRunner())
-				f.s.Genbu = f.g
 				var err error
 				b, err = f.s.MergeFeature(context.Background(), b.ID, b.Intent.SourceBranch, b.Intent.Merge.SourceSHA, b.ReleaseSHA)
 				if err == nil || b.Phase != "CONFLICT" {
@@ -207,7 +205,6 @@ func TestProductionAbortRecoversCommandCancellationAndCompletionSaveFailure(t *t
 				t.Fatal("incomplete abort lost its phase")
 			}
 			f.s = New(f.s.Paths, f.s.Config, f.git, process.NewRunner())
-			f.s.Genbu = f.g
 			if mode != "save-intent" {
 				for _, action := range []func() error{
 					func() error { _, e := f.s.Resume(context.Background(), b.ID); return e },

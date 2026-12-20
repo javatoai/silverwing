@@ -46,8 +46,6 @@ func TestTaskCommandsRejectInvalidRequestsBeforeProfile(t *testing.T) {
 		{"search", "--type", "bogus"}, {"search", "one", "two"},
 		{"correct", "--text", "new"}, {"correct", "--id", "  ", "--text", "new"},
 		{"log", "--text", "new", "--request-id", "  "},
-		{"delivery", "uat"}, {"delivery", "uat", "--operation", "../another-task"},
-		{"delivery", "dragon", "--approval", "-1"}, {"delivery", "dragon", "--approval", "1", "--ready"},
 		{"delivery", "add", "--text", "伪造发布成功"},
 	} {
 		taskCLI(t, home, exitUsage, append([]string{"task", "progress"}, args...)...)

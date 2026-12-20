@@ -27,7 +27,6 @@ func (s *app) productionPresentationState() *productionPresentation {
 }
 
 func (s *app) publishProductionPresentation() {
-	defer s.publishGenbuReadDialogs()
 	state := s.releaseUnit.state.production
 	if state == nil || state.presentation == nil {
 		return

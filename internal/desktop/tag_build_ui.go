@@ -159,8 +159,8 @@ func (s *app) submitTagBuildBatch() {
 		state.Preview = nil
 		return
 	}
-	if state.RetryOf != nil && !s.failedTagCurrent(*state.RetryOf) {
-		state.Error = "原 Tag 的构建失败状态已变化，请核对最新结果。"
+	if state.RetryOf != nil && !s.publishedTagCurrent(*state.RetryOf) {
+		state.Error = "原 Tag 的推送记录已变化，请核对最新结果。"
 		return
 	}
 	t := s.taskUnit.currentTask()

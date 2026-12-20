@@ -18,9 +18,9 @@ func TestTagTargetBranchPickerQualifiesSingleRemoteInput(t *testing.T) {
 		input, wantTarget string
 		clone             bool
 	}{
-		{"single", []string{"company"}, "release/test", "release/uat", "release/v2/hotfix", "company/release/v2/hotfix", false},
-		{"multiple", []string{"company", "mirror"}, "company/release/test", "company/release/uat", "mirror/release/v2/hotfix", "mirror/release/v2/hotfix", false},
-		{"clone", []string{"origin"}, "release/test", "release/uat", "release/v2/hotfix", "origin/release/v2/hotfix", true},
+		{"single", []string{"company"}, "release/test", "release/staging", "release/v2/hotfix", "company/release/v2/hotfix", false},
+		{"multiple", []string{"company", "mirror"}, "company/release/test", "company/release/staging", "mirror/release/v2/hotfix", "mirror/release/v2/hotfix", false},
+		{"clone", []string{"origin"}, "release/test", "release/staging", "release/v2/hotfix", "origin/release/v2/hotfix", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s, root, _ := repositoryScopeFreshnessFixture(t)
@@ -59,7 +59,7 @@ func TestTagTargetBranchPickerQualifiesSingleRemoteInput(t *testing.T) {
 			}
 			state.Choices.Open = true
 			state.Choices.Remote = remote
-			state.Choices.Branches = []string{remote + "/release/uat"}
+			state.Choices.Branches = []string{remote + "/release/staging"}
 			tester := ui.NewTester(func() { s.renderTagTargetDialog(setTheme(false)) }, 960, 800)
 			input, found := tester.AccessNamed("测试目标分支输入")
 			if !found || input.Value != tt.current || !slices.Contains(tester.Texts(), "当前目标："+tt.current) {
@@ -71,7 +71,7 @@ func TestTagTargetBranchPickerQualifiesSingleRemoteInput(t *testing.T) {
 			if err := tester.Click(tt.choice); err != nil {
 				t.Fatal(err)
 			}
-			if state.Draft != remote+"/release/uat" {
+			if state.Draft != remote+"/release/staging" {
 				t.Fatalf("branch pick lost the qualified ref: %q", state.Draft)
 			}
 			if err := tester.Click("测试目标分支输入"); err != nil {

@@ -4,8 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-
-	"silverwing-go/internal/domain"
 )
 
 func TestProductionInspectionUsesRemoteNamesWithoutFetchingUnrelatedTags(t *testing.T) {
@@ -14,7 +12,7 @@ func TestProductionInspectionUsesRemoteNamesWithoutFetchingUnrelatedTags(t *test
 		f.run(f.seed, "tag", "-a", tag, f.base, "-m", tag)
 	}
 	f.run(f.seed, "push", "origin", "--tags")
-	f.g.versions = []string{"2.3.43.1"}
+	f.baseline("2.3.43.1")
 	git := &observedGit{Git: f.git}
 	f.s.Git = git
 	p, err := f.s.Inspect(context.Background(), f.selection)
@@ -99,51 +97,5 @@ func TestProductionContainedFeaturePreservesPreparedTag(t *testing.T) {
 	b = f.merge(b, "feature/already", sha)
 	if b.TagPlan == nil || b.TagPlan.Token != token || b.ReleaseSHA != head || len(b.Branches) != 1 {
 		t.Fatal("contained feature discarded valid preparation or appended duplicate history")
-	}
-}
-
-type perTagGenbu struct {
-	fakeGenbu
-	seen []string
-}
-
-func (g *perTagGenbu) Status(_ context.Context, _ domain.AppConfig, _ string, tag string) (domain.GenbuTagProbeStatus, error) {
-	g.seen = append(g.seen, tag)
-	state := domain.GenbuFailed
-	if tag == "2.3.44.1" {
-		state = domain.GenbuSuccess
-	}
-	return domain.GenbuTagProbeStatus{Build: state}, nil
-}
-
-func TestProductionBuildRefreshRetainsIndependentOlderPendingResults(t *testing.T) {
-	f := newFixture(t)
-	b := f.create()
-	b.Tags = []Tag{{Name: "2.3.44", Status: unknownStatus()}, {Name: "2.3.44.1", Status: unknownStatus()}}
-	if err := f.s.Store.Save(&b); err != nil {
-		t.Fatal(err)
-	}
-	g := &perTagGenbu{}
-	f.s.Genbu = g
-	b, err := f.s.RefreshBuild(context.Background(), b.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(g.seen, ",") != "2.3.44,2.3.44.1" || b.Tags[0].Status.Build != domain.GenbuFailed || b.Tags[1].Status.Build != domain.GenbuSuccess {
-		t.Fatalf("mixed Tag results: %+v %v", b.Tags, g.seen)
-	}
-	// A later push must not leave a previously successful Tag with a probe
-	// warning permanently blocking batch cleanup. Other confirmed successes
-	// remain eligible for the existing skip optimization.
-	b.Tags[0].Status = domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess, FailureReason: new("读取失败")}
-	b.Tags = append(b.Tags, Tag{Name: "2.3.44.2", Status: unknownStatus()})
-	if err := f.s.Store.Save(&b); err != nil {
-		t.Fatal(err)
-	}
-	g.seen = nil
-	b, err = f.s.RefreshBuild(t.Context(), b.ID)
-	if err != nil || strings.Join(g.seen, ",") != "2.3.44,2.3.44.2" ||
-		!b.Tags[0].confirmedBuildResult() || b.Tags[0].Status.Build != domain.GenbuFailed {
-		t.Fatalf("recheck of unconfirmed older Tag: %+v %v %v", b.Tags, g.seen, err)
 	}
 }

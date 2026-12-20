@@ -31,14 +31,7 @@ func (a *App) Dispatch(ctx context.Context, action Action) (ActionResult, error)
 	if strings.HasPrefix(action.Kind, "migration.") || action.Kind == "config.import-preview" {
 		return a.configurationAction(ctx, action)
 	}
-	if result, err, handled := ExecuteUATAction(ctx, a, action); handled {
-		return result, err
-	}
 	switch action.Kind {
-	case "platform.connections", "platform.credentials.save", "platform.connection.set", "platform.login.test":
-		return a.platformConnectionAction(ctx, action)
-	case "tag.history.uat-batch-preview", "tag.history.uat-batch-submit":
-		return ExecuteUATBatchAction(ctx, a, action)
 	case "config.task-root.save":
 		return a.saveTaskRootSwitch(ctx, action)
 	case "config.materials-root.save":
@@ -131,9 +124,6 @@ func (a *App) Dispatch(ctx context.Context, action Action) (ActionResult, error)
 	case "instructions.read", "instructions.draft", "instructions.save", "instructions.images.import":
 		return a.instructionAction(ctx, action)
 	}
-	if strings.HasPrefix(action.Kind, taskServicesActionPrefix) || strings.HasPrefix(action.Kind, serviceRuntimeActionPrefix) {
-		return a.taskServicesAction(ctx, action)
-	}
 	if strings.HasPrefix(action.Kind, "task.files.") {
 		return a.taskFilesAction(ctx, action)
 	}
@@ -216,7 +206,7 @@ func (a *App) serviceConfig(action Action) (ActionResult, error) {
 			strategy = domain.WorkspaceStrategy(raw)
 		}
 		module := domain.ServiceModuleConfig{ID: "default", Name: "default", Strategy: strategy, TagEnabled: true, TagMode: domain.TagBuildMergeToTargetBranch, TagMessagePrefix: "Tag", CustomCommands: []domain.WorkspaceCommandConfig{}}
-		service := domain.GroupServiceConfig{ID: id, Enabled: true, DisplayName: textPayload(action, "name"), GenbuServiceName: textPayload(action, "name"), RepositoryID: textPayload(action, "repositoryId"), MasterBranch: masterBranch, TestTagBaselineRef: "origin/release/test", DevelopmentTool: c.DefaultDevelopmentTool, Modules: []domain.ServiceModuleConfig{module}, Bootstrap: domain.BootstrapConfig{CopyRules: []domain.BootstrapCopyRule{}, Commands: []domain.BootstrapCommand{}}}
+		service := domain.GroupServiceConfig{ID: id, Enabled: true, DisplayName: textPayload(action, "name"), RepositoryID: textPayload(action, "repositoryId"), MasterBranch: masterBranch, TestTagBaselineRef: "origin/main", DevelopmentTool: c.DefaultDevelopmentTool, Modules: []domain.ServiceModuleConfig{module}, Bootstrap: domain.BootstrapConfig{CopyRules: []domain.BootstrapCopyRule{}, Commands: []domain.BootstrapCommand{}}}
 		if index >= 0 {
 			service = c.Services[index]
 			if name := textPayload(action, "name"); name != "" {

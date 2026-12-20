@@ -428,7 +428,7 @@ func TestTagJobTypedDirtyAndPartialResumeReuseExistingWorkflow(t *testing.T) {
 	}
 }
 
-func TestTagJobTransitionAndProbeCASKeepFieldOwnership(t *testing.T) {
+func TestTagJobTransitionPreservesHistoricalStatus(t *testing.T) {
 	task, _ := tagProgressTaskFixture(t)
 	item, err := task.Plan(context.Background(), "service:module", "", "batch")
 	if err != nil {
@@ -441,29 +441,16 @@ func TestTagJobTransitionAndProbeCASKeepFieldOwnership(t *testing.T) {
 	if err := task.service.store.save(context.Background(), task.Directory(), operation); err != nil {
 		t.Fatal(err)
 	}
-	stale := operation
-	if err := task.service.transition(context.Background(), task.Directory(), &operation, domain.TagOperationSuccess, nil, nil, nil, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	_, changed, err := task.service.store.updateIfUnchanged(context.Background(), task.Directory(), stale, func(current domain.TagOperation) domain.TagOperation {
-		current.GenbuStatus.Build = domain.GenbuFailed
-		return current
-	})
-	if err != nil || changed {
-		t.Fatal("stale query overwrote a newer local phase")
-	}
-	_, changed, err = task.service.store.updateIfUnchanged(context.Background(), task.Directory(), operation, func(current domain.TagOperation) domain.TagOperation {
-		current.GenbuStatus.Build = domain.GenbuBuilding
-		return current
-	})
-	if err != nil || !changed {
+	saved := operation
+	saved.BuildStatus.Build = domain.StageBuilding
+	if err := task.service.store.save(context.Background(), task.Directory(), saved); err != nil {
 		t.Fatal(err)
 	}
 	if err := task.service.transition(context.Background(), task.Directory(), &operation, domain.TagOperationSuccess, nil, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if operation.GenbuStatus.Build != domain.GenbuBuilding {
-		t.Fatal("local progress overwrote accepted Genbu status")
+	if operation.BuildStatus.Build != domain.StageBuilding {
+		t.Fatal("local progress overwrote historical build status")
 	}
 }
 

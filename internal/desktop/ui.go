@@ -49,10 +49,6 @@ func (s *app) renderWorkspaceShell(p palette, shell *desktopShell) {
 		content.Children(func() {
 			s.renderFirstRunReturn(p, shell)
 			ui.DynamicOn(shell.page.Get, func(k desktopPageKey) {
-				if k.awaitingGenbu {
-					label("正在读取 Genbu 连接设置…", 14, p.muted).Style(style.Padding(24))
-					return
-				}
 				switch k.page {
 				case "production":
 					s.renderProductionPage(p)
@@ -79,7 +75,6 @@ func (s *app) renderDesktopLayers(p palette, shell *desktopShell) {
 	w := &s.workspaceUnit.state
 	r := &s.releaseUnit.state
 	m := &s.materialsUnit.state
-	services := &s.taskServicesUnit
 
 	type actionOwner struct {
 		open       bool
@@ -117,27 +112,11 @@ func (s *app) renderDesktopLayers(p palette, shell *desktopShell) {
 	desktopLayer(shell, func() *workspaceMergeBatchUIState { return w.workspaceMergeBatch }, func() { s.renderWorkspaceMergeBatchDialog(p) })
 	desktopLayer(shell, func() *workspaceHistoryState { return w.workspaceHistory }, func() { s.renderWorkspaceHistoryDialog(p) })
 	desktopLayer(shell, func() *tagBuildViewState { return r.tagBuild }, func() { s.renderTagBuildDialog(p) })
-	desktopLayer(shell, func() *dragonQAViewState { return t.dragonQA }, func() { s.renderDragonQADialog(p) })
 	desktopLayer(shell, func() *tagTargetViewState { return r.tagTarget }, func() { s.renderTagTargetDialog(p) })
 	s.renderProductionDiffDialog(p)
 	s.renderProductionWorktreesDialog(p)
 	s.renderProductionHistoryDialog(p)
 	desktopLayer(shell, func() *taskBranchInfoState { return t.taskBranchInfo }, func() { s.renderTaskBranchInfoDialog(p) })
-	desktopLayer(shell, func() *taskServiceDialog {
-		for _, v := range []*taskServicesView{services.linked, services.catalog, services.current} {
-			if v != nil && v.dialog != nil {
-				return v.dialog
-			}
-		}
-		return nil
-	}, func() { s.renderTaskServiceDialog(p) })
-	type genbuDialogs struct {
-		buildLog  *genbuBuildLogDialogState
-		approvals *genbuApprovalsDialogState
-	}
-	desktopLayer(shell, func() genbuDialogs { return genbuDialogs{s.genbuBuildLog, s.genbuApprovals} }, func() { s.renderGenbuReadDialogs(p) })
-	desktopLayer(shell, func() *uatPodActionDialog { return services.uatDialog }, func() { s.renderUATPodActionDialog(p) })
-	desktopLayer(shell, func() *uatBatchReleaseDialog { return services.uatBatchDialog }, func() { s.renderUATBatchDialog(p) })
 	desktopLayer(shell, func() *workspaceCommandUIState {
 		if workspaceCommandDialogVisible(s.page, s.tab) {
 			return w.workspaceCommand

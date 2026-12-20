@@ -222,10 +222,6 @@ func (s *app) serviceFormPayload(form actionForm, payload map[string]any) (strin
 		if err != nil {
 			return "", err
 		}
-		genbuProbeEnabled, err := parseFormBool(payload, "genbuProbeEnabled", false)
-		if err != nil {
-			return "", err
-		}
 		copyRules, err := parseJSONArrayField(payload, "bootstrapCopyRules")
 		if err != nil {
 			return "", err
@@ -238,17 +234,13 @@ func (s *app) serviceFormPayload(form actionForm, payload map[string]any) (strin
 		if err != nil {
 			return "", err
 		}
-		genbuServiceName := payloadString(payload, "genbuServiceName")
-		if genbuServiceName == "" {
-			genbuServiceName = name
-		}
 		baseline := payloadString(payload, "testTagBaselineRef")
 		if baseline == "" {
-			baseline = "origin/release/test"
+			baseline = "origin/main"
 		}
 		payload["service"] = map[string]any{
 			"id": serviceID, "repositoryId": repositoryID, "displayName": name,
-			"enabled": enabled, "genbuProbeEnabled": genbuProbeEnabled, "genbuServiceName": genbuServiceName,
+			"enabled":      enabled,
 			"masterBranch": masterBranch, "testTagBaselineRef": baseline,
 			"developmentTool": firstNonEmpty(payloadString(payload, "developmentTool"), "INTELLIJ_IDEA"), "modules": []any{map[string]any{
 				"id": "default", "name": "default", "strategy": strategy,
@@ -276,17 +268,11 @@ func (s *app) serviceFormPayload(form actionForm, payload map[string]any) (strin
 	}
 	service["masterBranch"] = masterBranch
 	service["testTagBaselineRef"] = payloadString(payload, "testTagBaselineRef")
-	service["genbuServiceName"] = payloadString(payload, "genbuServiceName")
 	enabled, err := parseFormBool(payload, "enabled", true)
 	if err != nil {
 		return "", err
 	}
-	genbuProbeEnabled, err := parseFormBool(payload, "genbuProbeEnabled", false)
-	if err != nil {
-		return "", err
-	}
 	service["enabled"] = enabled
-	service["genbuProbeEnabled"] = genbuProbeEnabled
 	service["developmentTool"] = payloadString(payload, "developmentTool")
 	service["commitMessageTemplate"] = payloadString(payload, "commitMessageTemplate")
 	copyRules, err := parseJSONArrayField(payload, "bootstrapCopyRules")

@@ -14,15 +14,10 @@ func (a *App) productionTagService(ctx context.Context) (*production.Service, er
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	client, err := a.genbuClient(ctx)
-	if err != nil {
-		return nil, err
-	}
 	service, err := a.productionService()
 	if err != nil {
 		return nil, err
 	}
-	service.Genbu = client
 	return service, nil
 }
 

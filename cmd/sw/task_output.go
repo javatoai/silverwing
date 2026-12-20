@@ -163,9 +163,6 @@ func printTaskCommand(out io.Writer, cmd string, data any) {
 				label = "已存在，沿用原记录"
 			}
 			fmt.Fprintf(out, "%s · %s · %s\n", label, v.Task, v.Recorded.ID)
-			if strings.HasPrefix(cmd, "task progress delivery ") {
-				fmt.Fprintln(out, v.Recorded.Text)
-			}
 			if id := v.Recorded.SupersededBy; id != "" {
 				fmt.Fprintf(out, "原记录已被修正 → %s\n", id)
 			}

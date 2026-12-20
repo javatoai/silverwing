@@ -11,7 +11,7 @@ import (
 func tagJobGroupRecord(id, group string) application.TagRecord {
 	return application.TagRecord{ID: id, TaskID: "task-a", BatchID: group, ServiceID: "service-" + id, ModuleID: "module", ServiceName: "fixture-service-" + id,
 		Tag: "fixture-tag-" + id, State: "SUCCESS", SourceBranch: "feature/fixture", TargetBranch: "release/test", CreatedAt: "2026-10-15 12:00:00", Updated: "2026-10-15 12:01:00",
-		GenbuStatus: domain.GenbuTagProbeStatus{Build: domain.GenbuUnknown, UAT: domain.GenbuUnknown, Production: domain.GenbuUnknown}}
+		BuildStatus: domain.BuildStatus{Build: domain.StageUnknown, Production: domain.StageUnknown}}
 }
 
 func tagJobGroupItem(id, kind string, record application.TagRecord) application.TagJobItem {

@@ -8,7 +8,7 @@ import (
 	"silverwing-go/internal/application"
 )
 
-func TestServiceOptionalKeepsSNBTagHistoryWithoutBuildTargets(t *testing.T) {
+func TestServiceOptionalKeepsTagHistoryWithoutBuildTargets(t *testing.T) {
 	s, _ := taskMenuFixture(t)
 	s.taskUnit.state.tasks[0].workspaces = nil
 	task := s.taskUnit.state.tasks[0]

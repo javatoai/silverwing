@@ -211,8 +211,10 @@ func (c AppConfig) Validate() error {
 	if c.SchemaVersion != CurrentAppConfigSchemaVersion {
 		return fmt.Errorf("配置 schema 不受支持：%s", c.SchemaVersion)
 	}
-	if err := c.EffectiveLarkNotice().Validate(); err != nil {
-		return err
+	if c.LarkNotice != nil {
+		if err := c.LarkNotice.Validate(); err != nil {
+			return err
+		}
 	}
 	if c.AIRequirementNamingModel == "" || strings.TrimSpace(c.AIRequirementNamingModel) != c.AIRequirementNamingModel || strings.IndexFunc(c.AIRequirementNamingModel, unicode.IsSpace) >= 0 {
 		return fmt.Errorf("AI 命名模型不合法")
@@ -437,14 +439,16 @@ func (s ServiceModuleConfig) Validate() error {
 	return nil
 }
 func (s ServiceConfig) Validate() error {
+	switch s.ProductionMergeMode {
+	case "", "merge", "ff-only", "squash":
+	default:
+		return fmt.Errorf("生产合并方式必须为 merge、ff-only 或 squash")
+	}
 	if s.ID == "" || s.RepositoryID == "" || s.DisplayName == "" {
 		return fmt.Errorf("服务 ID、仓库 ID 和服务名称不能为空")
 	}
 	if !safeDirectoryIdentifier(s.ID) {
 		return fmt.Errorf("服务 ID 必须是安全且稳定的目录片段")
-	}
-	if s.GenbuProbeEnabled && s.GenbuServiceName == "" {
-		return fmt.Errorf("启用 Genbu 探测时必须配置 Genbu 服务名")
 	}
 	if _, e := ParseRemoteBranchRef(s.MasterBranch); e != nil {
 		return e

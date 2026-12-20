@@ -2,7 +2,7 @@ package desktop
 
 import "fmt"
 
-var taskContentTabOrder = [...]int{0, 1, taskProgressTab, 2, taskTagTab, taskFilesTab, taskProjectInstructionsTab, taskServicesTab, taskTerminalTab}
+var taskContentTabOrder = [...]int{0, 1, taskProgressTab, 2, taskTagTab, taskFilesTab, taskProjectInstructionsTab, taskTerminalTab}
 
 // Reading view IDs are stable across label changes and keep CLI indices intact.
 func normalizeHiddenTaskTabs(hidden []string) []string {
@@ -130,7 +130,7 @@ func (s *app) setTaskContentTabEnabled(index int, enabled bool) bool {
 }
 
 func (s *app) reconcileTaskContentTabs() {
-	if s.initialGenbuRouteWaiting() || s.tab == taskProjectInstructionsTab && s.loading {
+	if s.tab == taskProjectInstructionsTab && s.loading {
 		return
 	}
 	if !s.taskContentTabAvailable(s.tab) || (s.page != "tasks" && s.page != "archive" && !s.taskContentTabEnabled(s.tab)) {

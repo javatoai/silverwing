@@ -60,7 +60,7 @@ func (s *app) openProductionHistory(v *productionView) {
 	}
 	d := &productionHistoryDialog{Open: true, View: v, State: s.releaseUnit.state.production, Selection: v.Selection,
 		Home: s.snapshot.Home, Scope: s.currentProductionScope(), ServiceName: name, RowErrors: map[string]string{},
-		readOnly: s.productionGenbuProbeDisabled(v.Selection.ServiceID)}
+		readOnly: s.productionServiceDisabled(v.Selection.ServiceID)}
 	s.releaseUnit.state.production.historyDialog = d
 	s.readProductionHistory(d)
 }
@@ -340,7 +340,7 @@ func productionHistoryBuild(b production.Batch) string {
 	if len(b.Tags) == 0 {
 		return "未构建"
 	}
-	return productionTagBuildLabel(b.Tags[len(b.Tags)-1].Status.Build)
+	return productionPushLabel(b.Tags[len(b.Tags)-1])
 }
 
 func (s *app) renderProductionHistoryRow(p palette, d *productionHistoryDialog, b production.Batch, blocked bool) {
@@ -425,7 +425,6 @@ func (s *app) renderProductionHistoryDetail(p palette, d *productionHistoryDialo
 				if !d.readOnly && len(b.Tags) > 0 {
 					productionButton("production-ended-refresh-build", "刷新状态", p, false, blocked).OnClick(s.productionAction(func() {
 						s.requestProductionHistoryDetail(d, b, "production.refresh-build")
-						s.productionTagRuntimeFor(b, true)
 					}))
 				}
 			})

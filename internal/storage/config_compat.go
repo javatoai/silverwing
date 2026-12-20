@@ -383,7 +383,8 @@ func configElementType(t reflect.Type) reflect.Type {
 func configJSONNull(data []byte) bool { return bytes.Equal(bytes.TrimSpace(data), []byte("null")) }
 
 func retiredConfigField(t reflect.Type, name string) bool {
-	return (t == reflect.TypeOf(integrationsShard{}) && name == "requirementMaterialsFeishuTarget") ||
+	return (t == reflect.TypeOf(integrationsShard{}) && (name == "requirementMaterialsFeishuTarget" || name == "genbuExecutablePath" || name == "genbuExecutableAutoDetected" || name == "dragonExecutablePath" || name == "dragonExecutableAutoDetected")) ||
+		(t == reflect.TypeOf(domain.OptionalCLISettings{}) && (name == "dragon" || name == "genbu")) || (t == reflect.TypeOf(domain.ServiceConfig{}) && (name == "genbuProbeEnabled" || name == "genbuServiceName")) ||
 		(t == reflect.TypeOf(workspaceShard{}) && name == "workspaceRoot")
 }
 
@@ -393,6 +394,17 @@ func importedConfigFiles(imported decodedConfig) (map[string][]byte, error) {
 	files := make(map[string][]byte, len(imported.Files))
 	for name, data := range imported.Files {
 		files[name] = data
+	}
+	if raw, ok := files["services.json"]; ok {
+		typ := reflect.TypeOf(servicesShard{})
+		known, err := knownConfigJSON(raw, typ)
+		if err != nil {
+			return nil, err
+		}
+		files["services.json"], err = mergeConfigJSON(raw, known, typ, "services.json")
+		if err != nil {
+			return nil, err
+		}
 	}
 	var workspace map[string]json.RawMessage
 	if err := json.Unmarshal(files["workspace.json"], &workspace); err != nil {
@@ -409,6 +421,22 @@ func importedConfigFiles(imported decodedConfig) (map[string][]byte, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(files["integrations.json"], &fields); err != nil {
 		return nil, err
+	}
+	if raw, ok := fields["optionalCLIs"]; ok {
+		var switches map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &switches); err != nil {
+			return nil, err
+		}
+		for name := range switches {
+			if retiredConfigField(reflect.TypeOf(domain.OptionalCLISettings{}), name) {
+				delete(switches, name)
+			}
+		}
+		data, err := json.Marshal(switches)
+		if err != nil {
+			return nil, err
+		}
+		fields["optionalCLIs"] = data
 	}
 	for name := range fields {
 		if retiredConfigField(reflect.TypeOf(integrationsShard{}), name) {

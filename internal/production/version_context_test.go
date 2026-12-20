@@ -19,7 +19,7 @@ func TestProductionVersionSequenceOfflineFixture(t *testing.T) {
 	t.Setenv("GIT_COMMITTER_DATE", "2020-07-29T00:00:00Z")
 	f.run(f.seed, "tag", "-a", "6.6.6", "-m", "test_jvm", f.base)
 	f.run(f.seed, "push", "origin", "refs/tags/2.4.36", "refs/tags/2.4.37", "refs/tags/6.6.6", "refs/heads/release/2.4.37")
-	f.g.versions = []string{"2.4.36"}
+	f.baseline("2.4.36")
 	ctx := context.Background()
 	p, err := f.s.Inspect(ctx, f.selection)
 	if err != nil {
@@ -103,9 +103,9 @@ func TestProductionNewReleaseVersionContext(t *testing.T) {
 		{name: "major series has later Tag", version: "3.0.0", preview: Preview{ProductionTag: "2.4.36", Tags: []string{"3.0.2", "6.6.6"}}, wantError: []string{"同系列", "Tag 3.0.2", "release/3.0.3"}},
 		{name: "minor series has later branch", version: "2.5.0", preview: Preview{ProductionTag: "2.4.36", Branches: []string{"release/2.5.2"}}, wantError: []string{"同系列", "release/2.5.2", "release/2.5.3"}},
 		{name: "hotfix in upgrade series", version: "3.0.0", preview: Preview{ProductionTag: "2.4.36", Tags: []string{"3.0.0.1"}}, wantError: []string{"占用", "3.0.0.1", "release/3.0.1"}},
-		{name: "older series", version: "2.3.99", preview: Preview{ProductionTag: "2.4.36", Tags: []string{"2.4.37"}}, wantError: []string{"线上生产 Tag 2.4.36", "release/2.4.38"}},
+		{name: "older series", version: "2.3.99", preview: Preview{ProductionTag: "2.4.36", Tags: []string{"2.4.37"}}, wantError: []string{"生产基线 Tag 2.4.36", "release/2.4.38"}},
 		{name: "equal production", version: "2.4.36", preview: Preview{ProductionTag: "2.4.36"}, wantError: []string{"必须大于", "2.4.36", "release/2.4.37"}},
-		{name: "behind current hotfix", version: "2.4.36", preview: Preview{ProductionTag: "2.4.36.1"}, wantError: []string{"线上生产 Tag 2.4.36.1", "release/2.4.37"}},
+		{name: "behind current hotfix", version: "2.4.36", preview: Preview{ProductionTag: "2.4.36.1"}, wantError: []string{"生产基线 Tag 2.4.36.1", "release/2.4.37"}},
 		{name: "pre-release does not occupy", version: "2.4.38", preview: Preview{ProductionTag: "2.4.36", Tags: []string{"2.4.38.beta-1"}, Branches: []string{"release/2.4.38-rc1"}}},
 		{name: "typed version with nonnumeric production Tag", version: "2.4.38", preview: Preview{ProductionTag: "production-current", Tags: []string{"6.6.6"}}},
 		{name: "typed version still respects target series", version: "3.0.0", preview: Preview{ProductionTag: "production-current", Tags: []string{"3.0.2"}}, wantError: []string{"3.0.2", "release/3.0.3"}},
@@ -164,7 +164,7 @@ func TestProductionAutomaticNonnumericBaselineAndExistingCreateRecovery(t *testi
 	f.run(f.seed, "tag", "production-current", f.base)
 	f.run(f.seed, "tag", "6.6.6", f.base)
 	f.run(f.seed, "push", "origin", "refs/tags/production-current", "refs/tags/6.6.6")
-	f.g.versions = []string{"production-current"}
+	f.baseline("production-current")
 	p, err := f.s.Inspect(ctx, f.selection)
 	if err != nil || p.ProductionTag != "production-current" || p.ProductionSHA != f.base || p.SuggestedVersion != "" || !strings.Contains(p.Warning, "手工填写") {
 		t.Fatalf("automatically detected nonnumeric Tag should leave the new release number open: %+v / %v", p, err)
@@ -178,7 +178,6 @@ func TestProductionAutomaticNonnumericBaselineAndExistingCreateRecovery(t *testi
 	// A newer remote Tag must not invalidate or recreate the pending release.
 	f.run(f.remote, "update-ref", "refs/tags/2.3.50", f.base)
 	f.s = New(f.s.Paths, f.s.Config, f.git, process.NewRunner())
-	f.s.Genbu = f.g
 	stored, err := f.s.Store.Load(b.ID)
 	if err != nil || stored.Version != "2.3.44" || stored.Intent == nil || stored.ReleaseCreatedAt != "" {
 		t.Fatalf("existing batch could not load: %+v / %v", stored, err)

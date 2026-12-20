@@ -22,8 +22,6 @@ func TestProductionInspectReleaseBranchesSkipsBaselineAndRetainsDrift(t *testing
 	}
 	git := &observedGit{Git: f.s.Git}
 	f.s.Git = git
-	f.g.onVersions = func() { t.Fatal("loading feature branch choices queried the production version") }
-	f.g.onStatus = func() { t.Fatal("loading feature branch choices queried Tag status") }
 	ctx := WithProgress(context.Background(), func(p Progress) {
 		if p.Step == 1 {
 			t.Fatalf("loading feature branch choices reported production baseline progress: %+v", p)

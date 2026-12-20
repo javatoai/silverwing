@@ -55,7 +55,7 @@ func TestRequirementProgressLiveCards(t *testing.T) {
 			a, billing := &state.requirements[0], &state.requirements[1]
 			a.Title, a.Status = "【P1】支持琴岛通随用随充", "测试中"
 			a.WorkItem.MySprintEstimateDays = refreshTestString("1")
-			billing.Title, billing.Status = "开卡费用查询", "待提测"
+			billing.Title, billing.Status = "开卡费用查询", "待测试"
 			for _, item := range state.requirements {
 				s.updateRequirementReaderBody(s.requirementReader("", item.URL), application.RequirementContent{Body: "## 需求正文\n\n保留正文阅读位置。\n\n" + strings.Repeat("联调验证说明\n\n", 45), Complete: true})
 			}

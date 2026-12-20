@@ -13,7 +13,6 @@ import (
 
 	"silverwing-go/internal/documents"
 	"silverwing-go/internal/domain"
-	"silverwing-go/internal/dragon"
 	"silverwing-go/internal/integrations"
 	"silverwing-go/internal/platform"
 	"silverwing-go/internal/process"
@@ -41,16 +40,11 @@ type App struct {
 	tagJobsMu                    sync.Mutex
 	tagMemoryMu                  sync.Mutex
 	tagJobs                      *tagJobManager
-	genbuConfigPreviews          genbuConfigPreviewStore
-	genbuConfigSources           genbuConfigSourceStore
-	dragonQAClient               dragonQAClient
-	dragonQAComments             dragonQACommentClient
 	taskRequirementCommentsMu    sync.Mutex
 	taskRequirementComments      *taskRequirementCommentSync
 	taskRequirementCommentClient taskRequirementCommentClient
 	optionalCLIs                 optionalCLIRegistry
 	optionalCLIRequire           func(context.Context, string) error
-	connections                  platformClients
 }
 
 func (a *App) rebindProfileTaskDocuments(config domain.AppConfig) {
@@ -117,11 +111,7 @@ func composeApp(paths storage.Paths, manifests *storage.ManifestStore) *App {
 	app := &App{Paths: paths, Config: storage.NewConfigStore(paths), Manifests: manifests, Runner: process.NewRunner(), Documents: documents.NewService(paths.Cache), diffSessions: workspace.NewWorkspaceGitDiffSessionManager()}
 	app.Integrations = integrations.NewService(paths, app.Config, app.Runner)
 	app.Platform = platform.NewService(paths, app.Config, app.Runner)
-	app.dragonQAClient = dragon.Native{Client: app.embeddedDragon, Identity: func(ctx context.Context, _ domain.AppConfig) (string, error) {
-		return app.embeddedAccountIdentity(ctx, "dragon")
-	}}
 	app.bindDesktopTagJobs()
-	app.dragonQAComments = app.Integrations
 	app.taskRequirementCommentClient = app.Integrations
 	return app
 }

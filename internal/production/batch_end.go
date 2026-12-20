@@ -27,8 +27,8 @@ func BatchEndBlocker(b Batch) string {
 		return "请先处理尚未完成的发布操作"
 	}
 	for _, tag := range b.Tags {
-		if tag.PushedAt == "" || !tag.confirmedBuildResult() {
-			return "请先核对未结束或未确认的 Tag 构建"
+		if tag.PushedAt == "" || tag.Status.ObservationFailed() {
+			return "请先核对未确认的 Git Tag"
 		}
 	}
 	return ""

@@ -2,10 +2,12 @@ package desktop
 
 import (
 	"context"
+	"silverwing-go/internal/asyncjob"
+
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"silverwing-go/internal/asyncjob"
+
 	"silverwing-go/internal/platform"
 )
 
@@ -16,6 +18,7 @@ type settingsController struct {
 }
 
 type settingsState struct {
+	installerJobs                    asyncjob.Group
 	view                             *settingsView
 	configJSON                       string
 	configReads                      desktopConfigReadCache
@@ -69,29 +72,21 @@ type settingsState struct {
 	taskRootChange                   *taskRootChangeRequest
 	pageLocalRead                    *pageLocalReadState
 	settingsAutosave                 *settingsAutosaveState
-	platformConnections              *desktopPlatformConnections
-	platformJobs                     asyncjob.Group
 }
 
 func (s *settingsController) stopFeature() {
 	s.stopSettingsAutosave()
 	s.stopPageLocalRead()
-	s.state.platformJobs.Close()
-	if state := s.state.platformConnections; state != nil {
-		state.close()
-	}
+	s.state.installerJobs.Close()
 }
 
 func (s *settingsController) drainFeature() error {
 	err := runFeatureCleanup(
+		featureCleanupStep{"等待安装操作完成", 30 * time.Second, func(ctx context.Context) error { return s.state.installerJobs.Wait(ctx) }},
 		featureCleanupStep{"退出前本机配置读取清理未完成", 10 * time.Second, s.closePageLocalRead},
 		featureCleanupStep{"", 30 * time.Second, s.closeSkillsBrowserReads},
 		featureCleanupStep{"退出前设置扩展读取清理未完成", 10 * time.Second, s.closeSettingsExtensionReads},
 		featureCleanupStep{"退出前配置读取清理未完成", 10 * time.Second, s.closeSettingsConfigReads},
-		featureCleanupStep{"退出前平台连接操作收尾未完成", 30 * time.Second, func(ctx context.Context) error {
-			s.state.platformJobs.Close()
-			return s.state.platformJobs.Wait(ctx)
-		}},
 	)
 	if state := s.state.settingsExtensionRequests; state != nil {
 		closeMarkdownPreviewState(state.previewMarkdown)

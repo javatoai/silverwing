@@ -15,7 +15,7 @@ func TestLarkNotificationConfigRoundTripHasNoFixedSelf(t *testing.T) {
 	if len(defaults.Contacts) != 0 {
 		t.Fatal(defaults)
 	}
-	cfg.LarkNotice = &domain.LarkNoticeConfig{Profile: defaults.Profile, AppID: defaults.AppID, BranchChatID: "oc_synthetic", Contacts: []domain.LarkNoticeContact{{Name: "其他测试", OpenID: "ou_fixture"}}}
+	cfg.LarkNotice = &domain.LarkNoticeConfig{Profile: "fixture", AppID: "cli_fixture", BranchChatID: "oc_synthetic", Contacts: []domain.LarkNoticeContact{{Name: "其他测试", OpenID: "ou_fixture"}}}
 	path := "C:/isolated/lark-cli.cmd"
 	cfg.LarkExecutablePath = &path
 	if e = store.Save(cfg); e != nil {
@@ -34,6 +34,7 @@ func TestRetiredLarkRecipientsDoNotBlockSavingOrGetDiscarded(t *testing.T) {
 		t.Fatal(e)
 	}
 	notice := cfg.EffectiveLarkNotice()
+	notice.Profile, notice.AppID = "fixture", "cli_fixture"
 	notice.BranchChatID = "retired invalid group"
 	notice.Contacts = []domain.LarkNoticeContact{{Name: "", OpenID: "retired invalid id"}}
 	cfg.LarkNotice = &notice

@@ -36,7 +36,7 @@ func TestProductionActiveServicesEligibility(t *testing.T) {
 			b.Phase = "PAUSED"
 		}},
 		{name: "successful build", age: time.Hour, wantPhase: "进行中", change: func(b *production.Batch) {
-			b.Tags = []production.Tag{{Status: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess}}}
+			b.Tags = []production.Tag{{Status: domain.BuildStatus{Build: domain.StageSuccess}}}
 		}},
 		{name: "ended old batch", age: 24 * time.Hour, change: func(b *production.Batch) {
 			b.Ended, b.Phase = true, "ENDED"

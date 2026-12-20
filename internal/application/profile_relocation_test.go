@@ -45,7 +45,6 @@ func TestProfileRelocationRefreshesGeneratedInstructionsAndKeepsDraft(t *testing
 	if err := app.Config.Save(config); err != nil {
 		t.Fatal(err)
 	}
-	saveFixturePlatformAccount(t)
 	tools := []string{}
 	created, err := app.CreateTask(ctx, TaskCreateRequest{
 		CreateTaskRequest: workspace.CreateTaskRequest{FolderName: "项目任务", FeatureBranch: "feature/test"},
@@ -100,10 +99,6 @@ func TestProfileRelocationRefreshesGeneratedInstructionsAndKeepsDraft(t *testing
 	if moved.Paths.ProfileID != app.Paths.ProfileID {
 		t.Fatal("moving the data directory changed its identity")
 	}
-	connections, err := moved.PlatformConnections(ctx)
-	if err != nil || !connections.Configured || connections.Username != "fixture" {
-		t.Fatalf("moving the profile lost its shared platform account: %+v, %v", connections, err)
-	}
 	movedConfig, err := moved.Config.Load()
 	if err != nil || value(movedConfig.TaskRoot) != taskRoot {
 		t.Fatalf("moving the profile changed its task root: %v, %v", movedConfig.TaskRoot, err)
@@ -136,19 +131,16 @@ func TestCommandProfileRequiresExistingIdentity(t *testing.T) {
 	if err != nil || len(files) != 0 {
 		t.Fatalf("unexpected bootstrap files %v: %v", files, err)
 	}
-	desktop, err := OpenDesktop(home)
+	_, err = OpenDesktop(home)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if desktop.tagJobManager().probe == nil || desktop.tagJobManager().requireRetag == nil || desktop.dragonQAClient == nil {
-		t.Fatal("desktop lost its platform connections")
 	}
 	commands, err := OpenCommands(home)
 	if err != nil || commands.Tags == nil || commands.Tasks == nil {
 		t.Fatalf("incomplete command bindings: %v", err)
 	}
 	app, ok := commands.Tasks.(*App)
-	if !ok || app.Platform != nil || app.Integrations != nil || app.dragonQAClient != nil || app.tagJobManager().probe != nil || app.tagJobManager().requireRetag != nil {
+	if !ok || app.Platform != nil || app.Integrations != nil {
 		t.Fatal("sw initialized desktop platform clients")
 	}
 }

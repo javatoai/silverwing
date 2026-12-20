@@ -61,7 +61,7 @@ func TestTaskFocusReadsCodexOnlyWhenStale(t *testing.T) {
 	s.refreshVisibleTaskOnFocus(last.Add(time.Minute))
 	f.noCall(t)
 	f.replyStatus(t, request, application.CodexDesktopStatus{State: "stopped"})
-	if s.workspaceUnit.state.workspaceGit != nil || s.releaseUnit.state.tagGenbuAutoProbe != nil {
+	if s.workspaceUnit.state.workspaceGit != nil {
 		t.Fatal("focus read launched invisible task jobs")
 	}
 }

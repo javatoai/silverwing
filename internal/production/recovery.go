@@ -19,9 +19,9 @@ func (s *Service) checkResumedBaseline(ctx context.Context, b *Batch, c domain.A
 	}
 	if !sameProductionBaseline(i.Preview, fresh) {
 		if i.Kind == "create" {
-			return errors.New("线上生产基线已变化，初始化暂停。请结束本批次后重新创建；原工作区保留")
+			return errors.New("生产基线已变化，初始化暂停。请结束本批次后重新创建；原工作区保留")
 		}
-		return errors.New("线上生产基线已变化，旧同步暂停。请重新检查生产基线并确认；原工作区保留")
+		return errors.New("生产基线已变化，旧同步暂停。请重新检查生产基线并确认；原工作区保留")
 	}
 	return nil
 }

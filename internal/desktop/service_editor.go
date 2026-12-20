@@ -88,7 +88,7 @@ type bootstrapCommandDraft struct {
 }
 
 var serviceEditorSections = []struct{ id, title string }{
-	{"basic", "基本信息"}, {"tools", "开发工具"}, {"git", "Git"}, {"genbu", "Genbu"},
+	{"basic", "基本信息"}, {"tools", "开发工具"}, {"git", "Git"},
 	{"modules", "工作区模块"}, {"copies", "复制规则"}, {"commands", "初始化命令"},
 }
 
@@ -101,13 +101,13 @@ func (s *app) openServiceEditor(serviceID, section string) {
 	state.branchChoices = make(map[string][]string)
 	state.branchChoicesLoaded = make(map[string]bool)
 	state.branchChoicesFailed = make(map[string]bool)
-	if state.section == "" || state.section == "genbu" && !s.integrationReady("genbu") {
+	if state.section == "" {
 		state.section = "basic"
 	}
 	state.service = map[string]any{
 		"id": serviceID, "repositoryId": "", "displayName": "", "enabled": true,
-		"genbuProbeEnabled": false, "genbuServiceName": "", "masterBranch": "origin/master",
-		"testTagBaselineRef": "origin/release/test", "developmentTool": "INTELLIJ_IDEA",
+		"masterBranch":       "origin/master",
+		"testTagBaselineRef": "origin/main", "developmentTool": "INTELLIJ_IDEA",
 		"modules": []any{map[string]any{"id": "default", "name": "default", "strategy": "STANDARD_WORKTREE", "tagEnabled": true,
 			"tagMode": "MERGE_TO_TARGET_BRANCH", "tagMessagePrefix": "Tag", "customCommands": []any{}}},
 		"bootstrap": map[string]any{"copyRules": []any{}, "commands": []any{}}, "commitMessageTemplate": "",
@@ -489,9 +489,6 @@ func (s *app) renderServiceEditorDialog(p palette) {
 	saving := func() bool { _ = shell.changes.Get(); return state.saving }
 	section := func() string {
 		_ = shell.changes.Get()
-		if state.section == "genbu" && !s.integrationReady("genbu") {
-			return "basic"
-		}
 		return state.section
 	}
 	closeEditor := s.serviceAction(func() {
@@ -501,9 +498,6 @@ func (s *app) renderServiceEditorDialog(p palette) {
 	})
 	ui.Watch(shell.changes.Get, func(_, _ uint64) {
 		s.observeServiceRepositoryChoiceScope()
-		if state.section == "genbu" && !s.integrationReady("genbu") {
-			s.selectServiceEditorSection("basic")
-		}
 	})
 	width := func() float32 { return min(980, max(1, window.Get().Width-32)) }
 	height := func() float32 { return min(820, max(1, window.Get().Height-32)) }
@@ -613,7 +607,7 @@ func (s *app) renderServiceEditorExample(p palette, state *serviceEditorState) {
 
 func (s *app) selectServiceEditorSection(section string) {
 	state := s.workspaceUnit.state.serviceEditor
-	if state == nil || section == "genbu" && !s.integrationReady("genbu") {
+	if state == nil {
 		return
 	}
 	if state.section != section {
@@ -644,14 +638,7 @@ func (s *app) renderServiceEditorSectionSidebar(p palette, state *serviceEditorS
 							label(section.title, 12, p.text).Style(style.NoWrap(true), style.When(active, style.TextColor(p.blue)))
 						})
 				}
-				if section.id == "genbu" {
-					ui.Show(func() bool {
-						_ = s.desktopState().changes.Get()
-						return s.integrationReady("genbu")
-					}, makeSection)
-				} else {
-					makeSection()
-				}
+				makeSection()
 			}
 		})
 }
@@ -664,8 +651,6 @@ func (s *app) renderServiceEditorSectionContent(p palette, state *serviceEditorS
 		s.renderServiceEditorTools(p, state)
 	case "git":
 		s.renderServiceEditorGit(p, state)
-	case "genbu":
-		s.renderServiceEditorGenbu(p, state)
 	case "modules":
 		s.renderServiceEditorModules(p, state)
 	case "copies":
@@ -801,6 +786,8 @@ func (s *app) renderServiceEditorGit(p palette, state *serviceEditorState) {
 	label("仓库远程地址", 11, p.muted)
 	s.renderServiceRemoteAddresses(p, state)
 	s.serviceEditorBranchField(p, state, "masterBranch", "主分支", mapString(state.service, "masterBranch"))
+	s.serviceEditorField(p, "productionBaseline", "生产基线 Tag", mapString(state.service, "productionBaseline"), false)
+	s.serviceEditorField(p, "productionMergeMode", "生产合并方式 (merge / ff-only / squash)", firstNonEmpty(mapString(state.service, "productionMergeMode"), "merge"), false)
 	s.serviceEditorBranchField(p, state, "testTagBaselineRef", "测试 Tag 默认目标", mapString(state.service, "testTagBaselineRef"))
 	s.serviceEditorField(p, "commitMessageTemplate", "提交信息模板", mapString(state.service, "commitMessageTemplate"), false)
 }
@@ -923,14 +910,6 @@ func gitRemoteBrowserURL(raw string) string {
 		}
 	}
 	return ""
-}
-
-func (s *app) renderServiceEditorGenbu(p palette, state *serviceEditorState) {
-	sectionHeading(p, "tag", "Genbu", "查看服务运行、配置和 Tag 状态，提交配置审批")
-	enabled := s.serviceEditorSwitch(p, "genbuProbeEnabled", "启用 Genbu 探测", mapBool(state.service, "genbuProbeEnabled", false))
-	ui.Show(enabled, func() {
-		s.serviceEditorField(p, "genbuServiceName", "Genbu 服务名", firstNonEmpty(mapString(state.service, "genbuServiceName"), mapString(state.service, "displayName")), false)
-	})
 }
 
 func (s *app) renderServiceEditorModules(p palette, state *serviceEditorState) {
@@ -1792,17 +1771,11 @@ func (s *app) buildServiceEditorConfig() (map[string]any, error) {
 		return nil, invalidServiceEditorBranch("测试 Tag 默认目标", soleRemote)
 	}
 	service["id"], service["repositoryId"], service["displayName"] = serviceID, repositoryID, name
+	service["productionBaseline"] = strings.TrimSpace(*s.serviceEditorText("productionBaseline", mapString(state.service, "productionBaseline")))
+	service["productionMergeMode"] = strings.TrimSpace(*s.serviceEditorText("productionMergeMode", firstNonEmpty(mapString(state.service, "productionMergeMode"), "merge")))
 	service["masterBranch"], service["testTagBaselineRef"] = masterBranch, testTagBaselineRef
 	service["enabled"] = *s.serviceEditorBool("enabled", mapBool(state.service, "enabled", true))
 	service["developmentTool"] = firstNonEmpty(*s.serviceEditorText("developmentTool", mapString(state.service, "developmentTool")), "INTELLIJ_IDEA")
-	if s.integrationReady("genbu") {
-		probeEnabled := *s.serviceEditorBool("genbuProbeEnabled", mapBool(state.service, "genbuProbeEnabled", false))
-		genbuName := strings.TrimSpace(*s.serviceEditorText("genbuServiceName", firstNonEmpty(mapString(state.service, "genbuServiceName"), name)))
-		if probeEnabled && genbuName == "" {
-			return nil, fmt.Errorf("启用 Genbu 探测时必须填写 Genbu 服务名")
-		}
-		service["genbuProbeEnabled"], service["genbuServiceName"] = probeEnabled, genbuName
-	}
 	service["commitMessageTemplate"] = *s.serviceEditorText("commitMessageTemplate", mapString(state.service, "commitMessageTemplate"))
 	modules := make([]any, 0, len(state.modules))
 	if len(state.modules) == 0 {

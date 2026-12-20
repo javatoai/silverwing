@@ -2,8 +2,6 @@
 
 [返回知识库目录](../Index.md)
 
-> 适用：Silverwing Go / MyGO，源码版本 0.0.1；按 2026-11-01 的代码核对。
-
 Silverwing 提供两件独立的事：浏览本机已安装的 Skill 文件，以及从 Git 仓库发现、安装和更新 Skill。它展示和管理文件，不会在应用里执行 Skill；外部 Agent 是否发现新安装的 Skill，还取决于该工具自己的读取方式。
 
 ## 浏览本机 Skills

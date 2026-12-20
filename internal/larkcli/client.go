@@ -29,6 +29,9 @@ type Client struct {
 }
 
 func (c Client) Run(ctx context.Context, args []string, timeout time.Duration) (process.Result, error) {
+	if err := c.Config.EffectiveLarkNotice().Validate(); err != nil && !(len(args) == 1 && args[0] == "--version") {
+		return process.Result{}, err
+	}
 	command := c.Executable
 	if command == "" && c.Config.LarkExecutablePath != nil {
 		command = strings.TrimSpace(*c.Config.LarkExecutablePath)
@@ -69,6 +72,9 @@ func (c Client) LocalIdentity(ctx context.Context) (releasenotice.Identity, erro
 
 func (c Client) identity(ctx context.Context, verify bool) (releasenotice.Identity, error) {
 	settings := c.Config.EffectiveLarkNotice()
+	if err := settings.Validate(); err != nil {
+		return releasenotice.Identity{}, err
+	}
 	args := []string{"auth", "status", "--profile", settings.Profile, "--json"}
 	timeout := 15 * time.Second
 	if verify {

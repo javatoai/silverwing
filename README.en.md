@@ -12,19 +12,17 @@
 
 <p align="center">
   <a href="https://awesomemygo.dev/apps/silverwing"><img src="https://awesomemygo.dev/badge.svg" height="20" alt="Listed on Awesome MyGo"></a>
-  <a href="https://github.com/javatoai/silverwing/releases/latest"><img src="https://img.shields.io/github/v/release/javatoai/silverwing?style=flat&amp;color=2863cc" height="20" alt="Latest release"></a>
+
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-24744d" height="20" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/javatoai/silverwing/releases"><strong>Download</strong></a> ·
+
   <a href="#independent-codex-supervision">Supervision</a> ·
   <a href="#tour">Tour</a> ·
   <a href="#get-started">Setup</a> ·
   <a href="README.md">简体中文</a>
 </p>
-
-> **Version note**  [v0.0.32](https://github.com/javatoai/silverwing/releases/tag/v0.0.32) predates supervision. To try it, [build the Windows portable app](docs/RELEASE.md#build-on-windows) from `master`.
 
 <p align="center">
   <picture>
@@ -118,16 +116,18 @@ One sign-in change can span an API, a gateway and a web app. Group them in one t
 
 ## Get started
 
-### Get the app
+### Build from source
 
-| Platform | [Released packages](https://github.com/javatoai/silverwing/releases) | Build from `master` |
-| --- | --- | --- |
-| Windows x64 | Setup EXE, MSI or portable ZIP | [Build the portable app](docs/RELEASE.md#build-on-windows) |
-| macOS Apple silicon | DMG | [Build the app and DMG](docs/RELEASE.md#build-on-macos) |
+Use Go 1.27.3 and Git at the repository root. For a desktop package with resources, follow the [Windows and macOS build guide](docs/RELEASE.md).
 
-On Windows, extract the entire portable ZIP to a permanent folder, keep `resources` in place and run `silverwing/silverwing.exe`. The macOS app is ad-hoc signed and has not been notarized by Apple, so macOS may block the first launch. Packages for Intel Macs, Windows ARM and Linux are currently unavailable. [Installation and upgrades](docs/tasks.en.md#install-and-upgrade)
+```sh
+go build ./...
+go build -o bin/ ./cmd/silverwing ./cmd/sw
+```
 
 ### Create your first task
+
+Start with a local task. No linked requirement or Meegle account is needed.
 
 1. Use the setup wizard to confirm the task root, check Git, add local repositories and optionally install `sw`. Reopen it under **Settings → About → Setup wizard (设置 → 关于 → 安装引导)**.
 2. Click **＋** beside search in **Tasks (任务)** and enter a name. Add services and modules and choose a workspace strategy when you need to change code.
@@ -139,6 +139,11 @@ On Windows, extract the entire portable ZIP to a permanent folder, keep `resourc
 2. In Codex **Settings → Hooks**, verify the program path and trust Silverwing. Reviews send the current turn’s original goal and necessary evidence to the selected model.
 3. For Instant Wake on Windows, turn off **Use proxy (用代理启动)** if you don’t use the local proxy. Start or restart Codex from Silverwing and check that **Instant Wake (即时唤醒)** shows **Connected (已连接)**.
 4. Start a new turn in a managed task’s main chat. Open **Codex configuration → Sessions (Codex 配置 → 会话)** to see the latest review or disable supervision for that task.
+### Git tags and production releases
+
+Choose the tagging mode per module. By default, Silverwing merges into the configured target (`origin/main` for new services) and tags the result. Choose `origin/release/test` or `origin/staging` for an incremental integration branch, or tag the source branch directly.
+
+In **Services → Repository settings → Git**, enter an existing baseline tag. Production batches compare it with the main branch, prepare a release branch and integrate features using merge commits (default), fast-forward only or squash. Review and confirm writes in the desktop app. Conflicts stop for manual resolution. Failed pushes are never retried automatically. [Release workflow](docs/PRODUCTION-RELEASES.md)
 
 ## Optional integrations
 
@@ -146,9 +151,8 @@ On Windows, extract the entire portable ZIP to a permanent folder, keep `resourc
 | --- | --- | --- |
 | Codex / Cursor | Open task workspaces and optionally supervise Codex | Install the tools separately. Codex CLI reviews use the desktop app’s ChatGPT sign-in |
 | DeepSeek | Alternative reviewer | Configure the local Harness or set `DEEPSEEK_API_KEY` before launch |
-| Meegle / Lark Project | Read requirements and comments, create tasks | Configure the Meegle CLI and project account |
+| Meegle / Lark Project (optional) | Read requirements and comments, create linked tasks | Install and authenticate your own Lark Project CLI and configure the project |
 | Materials Git sync | Schedule commits, pulls and pushes for task materials | Configure the materials repository and select an existing remote branch |
-| Genbu / Dragon | Track Tag builds and UAT status, submit QA approvals | Configure the shared account and check connections under **Settings → Genbu设置** |
 
 ## FAQ
 

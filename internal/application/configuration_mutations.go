@@ -39,8 +39,6 @@ func (a *App) saveConfiguration(action Action) (ActionResult, error) {
 		}
 		// Keep legacy shard values for older readers. Whole-config saves may
 		// contain these keys, but the embedded clients have no executable settings.
-		config.GenbuExecutablePath, config.GenbuExecutableAutoDetected = current.GenbuExecutablePath, current.GenbuExecutableAutoDetected
-		config.DragonExecutablePath, config.DragonExecutableAutoDetected = current.DragonExecutablePath, current.DragonExecutableAutoDetected
 		return config, nil
 	})
 	return ActionResult{Message: "设置已保存"}, err

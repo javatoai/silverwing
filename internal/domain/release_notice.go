@@ -22,7 +22,6 @@ type LarkNoticeContact struct {
 
 func DefaultLarkNoticeConfig() LarkNoticeConfig {
 	return LarkNoticeConfig{
-		Profile: "cli_a95dcece863a9cce", AppID: "cli_a95dcece863a9cce",
 		Contacts: []LarkNoticeContact{},
 	}
 }

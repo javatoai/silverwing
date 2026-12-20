@@ -14,7 +14,7 @@ const tagReleaseNoticeRecipientSeparator = "\n\n请发送给："
 
 func (s *app) tagReleaseNoticeCopy(taskID string, group tagHistoryGroup) (text, feedback string) {
 	// Re-read the complete group locally because a retained click handler may
-	// run after a probe refresh or a change to a filtered-out record.
+	// run after a history refresh or a change to a filtered-out record.
 	operations := make([]domain.TagOperation, 0, len(group.Item.Operations))
 	for _, record := range s.taskTagHistoryRecords(taskID) {
 		if group.Item.BatchID == nil {
@@ -25,7 +25,6 @@ func (s *app) tagReleaseNoticeCopy(taskID string, group tagHistoryGroup) (text, 
 			continue
 		}
 		operation := tagHistoryOperation(record)
-		operation.GenbuStatus = s.tagHistoryGenbuStatus(taskID, record.ID, record.GenbuStatus)
 		operations = append(operations, operation)
 	}
 	slices.SortStableFunc(operations, func(a, b domain.TagOperation) int {
@@ -42,14 +41,7 @@ func (s *app) tagReleaseNoticeCopy(taskID string, group tagHistoryGroup) (text, 
 		cachedTitle = *metadata.Title
 	}
 	title := firstNonEmpty(cachedTitle, item.requirementTitle, item.title, group.Item.FolderName, "未命名需求")
-	config, err := s.readSnapshotAppConfig()
-	probeAvailable := err == nil && s.integrationReady("genbu")
-	text = delivery.FormatTagAnnouncement(title, operations, func(serviceID string) string {
-		if !probeAvailable {
-			return ""
-		}
-		return tagHistoryGenbuProbeService(config, serviceID)
-	})
+	text = delivery.FormatTagAnnouncement(title, operations)
 
 	var names []string
 	seen := make(map[string]bool)

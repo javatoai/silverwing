@@ -80,22 +80,19 @@ func TestProductionPreparedTagUsesOneObservationAndPushReceipt(t *testing.T) {
 	b := f.create()
 	git := &observedGit{Git: f.s.Git}
 	f.s.Git = git
-	f.g.calls, f.g.statusCalls = 0, 0
 	prepared, preview, err := f.s.PrepareTag(context.Background(), b.ID, Preview{Target: b.Target})
 	if err != nil || prepared.TagPlan == nil || prepared.TagPlan.Tag != "2.3.44" || preview.ReleaseSHA != b.ReleaseSHA {
 		t.Fatalf("fresh preparation failed: %v %+v", err, prepared)
 	}
 	// The accepted snapshot remains authoritative until this push. A new
 	// observation is made on the next build click or an explicit recovery.
-	f.g.versionErr = context.DeadlineExceeded
 	done, err := f.s.Publish(context.Background(), b.ID, prepared.TagPlan.Token)
 	if err != nil || len(done.Tags) != 1 || done.Intent != nil || done.TagPlan != nil {
 		t.Fatalf("acknowledged Tag push did not complete: %v %+v", err, done)
 	}
-	if git.reads != 1 || git.fetches != 0 || git.pushes != 1 || git.readsAfterPush != 0 || f.g.calls != 1 || f.g.statusCalls != 0 {
-		t.Fatalf("build commands: remote reads=%d fetches=%d pushes=%d readsAfterPush=%d versions=%d status=%d", git.reads, git.fetches, git.pushes, git.readsAfterPush, f.g.calls, f.g.statusCalls)
+	if git.reads != 1 || git.fetches != 0 || git.pushes != 1 || git.readsAfterPush != 0 {
+		t.Fatalf("build commands: remote reads=%d fetches=%d pushes=%d readsAfterPush=%d", git.reads, git.fetches, git.pushes, git.readsAfterPush)
 	}
-	t.Logf("build: remote reference reads=%d, fetches=%d, pushes=%d, version queries=%d, status queries=%d, reads after push=%d", git.reads, git.fetches, git.pushes, f.g.calls, f.g.statusCalls, git.readsAfterPush)
 }
 
 func TestProductionSuccessfulReleasePushDoesNotReadRemoteAgain(t *testing.T) {

@@ -385,7 +385,7 @@ func TestTaskTerminalEntryAndTaskSwitchDoNotLaunchMaterialsOrGit(t *testing.T) {
 		t.Fatal("cannot select another task")
 	}
 	s.refreshWorkspaceTaskSelection(true)
-	if s.materialsUnit.state.documentsRequested || s.workspaceUnit.state.workspaceGit != nil || s.taskServicesUnit.current != nil {
+	if s.materialsUnit.state.documentsRequested || s.workspaceUnit.state.workspaceGit != nil {
 		t.Fatal("terminal entry started another feature")
 	}
 	select {

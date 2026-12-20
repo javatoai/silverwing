@@ -20,7 +20,6 @@ type TaskCommands interface {
 	CurrentTask(context.Context, TaskLocation) (TaskInfo, error)
 	TaskServices(context.Context, TaskLocation) (TaskCatalog, error)
 	TaskProgress(context.Context, TaskProgressRequest) (TaskProgressResult, error)
-	RecordTaskDelivery(context.Context, TaskDeliveryRequest) (TaskProgressResult, error)
 	Worktrees(context.Context, WorktreeQuery) (WorktreeReport, error)
 	RequestWorktrees(context.Context, WorktreeProposal) (WorktreeReport, error)
 }

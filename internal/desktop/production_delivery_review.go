@@ -153,3 +153,17 @@ func renderProductionDeliveryEntries(p palette, tags []application.ProductionDel
 		}
 	}
 }
+
+func (s *app) visibleProductionTagBatch(state *productionUIState) (*production.Batch, *productionHistoryDialog) {
+	if s.releaseUnit.state.production != state || s.page != "production" || !s.productionAvailable() ||
+		state.loadedHome != s.snapshot.Home || state.configScope != s.currentProductionScope() {
+		return nil, nil
+	}
+	if history := state.historyDialog; s.productionHistoryCurrent(history) {
+		return s.productionHistoryDetail(history), history
+	}
+	if b := s.productionBatch(state.views[state.selected]); b != nil && !b.Ended {
+		return b, nil
+	}
+	return nil, nil
+}

@@ -18,15 +18,12 @@ func TestSidebarVisibilityCombinationsAndBottomGrouping(t *testing.T) {
 			for _, tools := range []bool{false, true} {
 				for _, compact := range []bool{false, true} {
 					config := domain.DefaultAppConfig()
-					genbuEnabled := true
-					config.OptionalCLIs.Genbu = &genbuEnabled
 					config.TagEnabled = tag
 					config.ToolVisibility = domain.ToolVisibilitySettings{JSON: tools}
 					config.SidebarVisibility = domain.SidebarVisibilitySettings{Progress: mask&16 != 0, Requirements: mask&1 != 0, Tools: mask&2 != 0, Production: mask&4 != 0, Services: mask&8 != 0}
 					encoded, _ := json.Marshal(config)
 					s := newApp(nil, Options{Page: "requirements", CapturePath: "isolated-sidebar"})
 					s.loading, s.settingsUnit.state.configJSON = false, string(encoded)
-					seedPlatformConnectionsForDesktopTest(s, true, false)
 					want := []string{"tasks"}
 					if mask&16 != 0 {
 						want = append(want, "progress")
@@ -84,14 +81,11 @@ func TestSidebarSettingsLayoutAndSaveFailure(t *testing.T) {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d-dark-%t", width, dark), func(t *testing.T) {
 				config := domain.DefaultAppConfig()
-				genbuEnabled := true
-				config.OptionalCLIs.Genbu = &genbuEnabled
 				encoded, _ := json.Marshal(config)
 				settingsApp := func() *app {
 					s := newApp(nil, Options{Page: "settings", CapturePath: "isolated-sidebar-settings"})
 					s.loading, s.dark = false, dark
 					s.settingsUnit.state.configJSON = string(encoded)
-					seedPlatformConnectionsForDesktopTest(s, true, false)
 					s.settingsUnit.state.settingsTab, s.settingsUnit.state.settingsPage = "外观与导航", "tool-visibility"
 					return s
 				}

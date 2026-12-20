@@ -157,12 +157,12 @@ func TestRequirementNamingPrewarmPersistsGeneratedNameForForeground(t *testing.T
 	t.Setenv("SILVERWING_NAMING_FIXTURE_CHILD", "1")
 	t.Setenv("SILVERWING_NAMING_FIXTURE_CAPTURE", filepath.Join(f.root, "naming-capture.json"))
 	t.Setenv("SILVERWING_NAMING_FIXTURE_RUN_LOG", runLog)
-	t.Setenv("SILVERWING_NAMING_FIXTURE_RESULT", `{"folderName":"武汉通退卡场景对账","branchSuffix":"Wuhan-MOC  Reconcile UAT"}`)
+	t.Setenv("SILVERWING_NAMING_FIXTURE_RESULT", `{"folderName":"武汉通退卡场景对账","branchSuffix":"Wuhan-MOC  Reconcile QA"}`)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	payload := f.payload()
 	payload["background"] = true
-	want := domain.RequirementAiNamingSuggestion{FolderName: "武汉通退卡场景对账", BranchSuffix: "Wuhan-MOC_Reconcile_UAT"}
+	want := domain.RequirementAiNamingSuggestion{FolderName: "武汉通退卡场景对账", BranchSuffix: "Wuhan-MOC_Reconcile_QA"}
 	result, err := f.service.requirementAINaming(ctx, f.config, payload)
 	if err != nil || result != want {
 		t.Fatalf("prewarm did not preserve the generated suggestion: %v %v", result, err)

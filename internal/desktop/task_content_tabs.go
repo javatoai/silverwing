@@ -1,7 +1,5 @@
 package desktop
 
-import "silverwing-go/internal/application"
-
 func availableTaskContentTab(index int) bool {
 	return index >= 0 && index < len(tabs) && tabs[index] != ""
 }
@@ -10,7 +8,7 @@ func (s *app) taskContentTabAvailable(index int) bool {
 	if index == taskProjectInstructionsTab {
 		return s.projectInstructionsConfigured()
 	}
-	return availableTaskContentTab(index) && (index != taskServicesTab || application.OptionalCLIFeatureGenbu.Available(s.integrationReady))
+	return availableTaskContentTab(index) && index != taskServicesTab
 }
 
 func (s *app) taskTabNeedsWorkspaceGit() bool {
@@ -31,7 +29,6 @@ func (s *app) selectTaskContentTab(next int) bool {
 	if !s.prepareTaskContentTab(next) {
 		return false
 	}
-	s.initialGenbuRoute = false
 	s.taskTabExplicit = true
 	s.activateTaskContentTab(next)
 	return true
@@ -60,9 +57,6 @@ func (s *app) activateTaskContentTab(next int) {
 		if s.tab == taskFilesTab {
 			s.leaveTaskFiles()
 		}
-		if s.tab == taskServicesTab {
-			s.leaveTaskServices()
-		}
 	}
 	s.tab = next
 	// Changing task presentation from settings must not start hidden-page work.
@@ -76,8 +70,6 @@ func (s *app) activateTaskContentTab(next int) {
 		s.requestTagHistoryRefresh()
 	case taskFilesTab:
 		s.enterTaskFiles()
-	case taskServicesTab:
-		s.ensureTaskServicesCurrent()
 	case taskTerminalTab:
 		s.focusTaskTerminal()
 	case taskProjectInstructionsTab:

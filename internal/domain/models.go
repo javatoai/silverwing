@@ -185,12 +185,12 @@ type ServiceModuleConfig struct {
 	CustomCommands   []WorkspaceCommandConfig `json:"customCommands"`
 }
 type ServiceConfig struct {
+	ProductionBaseline    string                `json:"productionBaseline,omitempty"`
+	ProductionMergeMode   string                `json:"productionMergeMode,omitempty"`
 	ID                    string                `json:"id"`
 	RepositoryID          string                `json:"repositoryId"`
 	DisplayName           string                `json:"displayName"`
 	Enabled               bool                  `json:"enabled"`
-	GenbuProbeEnabled     bool                  `json:"genbuProbeEnabled"`
-	GenbuServiceName      string                `json:"genbuServiceName"`
 	MasterBranch          string                `json:"masterBranch"`
 	TestTagBaselineRef    string                `json:"testTagBaselineRef"`
 	DevelopmentTool       DevelopmentToolType   `json:"developmentTool"`
@@ -279,10 +279,6 @@ type AppConfig struct {
 	CommandProxyPassword                   *string                        `json:"commandProxyPassword"`
 	CommandProxyTargets                    []CommandProxyTarget           `json:"commandProxyTargets"`
 	GitExecutablePath                      *string                        `json:"gitExecutablePath"`
-	GenbuExecutablePath                    *string                        `json:"genbuExecutablePath"`
-	GenbuExecutableAutoDetected            bool                           `json:"genbuExecutableAutoDetected"`
-	DragonExecutablePath                   *string                        `json:"dragonExecutablePath"`
-	DragonExecutableAutoDetected           bool                           `json:"dragonExecutableAutoDetected"`
 	RequirementMaterialsRoot               *string                        `json:"requirementMaterialsRoot"`
 	RequirementMaterialsSubdirectory       *string                        `json:"requirementMaterialsSubdirectory"`
 	MaterialsGitSync                       *MaterialsGitSyncSettings      `json:"materialsGitSync"`
@@ -452,7 +448,7 @@ type TagOperation struct {
 	BlockedBy         string               `json:"blockedBy,omitempty"`
 	GroupServiceID    string               `json:"serviceId"`
 	ModuleID          string               `json:"moduleId"`
-	GenbuStatus       GenbuTagProbeStatus  `json:"genbuStatus"`
+	BuildStatus       BuildStatus          `json:"buildStatus"`
 	BatchID           *string              `json:"batchId"`
 	PreflightID       string               `json:"preflightId,omitempty"`
 	PreflightWorktree string               `json:"preflightWorktree,omitempty"`
@@ -480,29 +476,29 @@ type TagConflict struct {
 	MergeSHA         string `json:"mergeSha,omitempty"`
 }
 
-type GenbuStageStatus string
+type StageStatus string
 
 const (
-	GenbuInitial  GenbuStageStatus = "INITIAL"
-	GenbuBuilding GenbuStageStatus = "BUILDING"
-	GenbuSuccess  GenbuStageStatus = "SUCCESS"
-	GenbuFailed   GenbuStageStatus = "FAILED"
-	GenbuUnknown  GenbuStageStatus = "UNKNOWN"
+	StageInitial  StageStatus = "INITIAL"
+	StageBuilding StageStatus = "BUILDING"
+	StageSuccess  StageStatus = "SUCCESS"
+	StageFailed   StageStatus = "FAILED"
+	StageUnknown  StageStatus = "UNKNOWN"
 )
 
-type GenbuTagProbeStatus struct {
-	ProbeService                  string           `json:"probeService,omitempty"`
-	Build                         GenbuStageStatus `json:"build"`
-	BuildStepTime                 string           `json:"buildStepTime,omitempty"`
-	UAT                           GenbuStageStatus `json:"uat"`
-	Production                    GenbuStageStatus `json:"production"`
-	NotFound                      bool             `json:"notFound"`
-	BuiltCompletedAt              *string          `json:"builtCompletedAt"`
-	ReleasedCompletedAt           *string          `json:"releasedCompletedAt"`
-	ProductionReleasedCompletedAt *string          `json:"productionReleasedCompletedAt"`
-	CheckedAt                     *string          `json:"checkedAt"`
-	FailureReason                 *string          `json:"failureReason"`
-	StoppedByNewerRelease         bool             `json:"stoppedByNewerRelease"`
+type BuildStatus struct {
+	ProbeService                  string      `json:"probeService,omitempty"`
+	Build                         StageStatus `json:"build"`
+	BuildStepTime                 string      `json:"buildStepTime,omitempty"`
+	UAT                           StageStatus `json:"uat,omitempty"` // Retain legacy Tag history when present.
+	Production                    StageStatus `json:"production"`
+	NotFound                      bool        `json:"notFound"`
+	BuiltCompletedAt              *string     `json:"builtCompletedAt"`
+	ReleasedCompletedAt           *string     `json:"releasedCompletedAt"`
+	ProductionReleasedCompletedAt *string     `json:"productionReleasedCompletedAt"`
+	CheckedAt                     *string     `json:"checkedAt"`
+	FailureReason                 *string     `json:"failureReason"`
+	StoppedByNewerRelease         bool        `json:"stoppedByNewerRelease"`
 }
 type TagBuildHistoryEntry struct {
 	OperationID  string            `json:"operationId"`
@@ -631,4 +627,11 @@ func (s ServiceConfig) EffectiveTagTargetRef(module ServiceModuleConfig) *string
 	}
 	value := s.TestTagBaselineRef
 	return &value
+}
+
+func (s ServiceConfig) EffectiveProductionMergeMode() string {
+	if s.ProductionMergeMode == "" {
+		return "merge"
+	}
+	return s.ProductionMergeMode
 }

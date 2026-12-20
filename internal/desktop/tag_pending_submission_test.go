@@ -86,7 +86,7 @@ func tagPendingSnapshot(call tagPendingCall, id string) application.TagJobSnapsh
 	}
 	for i, key := range keys {
 		parts := strings.SplitN(key, ":", 2)
-		record := application.TagRecord{ID: fmt.Sprintf("%s-op-%d", id, i), TaskID: call.scope.TaskID, ServiceID: parts[0], ModuleID: parts[1], ServiceName: "fixture-service-" + parts[1], BatchID: snapshot.BatchID, State: "CREATED", SourceBranch: "feature/fixture", TargetBranch: "release/test", CreatedAt: "2026-10-15 12:00:00", Updated: "2026-10-15 12:00:00", GenbuStatus: domain.GenbuTagProbeStatus{Build: domain.GenbuUnknown, UAT: domain.GenbuUnknown, Production: domain.GenbuUnknown}}
+		record := application.TagRecord{ID: fmt.Sprintf("%s-op-%d", id, i), TaskID: call.scope.TaskID, ServiceID: parts[0], ModuleID: parts[1], ServiceName: "fixture-service-" + parts[1], BatchID: snapshot.BatchID, State: "CREATED", SourceBranch: "feature/fixture", TargetBranch: "release/test", CreatedAt: "2026-10-15 12:00:00", Updated: "2026-10-15 12:00:00", BuildStatus: domain.BuildStatus{Build: domain.StageUnknown, Production: domain.StageUnknown}}
 		snapshot.Items = append(snapshot.Items, application.TagJobItem{ID: record.ID, Kind: "tag.build", SelectionKey: key, OperationID: record.ID, ServiceID: record.ServiceID, ModuleID: record.ModuleID, Record: &record, Phase: application.TagJobPhaseQueued, Queued: true})
 	}
 	return snapshot

@@ -113,7 +113,7 @@ func TestTagHistoryRetentionLimitIsPerTask(t *testing.T) {
 				ServiceName: "fixture", RepositoryID: "repository", SourceBranch: "feature/fixture", Remote: "origin",
 				TagMode: domain.TagBuildCurrentBranch, State: domain.TagOperationFailed,
 				CreatedAt: fmt.Sprintf("2026-10-20 12:0%d:00", i), UpdatedAt: fmt.Sprintf("2026-10-20 12:0%d:00", i), ConflictFiles: []string{},
-				GenbuStatus: domain.GenbuTagProbeStatus{Build: domain.GenbuUnknown, UAT: domain.GenbuUnknown, Production: domain.GenbuUnknown}}
+				BuildStatus: domain.BuildStatus{Build: domain.StageUnknown, Production: domain.StageUnknown}}
 			if err := s.store.save(context.Background(), directory, operation); err != nil {
 				t.Fatal(err)
 			}
@@ -152,7 +152,7 @@ func TestTagHistoryRetentionRemovesWholeOldBatchAndSummary(t *testing.T) {
 					ServiceName: "fixture", RepositoryID: "repository", SourceBranch: task.FeatureBranch, Remote: "origin",
 					TagMode: domain.TagBuildCurrentBranch, State: domain.TagOperationFailed,
 					CreatedAt: task.CreatedAt, UpdatedAt: fmt.Sprintf("2026-10-20 12:0%d:00", i), ConflictFiles: []string{},
-					GenbuStatus: domain.GenbuTagProbeStatus{Build: domain.GenbuUnknown, UAT: domain.GenbuUnknown, Production: domain.GenbuUnknown}}
+					BuildStatus: domain.BuildStatus{Build: domain.StageUnknown, Production: domain.StageUnknown}}
 				if i < 2 {
 					operation.BatchID = &batch
 				} else {

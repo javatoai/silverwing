@@ -12,7 +12,6 @@ import (
 	"silverwing-go/internal/production"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 func TestProductionActiveBranchChoicesRespectRemoteAndWorkspace(t *testing.T) {
@@ -34,37 +33,6 @@ func TestProductionActiveBranchChoicesRespectRemoteAndWorkspace(t *testing.T) {
 	if got := productionFeatureChoices(preview, tasks, "release/1.2.3", "master", " FEATURE "); !slices.Equal(got, want) {
 		t.Fatalf("unexpected branch order and task hints: %+v", got)
 	}
-}
-
-func TestProductionActiveSummaryDropsExpiredAndForeignPodEvidence(t *testing.T) {
-	s, _, b := productionFixture(t)
-	state := s.ensureProduction()
-	b.Target.GenbuService = "fixture-service"
-	now := time.Now()
-	fetchedAt := now.Add(-time.Minute).UTC().Format(time.RFC3339Nano)
-	b.Tags = []production.Tag{
-		{Name: "2.3.44", Commit: b.ReleaseSHA, PushedAt: fetchedAt, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess, CheckedAt: &fetchedAt}},
-		{Name: "2.3.44.1", Commit: b.ReleaseSHA},
-	}
-	b.Intent = &production.Intent{Kind: "tag", Step: "tag-push", Tag: "2.3.44.1"}
-	scope := s.productionReadScope()
-	state.rememberProductionRuntime(b.Target, scope, application.TaskServicePodsResult{
-		ServiceID: b.Target.ServiceID, GenbuServiceName: b.Target.GenbuService, Environment: "prod", FetchedAt: fetchedAt,
-		Pods: []production.RuntimePod{{Version: "2.3.44", Ready: true}},
-	})
-	check := func(summary productionActiveTagSummary, online string) {
-		t.Helper()
-		if summary.tag != "2.3.44" || !strings.Contains(summary.pending, "2.3.44.1") || summary.online != online {
-			t.Fatalf("summary = %+v, expected production status %q", summary, online)
-		}
-	}
-	check(s.productionActiveTagSummary(state, b, now), "生产在线")
-	check(s.productionActiveTagSummary(state, b, now.Add(2*time.Minute)), "生产待查")
-	foreign := b
-	foreign.Target.RepositoryID = "other"
-	check(s.productionActiveTagSummary(state, foreign, now), "生产待查")
-	s.snapshot.ProfileID = "new-profile"
-	check(s.productionActiveTagSummary(state, b, now), "生产待查")
 }
 
 type productionDeliveryTestBackend struct {
@@ -145,46 +113,6 @@ func TestProductionDeliveryInboxShowsEvidenceWithoutOfferingUnverifiedRetry(t *t
 	tester.Frame()
 	if !tester.HasText(pending.Evidence) || tester.HasText("重试补记") || len(backend.calls) != 0 {
 		t.Fatal("manual verification must expose the local receipt without offering a retry or dispatching a production action")
-	}
-}
-
-func TestProductionPodOverviewReadsSelectedServiceWithoutChangingBaseline(t *testing.T) {
-	s, v, b, backend, window := productionRequestFixture(t)
-	state := s.ensureProduction()
-	b.Target.GenbuService = "fixture-service"
-	v.Preview.Target = b.Target
-	v.Preview.ProductionSHA, v.Preview.ProductionInMain = "", false
-	state.batches[0] = b
-	tester := ui.NewTesterWith(func() {
-		s.renderProductionPodOverview(setTheme(false), state, v)
-	}, 680, 740, ui.TesterOptions{Now: time.Now()})
-	if err := tester.Click("查看生产 Pod 和流量"); err != nil {
-		t.Fatal(err)
-	}
-	call := productionTestCall(t, backend)
-	if call.Kind != "service.runtime.pod-overview" || call.ServiceID != b.Target.ServiceID || call.Payload["environment"] != "prod" {
-		t.Fatalf("unexpected Pod overview request: %+v", call)
-	}
-	zero, ready := 0, 1
-	pods := []production.RuntimePod{{Version: "2.3.43", Ready: true}, {Version: "2.3.44", Ready: true}}
-	backend.replies <- productionTestAnswer{result: application.ActionResult{Data: application.TaskServicePodOverviewResult{
-		ServiceID: b.Target.ServiceID, GenbuServiceName: b.Target.GenbuService, Environment: "prod",
-		FetchedAt: time.Now().UTC().Format(time.RFC3339Nano), Overview: production.ServicePodOverview{
-			Pods: pods, Incomplete: true, UnmatchedTraffic: true,
-			Groups: []production.ServicePodGroup{{Namespace: "green", GroupName: "canary", Pods: pods[:1], Ready: &ready, Total: &ready,
-				Traffic: []production.ServicePodGroupTraffic{{Source: "service", Rule: 1, Weight: &zero}}}},
-		},
-	}}}
-	productionTestUpdate(t, window)
-	tester.Frame()
-	captureProductionSummary(t, tester, "production-pod-traffic")
-	for _, expected := range []string{"green / canary", "流量 0%", "运行版本 2.3.43", "Pod 1/1 就绪", "部分路由目标", "检测到多个运行版本", "查询于"} {
-		if !tester.HasText(expected) {
-			t.Fatalf("missing %q in overview: %v", expected, tester.Texts())
-		}
-	}
-	if v.Preview.ProductionSHA != "" || v.Preview.ProductionInMain || len(backend.calls) != 0 {
-		t.Fatal("Pod overview authorized a baseline or a write")
 	}
 }
 

@@ -29,13 +29,12 @@ type Runner interface {
 }
 
 // ErrProductionBaselineUnavailable indicates that no unique production Tag can be verified.
-var ErrProductionBaselineUnavailable = errors.New("无法自动识别生产 Tag")
+var ErrProductionBaselineUnavailable = errors.New("无法核验生产基线 Tag")
 
 type Service struct {
 	Paths        storage.Paths
 	Config       *storage.ConfigStore
 	Git          Git
-	Genbu        Genbu
 	Runner       Runner
 	Store        Store
 	DiffSessions *workspace.WorkspaceGitDiffSessionManager
@@ -54,7 +53,7 @@ func New(paths storage.Paths, config *storage.ConfigStore, git Git, runner Runne
 		owned.RemoveEnvironment = append(append([]string{}, client.RemoveEnvironment...), gitScopeEnvironment...)
 		git = &owned
 	}
-	return &Service{Paths: paths, Config: config, Git: git, Runner: runner, Genbu: NativeGenbu{}, Store: Store{Directory: filepath.Join(paths.Home, "production-releases")}, locks: workspace.NewOperationLocks(paths.Locks)}
+	return &Service{Paths: paths, Config: config, Git: git, Runner: runner, Store: Store{Directory: filepath.Join(paths.Home, "production-releases")}, locks: workspace.NewOperationLocks(paths.Locks)}
 }
 
 func digest(value any) string {
@@ -157,9 +156,9 @@ func (s *Service) resolve(ctx context.Context, selection Selection) (Target, dom
 	if err != nil {
 		return Target{}, c, err
 	}
-	t := Target{Selection: selection, ServiceName: service.DisplayName, RepositoryID: repository.ID, Repository: root, CommonDirectory: common, WorktreeRoot: worktreeRoot, Remote: ref.Remote, MainBranch: ref.Branch, RemoteIdentity: digest([]string{remoteURL, pushURLs}), GenbuService: service.GenbuServiceName, IDE: string(service.DevelopmentTool)}
-	t.ConfigIdentity = digest([]any{s.profileIdentity(), selection, repository.ID, root, common, worktreeRoot, t.Remote, t.MainBranch, t.RemoteIdentity, service.GenbuServiceName, service.GenbuProbeEnabled, service.DevelopmentTool,
-		c.GitExecutablePath, c.OptionalCLIs.Genbu, c.CommandProxyURL, c.CommandProxyTargets, c.CommandProxyUsername, c.CommandProxyPassword, c.CommandProxyNoProxy, c.BlockedGitWriteBranches})
+	t := Target{Selection: selection, ServiceName: service.DisplayName, RepositoryID: repository.ID, Repository: root, CommonDirectory: common, WorktreeRoot: worktreeRoot, Remote: ref.Remote, MainBranch: ref.Branch, RemoteIdentity: digest([]string{remoteURL, pushURLs}), MergeMode: service.EffectiveProductionMergeMode(), IDE: string(service.DevelopmentTool)}
+	t.ConfigIdentity = digest([]any{s.profileIdentity(), selection, repository.ID, root, common, worktreeRoot, t.Remote, t.MainBranch, t.RemoteIdentity, t.MergeMode, service.DevelopmentTool,
+		c.GitExecutablePath, c.CommandProxyURL, c.CommandProxyTargets, c.CommandProxyUsername, c.CommandProxyPassword, c.CommandProxyNoProxy, c.BlockedGitWriteBranches})
 	return t, c, nil
 }
 
@@ -222,9 +221,6 @@ func (s *Service) validate(ctx context.Context, expected Target) (domain.AppConf
 		}
 		if t.WorktreeRoot != expected.WorktreeRoot {
 			changes = append(changes, "隔离工作区目录")
-		}
-		if t.GenbuService != expected.GenbuService {
-			changes = append(changes, "Genbu 服务")
 		}
 		if t.ConfigIdentity != expected.ConfigIdentity || t.IDE != expected.IDE {
 			changes = append(changes, "相关命令、代理、IDE 或写保护配置")
@@ -328,7 +324,7 @@ func (s *Service) observe(ctx context.Context, t Target, c domain.AppConfig, rel
 	if details {
 		p.SoleRemote = s.soleRemote(ctx, t)
 	}
-	EmitProgress(ctx, Progress{Selection: t.Selection, Step: 1, State: "running", Message: "读取线上版本及远端引用"})
+	EmitProgress(ctx, Progress{Selection: t.Selection, Step: 1, State: "running", Message: "读取基线 Tag 及远端引用"})
 	refs, err := s.remoteRefs(ctx, t)
 	if err != nil {
 		if err := ctx.Err(); err != nil {
@@ -342,26 +338,20 @@ func (s *Service) observe(ctx context.Context, t Target, c domain.AppConfig, rel
 	}
 	p.Tags = tagNames(refs)
 	p.setBranchHeads(refs, release)
-	p.ProductionCandidates, err = s.Genbu.Versions(ctx, c, t.GenbuService)
-	p.RuntimeAvailable = err == nil
-	if err := ctx.Err(); err != nil {
+	service, err := c.Service(t.ServiceID)
+	if err != nil {
 		return p, err
 	}
-	if err != nil {
-		p.ProductionCandidates = nil
-		return p, fmt.Errorf("%w：读取 Genbu 线上生产版本失败：%s", ErrProductionBaselineUnavailable, commandruntime.Redact(c, err.Error()))
+	baseline := strings.TrimSpace(service.ProductionBaseline)
+	if baseline == "" {
+		return p, fmt.Errorf("%w：请在服务 Git 设置填写生产基线 Tag", ErrProductionBaselineUnavailable)
 	}
-	switch len(p.ProductionCandidates) {
-	case 0:
-		return p, fmt.Errorf("%w：Genbu 未发现线上生产版本", ErrProductionBaselineUnavailable)
-	case 1:
-	default:
-		return p, fmt.Errorf("%w：Genbu 发现多个线上生产版本（%s）", ErrProductionBaselineUnavailable, strings.Join(p.ProductionCandidates, "、"))
-	}
+	p.RuntimeAvailable = true
+	p.ProductionCandidates = []string{baseline}
 	tag := p.ProductionCandidates[0]
 	tagRef := "refs/tags/" + tag
 	if refs[tagRef] == "" {
-		return p, fmt.Errorf("%w：线上生产 Tag %s 在远端不存在", ErrProductionBaselineUnavailable, tag)
+		return p, fmt.Errorf("%w：生产基线 Tag %s 在远端不存在", ErrProductionBaselineUnavailable, tag)
 	}
 	required := []string{"refs/heads/" + t.MainBranch, tagRef}
 	if p.ReleaseSHA != "" {
@@ -375,7 +365,7 @@ func (s *Service) observe(ctx context.Context, t Target, c domain.AppConfig, rel
 		if err := ctx.Err(); err != nil {
 			return p, err
 		}
-		return p, fmt.Errorf("%w：无法读取线上生产 Tag %s 的提交：%s", ErrProductionBaselineUnavailable, tag, commandruntime.Redact(c, err.Error()))
+		return p, fmt.Errorf("%w：无法读取生产基线 Tag %s 的提交：%s", ErrProductionBaselineUnavailable, tag, commandruntime.Redact(c, err.Error()))
 	}
 	expected := refs[tagRef+"^{}"]
 	if expected == "" {
@@ -412,14 +402,6 @@ func (s *Service) observe(ctx context.Context, t Target, c domain.AppConfig, rel
 	}
 	if !details {
 		return p, nil
-	}
-	p.ProductionStatus, err = s.readTagStatus(ctx, c, t.GenbuService, p.ProductionTag)
-	p.ProductionStatus = normalizeStatus(p.ProductionStatus)
-	if ctx.Err() != nil {
-		return p, ctx.Err()
-	}
-	if err != nil {
-		p.Warning = strings.TrimSpace(p.Warning + "\n生产发布状态暂不可用：" + commandruntime.Redact(c, err.Error()))
 	}
 	productionOnly, err := s.run(ctx, t.Repository, "log", "--oneline", "--max-count=50", p.MainSHA+".."+p.ProductionSHA)
 	if err != nil {

@@ -38,7 +38,7 @@ func TestProductionWritesUpdateVisibleStateWithoutFollowupReads(t *testing.T) {
 			case "production.merge-release", "production.merge":
 				b.ReleaseSHA = strings.Repeat("f", 40)
 			case "production.publish":
-				b.Tags = []production.Tag{{Name: "old-deleted-tag"}, {Name: "2.3.44", Commit: b.ReleaseSHA, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess}}}
+				b.Tags = []production.Tag{{Name: "old-deleted-tag"}, {Name: "2.3.44", Commit: b.ReleaseSHA, Status: domain.BuildStatus{Build: domain.StageSuccess}}}
 			}
 			b.Message = "推送已完成"
 			backend.replies <- productionTestAnswer{result: application.ActionResult{Message: b.Message, Data: production.Report{Batch: &b}}}
@@ -113,7 +113,7 @@ func TestProductionWriteSuggestionExplainsUnavailableVersion(t *testing.T) {
 			v.Version = "release/3.0.0"
 			s.productionRequestFor(v, application.Action{Kind: "production.publish", Payload: map[string]any{"batchId": b.ID, "confirmed": true}}, "")
 			productionTestCall(t, backend)
-			b.Tags = []production.Tag{{Name: tc.tag, Commit: b.ReleaseSHA, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess}}}
+			b.Tags = []production.Tag{{Name: tc.tag, Commit: b.ReleaseSHA, Status: domain.BuildStatus{Build: domain.StageSuccess}}}
 			backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{Batch: &b}}}
 			productionTestUpdate(t, window)
 			if v.Preview.SuggestedVersion != "" || !strings.Contains(v.Preview.Warning, tc.warning) || v.Version != "release/3.0.0" || len(backend.calls) != 0 {

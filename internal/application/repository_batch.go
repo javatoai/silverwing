@@ -182,9 +182,8 @@ func standardRepositoryService(repository domain.RepositoryConfig, developmentTo
 		RepositoryID:       repository.ID,
 		DisplayName:        repository.Name,
 		Enabled:            true,
-		GenbuServiceName:   repository.Name,
 		MasterBranch:       "origin/" + defaultBranch,
-		TestTagBaselineRef: "origin/release/test",
+		TestTagBaselineRef: "origin/main",
 		DevelopmentTool:    developmentTool,
 		Modules: []domain.ServiceModuleConfig{{
 			ID:               "default",

@@ -14,7 +14,6 @@ type desktopRoute struct {
 
 type desktopPageKey struct {
 	page            string
-	awaitingGenbu   bool
 	workspaceReview *workspaceHistoryState
 }
 
@@ -84,7 +83,7 @@ func (s *app) currentDesktopPage() desktopPageKey {
 	if s.workspaceReviewPageVisible() {
 		review = s.workspaceUnit.state.workspaceHistory
 	}
-	return desktopPageKey{page: s.page, awaitingGenbu: s.initialGenbuRouteWaiting(), workspaceReview: review}
+	return desktopPageKey{page: s.page, workspaceReview: review}
 }
 
 func (s *app) currentDesktopNavigation() desktopNavigationState {
@@ -133,7 +132,6 @@ func (s *app) refreshDesktop() {
 		return
 	}
 
-	s.resolveInitialGenbuRoute()
 	s.reconcileTaskContentTabs()
 	s.reconcileSidebarNavigation()
 	s.reconcileArchiveBatchSelection()
@@ -142,12 +140,7 @@ func (s *app) refreshDesktop() {
 	if !s.taskTerminalPageActive() {
 		s.taskTerminalUnit.current = nil
 	}
-	if !s.taskServicesPageActive() {
-		s.leaveTaskServices()
-	}
 	s.syncTaskFilesView()
-	s.observeCatalogRuntime()
-	s.syncLinkedTaskServices()
 	s.observeMaterialTextInput()
 	s.observeMaterialsGitSync()
 	s.observeMaterialsGitBranches()
@@ -168,7 +161,6 @@ func (s *app) refreshDesktop() {
 	s.observeTaskRootMigrationNavigation()
 	s.observeSettingsExtensionRequests()
 	s.observeSettingsConfigRecovery()
-	s.observeTagGenbuAutoProbe()
 	s.observeRequirementContentJobs()
 	s.observeRequirementRefreshJobs()
 	s.refreshWorktreeRequests(false)

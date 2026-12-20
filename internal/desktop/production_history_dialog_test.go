@@ -22,7 +22,7 @@ func productionHistoryRecord(b production.Batch, id, branch string, created time
 	b.ID, b.ReleaseBranch, b.CreatedAt = id, branch, created.UTC().Format(time.RFC3339Nano)
 	b.ReleaseCreatedAt = b.CreatedAt
 	b.Ended, b.Phase = true, "ENDED"
-	b.Tags = []production.Tag{{Name: "2.3.42", PushedAt: b.CreatedAt, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess}}}
+	b.Tags = []production.Tag{{Name: "2.3.42", PushedAt: b.CreatedAt, Status: domain.BuildStatus{Build: domain.StageSuccess}}}
 	return b
 }
 
@@ -75,7 +75,7 @@ func TestProductionHeaderHistoryCountMatchesDrawer(t *testing.T) {
 	if err := json.Unmarshal([]byte(s.settingsUnit.state.configJSON), &config); err != nil {
 		t.Fatal(err)
 	}
-	config.Services[0].GenbuProbeEnabled = false
+	config.Services[0].Enabled = false
 	data, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)
@@ -526,7 +526,7 @@ func TestProductionHistoryNarrowRowsShowBuildAndAcceptKeyboard(t *testing.T) {
 	s, v, b := productionFixture(t)
 	created := time.Date(2026, 11, 15, 14, 20, 0, 0, time.Local)
 	old := productionHistoryRecord(b, "old", "release/"+strings.Repeat("很长的名称/", 12), created)
-	old.Tags = append(old.Tags, production.Tag{Name: "2.3.42.1", PushedAt: created.Add(time.Hour).UTC().Format(time.RFC3339), Status: domain.GenbuTagProbeStatus{Build: domain.GenbuFailed}})
+	old.Tags = append(old.Tags, production.Tag{Name: "2.3.42.1", PushedAt: created.Add(time.Hour).UTC().Format(time.RFC3339), Status: domain.BuildStatus{Build: domain.StageFailed}})
 	unbuilt := productionHistoryRecord(b, "unbuilt", "release/unbuilt", created.Add(-time.Hour))
 	unbuilt.Tags = nil
 	s.releaseUnit.state.production.batches = append(s.releaseUnit.state.production.batches, old, unbuilt)
@@ -542,7 +542,7 @@ func TestProductionHistoryNarrowRowsShowBuildAndAcceptKeyboard(t *testing.T) {
 	if !found || !menuFound || !panelFound || row.X < panel.X || more.X < row.X+row.W || more.X+more.W > panel.X+panel.W {
 		t.Fatalf("narrow row and more menu overlap or overflow: row=%+v more=%+v panel=%+v", row, more, panel)
 	}
-	if !tester.HasText(created.Format("2006-01-02")) || !tester.HasText("构建失败") || !tester.HasText("未构建") || tester.HasText("构建成功") {
+	if !tester.HasText(created.Format("2006-01-02")) || !tester.HasText("已推送") || !tester.HasText("未构建") || tester.HasText("构建成功") {
 		t.Fatalf("row date or latest build result is wrong: %v", tester.Texts())
 	}
 	captureProductionSummary(t, tester, "history-list-640-light")

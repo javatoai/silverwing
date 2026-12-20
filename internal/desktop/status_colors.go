@@ -50,8 +50,6 @@ func workItemStatusColors(text string, p palette) (s.Color, s.Color) {
 	category := statusColorCategory(text)
 	var pair badgePair
 	switch category {
-	case "awaiting-submission":
-		pair = p.workItems.submission
 	case "awaiting-test":
 		pair = p.workItems.queued
 	case "testing":
@@ -83,15 +81,13 @@ func statusColorCategory(status string) string {
 		return "failed"
 	case has("评审", "review"):
 		return "review"
-	case has("待提测"):
-		return "awaiting-submission"
 	case has("待测试"):
 		return "awaiting-test"
 	case has("测试中") || text == "testing":
 		return "testing"
 	case has("待验收"):
 		return "awaiting-acceptance"
-	case has("待确认", "提测", "验收中", "testing"):
+	case has("待确认", "验收中", "testing"):
 		return "review"
 	case has("技术设计", "设计中", "开发中", "研发中", "进行中", "实现中", "编码中", "in progress", "developing") || text == "开发" || text == "研发":
 		return "development"

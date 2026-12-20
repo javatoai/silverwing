@@ -11,14 +11,14 @@ import (
 )
 
 func TestUserSendVerifiesLoginAndNeverFallsBackToBot(t *testing.T) {
-	r := &fakeRunner{result: process.Result{Stdout: `{"appId":"cli_a95dcece863a9cce","identities":{"user":{"verified":true,"openId":"ou_self"},"bot":{"status":"missing"}}}`}}
+	r := &fakeRunner{result: process.Result{Stdout: `{"appId":"cli_fixture","identities":{"user":{"verified":true,"openId":"ou_self"},"bot":{"status":"missing"}}}`}}
 	c := fakeClient(r)
 	c.AsUser = true
 	id, err := c.Identity(context.Background())
 	if err != nil || id.ValidateUser() != nil || id.Name != "" {
 		t.Fatal(id, err)
 	}
-	if !reflect.DeepEqual(r.last.Arguments, []string{"auth", "status", "--profile", "cli_a95dcece863a9cce", "--json", "--verify"}) {
+	if !reflect.DeepEqual(r.last.Arguments, []string{"auth", "status", "--profile", "cli_fixture", "--json", "--verify"}) {
 		t.Fatal(r.last)
 	}
 	r.result = process.Result{Stdout: `{"ok":true,"data":{"message_id":"om_user"}}`}
@@ -36,32 +36,32 @@ func TestUserSendVerifiesLoginAndNeverFallsBackToBot(t *testing.T) {
 	if got := c.Send(context.Background(), "ou_tester", "{}", "key"); got.Unknown || !strings.Contains(got.Error, "补充用户授权") {
 		t.Fatal(got)
 	}
-	r.result = process.Result{Stdout: `{"appId":"cli_a95dcece863a9cce","identities":{"user":{"verified":true,"openId":"ou_self","scope":"im:message"}}}`}
+	r.result = process.Result{Stdout: `{"appId":"cli_fixture","identities":{"user":{"verified":true,"openId":"ou_self","scope":"im:message"}}}`}
 	if _, err = c.Identity(context.Background()); err == nil || !strings.Contains(err.Error(), "im:message.send_as_user") {
 		t.Fatal(err)
 	}
-	r.result = process.Result{Stdout: `{"appId":"cli_a95dcece863a9cce","identities":{"user":{"verified":false,"openId":"ou_self","tokenStatus":"expired"}}}`}
+	r.result = process.Result{Stdout: `{"appId":"cli_fixture","identities":{"user":{"verified":false,"openId":"ou_self","tokenStatus":"expired"}}}`}
 	if _, err = c.Identity(context.Background()); err == nil {
 		t.Fatal("expired accepted")
 	}
 }
 
 func TestLocalUserIdentityChecksAccountAndPermissionsWithoutClaimingVerification(t *testing.T) {
-	r := &fakeRunner{result: process.Result{Stdout: `{"appId":"cli_a95dcece863a9cce","identities":{"user":{"verified":true,"openId":"ou_self","scope":"im:message im:message.send_as_user","tokenStatus":"valid"}}}`}}
+	r := &fakeRunner{result: process.Result{Stdout: `{"appId":"cli_fixture","identities":{"user":{"verified":true,"openId":"ou_self","scope":"im:message im:message.send_as_user","tokenStatus":"valid"}}}`}}
 	c := fakeClient(r)
 	c.AsUser, c.VerifyUser = true, true
 	id, err := c.LocalIdentity(context.Background())
 	if err != nil || id.OpenID != "ou_self" || id.UserVerified || id.ValidateUser() == nil {
 		t.Fatal("local status became online evidence", id, err)
 	}
-	if !reflect.DeepEqual(r.last.Arguments, []string{"auth", "status", "--profile", "cli_a95dcece863a9cce", "--json"}) {
+	if !reflect.DeepEqual(r.last.Arguments, []string{"auth", "status", "--profile", "cli_fixture", "--json"}) {
 		t.Fatal(r.last.Arguments)
 	}
 	for _, raw := range []string{
 		`{"appId":"other","identities":{"user":{"openId":"ou_self"}}}`,
-		`{"appId":"cli_a95dcece863a9cce","identities":{"user":{"openId":""}}}`,
-		`{"appId":"cli_a95dcece863a9cce","identities":{"user":{"openId":"ou_self","tokenStatus":"expired"}}}`,
-		`{"appId":"cli_a95dcece863a9cce","identities":{"user":{"openId":"ou_self","scope":"im:message"}}}`,
+		`{"appId":"cli_fixture","identities":{"user":{"openId":""}}}`,
+		`{"appId":"cli_fixture","identities":{"user":{"openId":"ou_self","tokenStatus":"expired"}}}`,
+		`{"appId":"cli_fixture","identities":{"user":{"openId":"ou_self","scope":"im:message"}}}`,
 	} {
 		r.result.Stdout = raw
 		if _, err := c.LocalIdentity(context.Background()); err == nil {

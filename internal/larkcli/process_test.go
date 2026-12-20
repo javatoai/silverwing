@@ -17,7 +17,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv("SW_NOTICE_FAKE_LARK") == "1" {
 		args := os.Args[1:]
 		if len(args) > 1 && args[0] == "auth" && args[1] == "status" {
-			fmt.Println(`{"appId":"cli_a95dcece863a9cce","identities":{"user":{"userName":"本机测试姓名","openId":"ou_test"},"bot":{"status":"ready"}}}`)
+			fmt.Println(`{"appId":"cli_fixture","identities":{"user":{"userName":"本机测试姓名","openId":"ou_test"},"bot":{"status":"ready"}}}`)
 			os.Exit(0)
 		}
 		if len(args) > 1 && args[0] == "im" && args[1] == "+messages-send" {
@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 					flags[args[i]] = args[i+1]
 				}
 			}
-			if flags["--as"] != "bot" || flags["--profile"] != "cli_a95dcece863a9cce" || flags["--user-id"] != "ou_test" || flags["--chat-id"] != "" {
+			if flags["--as"] != "bot" || flags["--profile"] != "cli_fixture" || flags["--user-id"] != "ou_test" || flags["--chat-id"] != "" {
 				os.Exit(93)
 			}
 			for i, arg := range args {
@@ -97,7 +97,7 @@ func TestNotificationJSONSurvivesRealProcessAndWindowsShim(t *testing.T) {
 			if e != nil || id.Name != "本机测试姓名" {
 				t.Fatal(id, e)
 			}
-			answer := client.Send(context.Background(), "ou_test", raw, "uat-card-isolated")
+			answer := client.Send(context.Background(), "ou_test", raw, "test-card-isolated")
 			if answer.MessageID != "om_isolated_child" {
 				t.Fatal(answer)
 			}

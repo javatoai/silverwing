@@ -12,19 +12,17 @@
 
 <p align="center">
   <a href="https://awesomemygo.dev/apps/silverwing"><img src="https://awesomemygo.dev/badge.svg" height="20" alt="已收录于 Awesome MyGo"></a>
-  <a href="https://github.com/javatoai/silverwing/releases/latest"><img src="https://img.shields.io/github/v/release/javatoai/silverwing?style=flat&amp;color=2863cc" height="20" alt="最新发布版本"></a>
+
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-24744d" height="20" alt="MIT 许可证"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/javatoai/silverwing/releases"><strong>下载</strong></a> ·
+
   <a href="#codex-独立监督">独立监督</a> ·
   <a href="#界面导览">界面导览</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="README.en.md">English</a>
 </p>
-
-> **版本提示**　[v0.0.32](https://github.com/javatoai/silverwing/releases/tag/v0.0.32) 未包含独立监督。要体验这项功能，请从 `master` [构建 Windows 便携版](docs/RELEASE.md#build-on-windows)。
 
 <p align="center">
   <picture>
@@ -118,16 +116,18 @@ flowchart TD
 
 ## 快速开始
 
-### 获取应用
+### 从源码构建
 
-| 平台 | [已发布安装包](https://github.com/javatoai/silverwing/releases) | 从 `master` 构建 |
-| --- | --- | --- |
-| Windows x64 | Setup EXE、MSI 或免安装 ZIP | [构建便携版](docs/RELEASE.md#build-on-windows) |
-| macOS Apple silicon | DMG | [构建应用与 DMG](docs/RELEASE.md#build-on-macos) |
+准备 Git 和 Go 1.27.3，在仓库根目录执行下列命令。带完整资源的 Windows 和 macOS 桌面包请按[打包指南](docs/RELEASE.md)构建。
 
-Windows 便携版请完整解压到固定目录，保留 `resources`，再运行 `silverwing/silverwing.exe`。macOS 应用采用 ad-hoc 签名，未经 Apple 公证，首次打开可能被拦截。暂不提供 Intel Mac、Windows ARM 或 Linux 安装包。[安装与升级](doc/入门与基础/02-安装与升级.md)
+```sh
+go build ./...
+go build -o bin/ ./cmd/silverwing ./cmd/sw
+```
 
 ### 创建第一个任务
+
+默认从**无需求建任务**开始，无需绑定需求或登录 Meegle。
 
 1. 在安装引导中确认任务根目录、检查 Git、添加本地仓库，按需安装 `sw`。可从 **设置 → 关于 → 安装引导** 重新进入。
 2. 在 **任务** 页点击搜索框旁的 **＋**，填写任务名称即可开始。要修改代码时，添加服务和模块并选择工作区策略。
@@ -140,15 +140,20 @@ Windows 便携版请完整解压到固定目录，保留 `resources`，再运行
 3. 在 Windows 上，若不使用本机代理，先关闭 **用代理启动**。从 Silverwing 启动或重启 Codex，确认 **即时唤醒** 显示 **已连接**。
 4. 在受管任务的主对话中新开一轮工作。到 **Codex 配置 → 会话** 查看最近的审查结果，或单独关闭该任务的监督。
 
+### Git Tag 与生产发版
+
+在工作区模块中选择 Tag 模式。默认先合入目标分支再打 Tag，新服务默认目标是 `origin/main`。需要增量集成时可改为 `origin/release/test` 或 `origin/staging`，也可选择直接在源分支打 Tag。
+
+在 **服务 → 仓库配置 → Git** 手填已有基线 Tag。生产面板对比基线与主分支，创建或复用 release 分支，按 merge commit（默认）、仅快进或 squash 合入功能分支。写入前须人工确认，冲突时停止等待人工处理，推送失败不自动重试。[生产发版步骤与配置](docs/PRODUCTION-RELEASES.md)
+
 ## 可选集成
 
 | 集成 | 用途 | 准备工作 |
 | --- | --- | --- |
 | Codex / Cursor | 打开任务工作区，Codex 可额外开启监督 | 单独安装相应工具。Codex CLI 审查使用桌面端的 ChatGPT 登录 |
 | DeepSeek | 作为可选审查模型 | 配置本机 Harness 或在启动前设置 `DEEPSEEK_API_KEY` |
-| Meegle / 飞书项目 | 查看需求和评论，从需求建任务 | 配置 Meegle CLI 和项目账号 |
+| Meegle / 飞书项目（可选） | 查看需求和评论，从需求建任务 | 自备飞书项目 CLI，完成登录并配置项目 |
 | 资料 Git 同步 | 定时提交、拉取和推送任务资料 | 配置资料仓库并选择已有远程分支 |
-| Genbu / Dragon | 查看 Tag 构建及 UAT 状态，提交青龙提测审批 | 在 **设置 → Genbu设置** 配置共用账号并检查连接 |
 
 ## 常见问题
 

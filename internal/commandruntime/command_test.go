@@ -42,12 +42,6 @@ func TestPrepareSharesToolDefaultsAndTargetProxy(t *testing.T) {
 			t.Fatal("inherited proxy was retained")
 		}
 	}
-	for _, tool := range []executable.Tool{executable.ToolGenbu, executable.ToolDragon} {
-		before := runner.calls
-		if spec, err := Prepare(context.Background(), runner, &config, "", tool, "/fixture/legacy-command"); err == nil || spec.Executable != "" || runner.calls != before {
-			t.Fatalf("embedded platform resolved an external process: %s %+v %v", tool, spec, err)
-		}
-	}
 	spec, err := Prepare(context.Background(), runner, &config, "WORKSPACE_COMMAND", "", "/fixture/shortcut")
 	if err != nil || spec.Env["HTTP_PROXY"] != "" || !slices.Contains(spec.RemoveEnv, "http_proxy") {
 		t.Fatalf("legacy shortcut target affected child environment: %+v %v", spec, err)

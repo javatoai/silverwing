@@ -8,7 +8,7 @@ import (
 )
 
 func (s *app) observeTagJobs() {
-	var win tagGenbuAutoProbeWindow
+	var win tagJobWindow
 	if s.win != nil {
 		win = s.win
 	}
@@ -18,7 +18,7 @@ func (s *app) observeTagJobs() {
 	s.observeTagJobsWindow(win)
 }
 
-func (s *app) observeTagJobsWindow(win tagGenbuAutoProbeWindow) {
+func (s *app) observeTagJobsWindow(win tagJobWindow) {
 	backend, ok := s.backend.(application.TagJobBackend)
 	visible := (s.page == "tasks" || s.page == "archive") && s.tab == taskTagTab && s.taskUnit.currentTask().id != ""
 	state := s.ensureTagDesktopJobs()
@@ -63,7 +63,7 @@ func (s *app) observeTagJobsWindow(win tagGenbuAutoProbeWindow) {
 	}()
 }
 
-func (s *app) updateTagJobSubscription(sub *tagDesktopJobSubscription, win tagGenbuAutoProbeWindow, apply func()) {
+func (s *app) updateTagJobSubscription(sub *tagDesktopJobSubscription, win tagJobWindow, apply func()) {
 	if sub.ctx.Err() != nil || win.IsDestroyed() {
 		return
 	}

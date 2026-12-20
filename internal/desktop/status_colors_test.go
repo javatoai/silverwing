@@ -11,11 +11,11 @@ import (
 func TestStatusColorCategories(t *testing.T) {
 	for _, tc := range []struct{ text, category string }{
 		{"技术设计中", "development"}, {"研发中", "development"}, {"进行中", "development"},
-		{"TO DO", "planning"}, {"待排期", "planning"}, {"待提测", "awaiting-submission"},
+		{"TO DO", "planning"}, {"待排期", "planning"},
 		{"待测试", "awaiting-test"}, {"开发完成，待测试", "awaiting-test"},
 		{"测试中", "testing"}, {" TESTING ", "testing"}, {"待验收", "awaiting-acceptance"},
 		{"待评审", "review"}, {"待测试用例评审", "review"}, {"已验收", "done"},
-		{"提测失败", "failed"}, {"测试中止，已取消", "neutral"},
+		{"送测失败", "failed"}, {"测试中止，已取消", "neutral"},
 		{"DONE", "done"}, {"CLOSED", "done"}, {"已完成", "done"}, {"未完成", "neutral"},
 		{"not completed", "neutral"}, {"取消", "neutral"}, {"未读取", "neutral"},
 		{"读取失败", "failed"}, {"FAILED", "failed"}, {"未标记", "neutral"},
@@ -33,13 +33,13 @@ func TestTaskStageColorFollowsRefresh(t *testing.T) {
 	for _, width := range []int{130, 320} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			app, items := taskIndexGroupFixture([]taskIndexGroupFixtureRow{
-				{"跨端开卡费用查询和支付渠道配置的长任务名", "待提测", "2026-11-26T06:00:00Z"},
+				{"跨端开卡费用查询和支付渠道配置的长任务名", "待测试", "2026-11-26T06:00:00Z"},
 			})
 			app.listWidth = float32(width)
 			view := taskNavigationTester(app, width, 250)
 			item := items[0]
 			seen := map[color.RGBA]string{}
-			for _, status := range []string{"待提测", "待测试", "测试中", "待验收", "已验收"} {
+			for _, status := range []string{"待测试", "测试中", "待验收", "已验收"} {
 				meta := app.requirementUnit.state.taskRequirementMetadata[item.id]
 				meta.Metadata.Status = &status
 				app.setTaskRequirementMetadata(item.id, meta)
@@ -79,7 +79,7 @@ func TestWorkItemStatusPalette(t *testing.T) {
 			theme := newDesktopTheme(p, tc.dark)
 			foregrounds, backgrounds := map[s.Color]string{}, map[s.Color]string{}
 			for _, group := range [][]string{
-				{"开发中", "进行中"}, {"待提测"}, {"待测试", "开发完成，待测试"},
+				{"开发中", "进行中"}, {"待测试", "开发完成，待测试"},
 				{"测试中", " TESTING "}, {"待验收"}, {"已验收", "DONE"},
 			} {
 				name := group[0]
@@ -101,7 +101,7 @@ func TestWorkItemStatusPalette(t *testing.T) {
 					}
 				}
 			}
-			for _, label := range []string{"待提测", "待测试", "测试中", "待验收", "待评审"} {
+			for _, label := range []string{"待测试", "测试中", "待验收", "待评审"} {
 				if bg, fg := statusBadgeColors(label, p); bg != p.amberBg || fg != p.amber {
 					t.Errorf("unrelated operational badge %q changed", label)
 				}

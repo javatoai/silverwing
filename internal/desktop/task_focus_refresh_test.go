@@ -1,12 +1,8 @@
 package desktop
 
 import (
-	"context"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo"
-	"silverwing-go/internal/application"
 )
 
 func TestTaskFocusRereadsOnlyVisibleWorkspaceWithoutResettingDraft(t *testing.T) {
@@ -36,36 +32,5 @@ func TestTaskFocusRereadsOnlyVisibleWorkspaceWithoutResettingDraft(t *testing.T)
 	taskSelectionGitAssertHealth(t, s, 4)
 	if s.materialsUnit.state.documentContent != "draft" || !s.materialsUnit.state.documentDirty {
 		t.Fatal("focus discarded an unsaved document")
-	}
-}
-
-func TestTaskFocusLocalTagReadCoalescesWithoutForcingRemote(t *testing.T) {
-	s, _, w := tagDesktopTestApp()
-	emitted, release := make(chan struct{}), make(chan struct{})
-	backend := &tagPollTestBackend{historyEmitted: emitted, historyRelease: release, calls: make(chan tagPollTestCall, 4)}
-	s.backend, s.win, s.tab = backend, &mygo.Window{}, taskTagTab
-	state := s.ensureTagGenbuAutoProbeState()
-	defer func() {
-		close(release)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		if err := s.closeTagGenbuAutoProbe(ctx); err != nil {
-			t.Error(err)
-		}
-		w.drain()
-	}()
-	s.snapshot.TagHistory = []application.TagRecord{{ID: "last-known", TaskID: "task-a"}}
-	s.refreshVisibleTaskOnFocus(time.Now())
-	select {
-	case <-emitted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("local Tag history was not read on focus")
-	}
-	s.refreshVisibleTaskOnFocus(time.Now().Add(time.Minute))
-	if state.refreshPending || state.forcePending || state.current == nil || len(state.current.forceRecords) != 0 || len(backend.calls) != 0 {
-		t.Fatal("focus forced remote probes or scheduled redundant history reads")
-	}
-	if len(s.snapshot.TagHistory) != 1 || s.snapshot.TagHistory[0].ID != "last-known" {
-		t.Fatal("in-flight focus read cleared the last local snapshot")
 	}
 }

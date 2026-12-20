@@ -24,6 +24,7 @@ func (r *fakeRunner) Run(_ context.Context, s process.Spec) (process.Result, err
 }
 func fakeClient(r *fakeRunner) Client {
 	cfg := domain.DefaultAppConfig()
+	cfg.LarkNotice = &domain.LarkNoticeConfig{Profile: "cli_fixture", AppID: "cli_fixture"}
 	path := "C:/synthetic/lark-cli.exe"
 	cfg.LarkExecutablePath = &path
 	proxy := "http://proxy.invalid:9999"
@@ -32,13 +33,13 @@ func fakeClient(r *fakeRunner) Client {
 	return Client{Runner: r, Config: cfg}
 }
 func TestIdentityReadsCachedNameDespiteExpiredPersonalToken(t *testing.T) {
-	r := &fakeRunner{result: process.Result{Stdout: `{"appId":"cli_a95dcece863a9cce","identities":{"user":{"status":"missing","tokenStatus":"expired","userName":"动态用户","openId":"ou_dynamic"},"bot":{"status":"ready"}}}`}}
+	r := &fakeRunner{result: process.Result{Stdout: `{"appId":"cli_fixture","identities":{"user":{"status":"missing","tokenStatus":"expired","userName":"动态用户","openId":"ou_dynamic"},"bot":{"status":"ready"}}}`}}
 	c := fakeClient(r)
 	id, e := c.Identity(context.Background())
 	if e != nil || id.UserState != "expired" || id.Name != "动态用户" || id.OpenID != "ou_dynamic" || !id.BotReady {
 		t.Fatal(id, e)
 	}
-	if !reflect.DeepEqual(r.last.Arguments, []string{"auth", "status", "--profile", "cli_a95dcece863a9cce", "--json"}) {
+	if !reflect.DeepEqual(r.last.Arguments, []string{"auth", "status", "--profile", "cli_fixture", "--json"}) {
 		t.Fatal(r.last.Arguments)
 	}
 	if len(r.last.RemoveEnv) != 0 {
@@ -49,7 +50,7 @@ func TestIdentityReadsCachedNameDespiteExpiredPersonalToken(t *testing.T) {
 			t.Fatal(k, v)
 		}
 	}
-	r.result.Stdout = strings.ReplaceAll(r.result.Stdout, "cli_a95dcece863a9cce", "wrong_app")
+	r.result.Stdout = strings.ReplaceAll(r.result.Stdout, "cli_fixture", "wrong_app")
 	if _, e = c.Identity(context.Background()); e == nil {
 		t.Fatal("wrong application accepted")
 	}
@@ -58,11 +59,11 @@ func TestSendStrictReceiptAndBotArguments(t *testing.T) {
 	r := &fakeRunner{result: process.Result{Stdout: `{"ok":true,"data":{"message_id":"om_fake"}}`}}
 	c := fakeClient(r)
 	card := `{"schema":"2.0","text":"中文 \"quoted\" $literal"}`
-	answer := c.Send(context.Background(), "ou_receiver", card, "uat-card-fixture")
+	answer := c.Send(context.Background(), "ou_receiver", card, "test-card-fixture")
 	if answer.MessageID != "om_fake" || answer.Error != "" || answer.Unknown {
 		t.Fatal(answer)
 	}
-	want := []string{"im", "+messages-send", "--profile", "cli_a95dcece863a9cce", "--as", "bot", "--user-id", "ou_receiver", "--msg-type", "interactive", "--content", card, "--idempotency-key", "uat-card-fixture"}
+	want := []string{"im", "+messages-send", "--profile", "cli_fixture", "--as", "bot", "--user-id", "ou_receiver", "--msg-type", "interactive", "--content", card, "--idempotency-key", "test-card-fixture"}
 	if !reflect.DeepEqual(r.last.Arguments, want) || r.last.Timeout != time.Minute {
 		t.Fatal(r.last)
 	}

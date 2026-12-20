@@ -196,30 +196,13 @@ type EffectiveTagTarget struct {
 // A name alone is not evidence of a published Tag: candidate names are saved
 // before creation/push. ASCII whitespace is invalid in Git refs and also
 // excludes the reader's "尚未生成 Tag" placeholder without restricting Unicode.
-func TagGenbuProbeEligible(state TagOperationState, tag string) bool {
+func PublishedTag(state TagOperationState, tag string) bool {
 	return (state == TagOperationSuccess || state == TagOperationTagPushed) &&
 		strings.TrimSpace(tag) != "" && !strings.ContainsAny(tag, " \t\r\n\v\f\x00")
 }
 
-func (s GenbuTagProbeStatus) ObservationFailed() bool {
+func (s BuildStatus) ObservationFailed() bool {
 	return s.NotFound || s.FailureReason != nil && *s.FailureReason != ""
-}
-
-// ForProbeService binds evidence to the alias that produced it. Older records
-// without a binding need a refresh before their stages can authorize a release.
-func (s GenbuTagProbeStatus) ForProbeService(service string) GenbuTagProbeStatus {
-	if s.ProbeService == "" || s.ProbeService != strings.TrimSpace(service) {
-		return GenbuTagProbeStatus{}
-	}
-	return s
-}
-
-// BuildEvidence discards cached stages when the latest probe failed.
-func (s GenbuTagProbeStatus) BuildEvidence() GenbuStageStatus {
-	if s.ObservationFailed() || s.Build == "" {
-		return GenbuUnknown
-	}
-	return s.Build
 }
 
 func ResolveEffectiveTagTarget(config AppConfig, manifest TaskManifest, selection string) (EffectiveTagTarget, error) {

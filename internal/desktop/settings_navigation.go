@@ -21,7 +21,6 @@ const (
 	skillSettingsSection       = "Skill 管理"
 	ideSettingsSection         = "编辑器与 IDE"
 	cliSettingsSection         = "命令行与账号"
-	platformSettingsSection    = "Genbu设置"
 	proxySettingsSection       = "网络代理"
 	diagnosticsSettingsSection = "日志与诊断"
 	aboutSettingsSection       = "关于"
@@ -37,7 +36,6 @@ var settingsSections = []settingsSection{
 	{"commands", ideSettingsSection, 1, []settingsPage{{"dev-tools", ideSettingsSection}}},
 	{"cli-tools", cliSettingsSection, 1, []settingsPage{{"cli-tools", cliSettingsSection}}},
 	{"sw-install", "Silverwing CLI", 1, []settingsPage{{"sw-install", "Silverwing CLI"}}},
-	{"connections", platformSettingsSection, 1, []settingsPage{{platformConnectionsPage, platformSettingsSection}}},
 	{"proxy", proxySettingsSection, 1, []settingsPage{{"proxy", proxySettingsSection}}},
 	{"system", "数据与备份", 2, []settingsPage{{"config-backup", "配置与备份"}, {"app-data", "数据目录"}}},
 	{"diagnostics", diagnosticsSettingsSection, 2, []settingsPage{{"logs", diagnosticsSettingsSection}}},
@@ -50,8 +48,6 @@ func settingsCanonicalPage(key string) string {
 		return "skill-local"
 	case "cli-meegle", "cli-lark", "cli-codex", "cli-git", "cli-deepseek":
 		return "cli-tools"
-	case "cli-genbu", "cli-dragon":
-		return platformConnectionsPage
 	case "branch-naming":
 		return "task-creation"
 	case "materials-sync":
@@ -86,8 +82,6 @@ func (s *app) currentSettingsSection() settingsSection {
 			if tool := settingsCLIToolFromPage(old); tool != "" {
 				state.settingsCLITool = tool
 				state.settingsSearchTarget, state.settingsSearchPending = settingsCLITitle(tool)+" 状态", true
-			} else if target := legacyPlatformSettingsTarget(old); target != "" {
-				state.settingsSearchTarget, state.settingsSearchPending = target, true
 			}
 		}
 		return section
@@ -111,9 +105,6 @@ func (s *app) navigateSettingsPage(key, target string) bool {
 		}
 	}()
 	cliTool := settingsCLIToolFromPage(key)
-	if platformTarget := legacyPlatformSettingsTarget(key); platformTarget != "" {
-		target = platformTarget
-	}
 	key = settingsCanonicalPage(key)
 	section, ok := settingsSectionForPage(key)
 	if !ok || !s.leaveSettingsInstructionEditor() {
@@ -127,9 +118,6 @@ func (s *app) navigateSettingsPage(key, target string) bool {
 			s.requestTaskRootChange(target)
 			return false
 		}
-	}
-	if state.settingsPage == platformConnectionsPage && key != platformConnectionsPage && state.platformConnections != nil {
-		state.platformConnections.leavePlatformAccountPage()
 	}
 	if state.settingsLastPages == nil {
 		state.settingsLastPages = make(map[string]string)
@@ -329,8 +317,6 @@ func (s *app) settingsPageContent(p palette) {
 		s.settingsAgents(p)
 	case "cli-tools":
 		s.settingsCommandTools(p)
-	case platformConnectionsPage:
-		s.settingsPlatformConnections(p)
 	case "sw-install":
 		s.settingsCLIBundle(p)
 	case "skill-sources":

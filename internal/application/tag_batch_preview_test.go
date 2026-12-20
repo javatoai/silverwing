@@ -61,8 +61,8 @@ func newDesktopTagPreviewFixture(t *testing.T, mode domain.TagBuildMode, service
 	commit(repo, "base.txt")
 	base := git(repo, "rev-parse", "HEAD")
 	git(repo, "tag", "-a", "1.2.3.beta-1", "-m", "seed")
-	commit(repo, "uat.txt")
-	git(repo, "push", "origin", "HEAD:refs/heads/uat", "refs/tags/1.2.3.beta-1")
+	commit(repo, "staging.txt")
+	git(repo, "push", "origin", "HEAD:refs/heads/staging", "refs/tags/1.2.3.beta-1")
 	config.Repositories = []domain.RepositoryConfig{{ID: "repo", Name: "Project", RootPath: repo, GitCommonDirectory: filepath.Join(repo, ".git")}}
 	config.Services = nil
 	var keys []string
@@ -72,7 +72,7 @@ func newDesktopTagPreviewFixture(t *testing.T, mode domain.TagBuildMode, service
 		git(repo, "worktree", "add", "-b", branch, path, base)
 		commit(path, id+".txt")
 		module := domain.ServiceModuleConfig{ID: "default", Name: "default", Strategy: domain.WorkspaceStandardWorktree, TagEnabled: true, TagMode: mode}
-		config.Services = append(config.Services, domain.ServiceConfig{ID: id, RepositoryID: "repo", DisplayName: id, MasterBranch: "origin/main", TestTagBaselineRef: "origin/uat", Enabled: true, DevelopmentTool: domain.DevelopmentToolIntelliJIdea, Modules: []domain.ServiceModuleConfig{module}})
+		config.Services = append(config.Services, domain.ServiceConfig{ID: id, RepositoryID: "repo", DisplayName: id, MasterBranch: "origin/main", TestTagBaselineRef: "origin/staging", Enabled: true, DevelopmentTool: domain.DevelopmentToolIntelliJIdea, Modules: []domain.ServiceModuleConfig{module}})
 		w := domain.ServiceWorkspace{
 			RepositoryID: "repo", RepositoryPath: repo, ServiceName: id, WorktreePath: path, GroupServiceID: id,
 			ModuleID: module.ID, ModuleName: module.Name, Strategy: module.Strategy, ModuleSource: domain.TaskModuleConfigured,
@@ -80,7 +80,7 @@ func newDesktopTagPreviewFixture(t *testing.T, mode domain.TagBuildMode, service
 			TagEnabled: true, TagMode: module.TagMode, TagMessagePrefix: "test",
 		}
 		if mode == domain.TagBuildMergeToTargetBranch {
-			target := "origin/uat"
+			target := "origin/staging"
 			w.TagTargetRef = &target
 		}
 		manifest.Services = append(manifest.Services, w)
@@ -127,7 +127,7 @@ func TestDesktopTagBatchSiblingBranchesShareTagNamesAndNarrowFetch(t *testing.T)
 	// can only see beta-1 in their history and have no tracking refspec.
 	f.git(f.repo, "tag", "-a", "1.2.3.beta-2", "-m", "other")
 	f.git(f.repo, "push", "origin", "refs/tags/1.2.3.beta-2")
-	f.git(f.repo, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/uat:refs/remotes/origin/uat")
+	f.git(f.repo, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/staging:refs/remotes/origin/staging")
 	original := f.git(f.remote, "show-ref")
 	preview, err := f.app.PreviewTagBatch(ctx, f.scope, f.keys, "")
 	if err != nil || !preview.Ready || len(preview.Items) != 3 || f.git(f.remote, "show-ref") != original {
@@ -162,7 +162,7 @@ func TestDesktopTagBatchSharedNamesAcrossCheckoutsAndRemotes(t *testing.T) {
 			if independent {
 				// The second checkout has an unpushed tag on its own commit.
 				clone := filepath.Join(f.scope.TaskPath, "separate-worker")
-				f.git(f.scope.TaskPath, "clone", "-b", "uat", f.remote, clone)
+				f.git(f.scope.TaskPath, "clone", "-b", "staging", f.remote, clone)
 				f.git(clone, "config", "user.name", "Tag Fixture")
 				f.git(clone, "config", "user.email", "fixture@example.invalid")
 				f.git(clone, "checkout", "-b", worker.Branch, "1.2.3.beta-1^{commit}")
@@ -247,7 +247,7 @@ func TestDesktopTagBatchPinnedPreview(t *testing.T) {
 			t.Fatalf("preview %+v: %v", plan, err)
 		}
 		for i, item := range plan.Items {
-			if item.SelectionKey != keys[i] || item.EstimatedTag == "" || item.SourceSHA == "" || item.Target != "uat" || item.MergeMode != "MERGE_COMMIT" || item.Worktree != "" {
+			if item.SelectionKey != keys[i] || item.EstimatedTag == "" || item.SourceSHA == "" || item.Target != "staging" || item.MergeMode != "MERGE_COMMIT" || item.Worktree != "" {
 				t.Fatalf("preview %d: %+v", i, item)
 			}
 		}
@@ -314,8 +314,8 @@ func TestDesktopTagBatchPinnedPreview(t *testing.T) {
 		}
 		git(remote, "rev-parse", "--verify", "refs/tags/"+item.Record.Tag)
 	}
-	files := git(remote, "ls-tree", "-r", "--name-only", "refs/heads/uat")
-	for _, want := range []string{"api.txt", "worker.txt", "changed.txt", "uat.txt"} {
+	files := git(remote, "ls-tree", "-r", "--name-only", "refs/heads/staging")
+	for _, want := range []string{"api.txt", "worker.txt", "changed.txt", "staging.txt"} {
 		if !strings.Contains(files, want) {
 			t.Fatalf("missing %s in merged target: %s", want, files)
 		}
@@ -352,7 +352,7 @@ func TestDesktopTagBatchPinnedPreview(t *testing.T) {
 		t.Fatalf("recheck did not preserve isolation and plan identity: %+v %v", resolved, err)
 	}
 	completed := f.run(t, ctx, resolved)
-	if completed.Error != "" || git(remote, "show", "refs/heads/uat:base.txt") != "resolved" {
+	if completed.Error != "" || git(remote, "show", "refs/heads/staging:base.txt") != "resolved" {
 		t.Fatalf("resolution was not used: %+v", completed)
 	}
 	if _, err := os.Stat(isolated); !errors.Is(err, os.ErrNotExist) {

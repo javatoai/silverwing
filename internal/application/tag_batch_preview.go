@@ -26,7 +26,7 @@ type TagBatchPreviewItem struct {
 	ConflictFiles                                []string
 }
 
-// PreviewTagBatch reads the saved task targets, without contacting Genbu or
+// PreviewTagBatch reads the saved task targets, without contacting
 // submitting work to the job manager. Only the review fields reach the UI.
 func (a *App) PreviewTagBatch(ctx context.Context, scope TagJobScope, keys []string, previousID string) (TagBatchPreview, error) {
 	config, err := a.validateTagJobScope(ctx, scope)

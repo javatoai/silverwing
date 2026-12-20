@@ -73,8 +73,8 @@ func TestProductionSyncAndRecordActionsStayAligned(t *testing.T) {
 				s, v, b := productionFixture(t)
 				v.BuildChecked, v.Preview.MainInRelease = true, false
 				b.Tags = []production.Tag{
-					{Name: "2.3.44", Status: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess}},
-					{Name: "2.3.44.1", PushedAt: "2026-10-23T00:00:00Z", Status: domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding}},
+					{Name: "2.3.44", Status: domain.BuildStatus{Build: domain.StageSuccess}},
+					{Name: "2.3.44.1", PushedAt: "2026-10-23T00:00:00Z", Status: domain.BuildStatus{Build: domain.StageBuilding}},
 				}
 				b.Target.ServiceName = "service-" + strings.Repeat("long-name-", 8)
 				v.Preview.Target = b.Target
@@ -90,12 +90,10 @@ func TestProductionSyncAndRecordActionsStayAligned(t *testing.T) {
 				}
 				for _, tag := range b.Tags {
 					copy := productionAlignmentRect(t, tester, "复制 Tag 记录 "+tag.Name)
-					status := productionAlignmentRect(t, tester, "Tag 构建状态 "+tag.Name)
-					runtime := productionAlignmentRect(t, tester, "Tag 生产状态 "+tag.Name)
+					status := productionAlignmentRect(t, tester, "Tag 推送状态 "+tag.Name)
 					name := productionAlignmentRect(t, tester, "Tag 服务与版本 "+tag.Name)
 					timestamp := productionAlignmentRect(t, tester, "Tag 推送时间 "+tag.Name)
-					if math.Abs(float64(runtime.X-status.X-status.W-8)) > 1 ||
-						copy.X+copy.W > card.X+card.W-17 || name.X+name.W > card.X+card.W-17 ||
+					if copy.X+copy.W > card.X+card.W-17 || name.X+name.W > card.X+card.W-17 ||
 						copy.Y+copy.H/2 < name.Y+name.H/2-1 || timestamp.Y+timestamp.H/2 < copy.Y+copy.H/2-1 ||
 						status.Y+status.H/2 < timestamp.Y+timestamp.H/2-1 {
 						t.Fatalf("Tag record lost reading order, adjacent actions, or wrapping: time=%+v name=%+v status=%+v copy=%+v", timestamp, name, status, copy)
@@ -115,7 +113,7 @@ func TestProductionSyncAndRecordActionsStayAligned(t *testing.T) {
 				tester.Frame()
 				if width >= 960 {
 					var previous ui.Rect
-					for _, key := range []string{"Tag 服务与版本 2.3.44.1", "复制 Tag 记录 2.3.44.1", "Tag 推送时间 2.3.44.1", "Tag 构建状态 2.3.44.1", "Tag 生产状态 2.3.44.1"} {
+					for _, key := range []string{"Tag 服务与版本 2.3.44.1", "复制 Tag 记录 2.3.44.1", "Tag 推送时间 2.3.44.1", "Tag 推送状态 2.3.44.1"} {
 						item := productionAlignmentRect(t, tester, key)
 						if previous.W > 0 && (math.Abs(float64(item.X-previous.X-previous.W-8)) > 1 || math.Abs(float64(item.Y+item.H/2-previous.Y-previous.H/2)) > 1) {
 							t.Fatalf("short Tag record is not a compact single line: previous=%+v item=%+v", previous, item)

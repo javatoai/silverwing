@@ -34,7 +34,7 @@ func TestSWHelpText(t *testing.T) {
 			if code != 0 || other.Len() != 0 {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, out.String(), stderr.String())
 			}
-			for _, retired := range []string{"sw service", "sw uat", "sw dragon", "sw tag query", "sw tag logs", "sw tag remote-list", "--namespace"} {
+			for _, retired := range []string{"sw service", "sw tag query", "sw tag logs", "sw tag remote-list", "--namespace"} {
 				if strings.Contains(help.String(), retired) {
 					t.Fatalf("help still exposes %s", retired)
 				}
@@ -129,7 +129,7 @@ func TestSWBackendErrorTextAndJSON(t *testing.T) {
 }
 
 func TestSWRejectsRetiredPlatformCommandsBeforeOpeningProfile(t *testing.T) {
-	for _, arg := range []string{"service --help", "uat --help", "dragon --help", "tag remote-list --help", "tag query --help", "tag logs --help", "tag status --batch demo --namespace bp"} {
+	for _, arg := range []string{"service --help", "tag remote-list --help", "tag query --help", "tag logs --help", "tag status --batch demo --namespace bp"} {
 		var out, stderr bytes.Buffer
 		if code := run(t.Context(), strings.Fields(arg), &out, &stderr); code != exitUsage || out.Len() != 0 {
 			t.Fatalf("unexpected dispatch of %s: %d %s", arg, code, out.String())

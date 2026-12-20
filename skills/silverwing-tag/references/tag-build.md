@@ -6,7 +6,7 @@
 2. 运行 `sw tag build --task "<任务目录名>" --service "<服务选择值>" --dry-run`。多个服务各传一次 `--service`，整个任务用 `--all-services`。记录预检编号、目标分支和预估 Tag。
 3. 核对各模块对应的 Git 仓库和目标分支。预检全部通过且已获授权后，保留原目标参数，把 `--dry-run` 换为 `--preflight "<预检编号>"`。回读批次 ID、操作 ID 和实际 Tag。
 
-`sw tag status` 只核对 Git 推送和远端提交。推送后需要确认编译或发布时，用实际 Tag 按 [genbu 只读查询](read-only.md) 核实。已授权发布时再看 [UAT 发布与重启](uat.md)。
+按模块配置核对直打源分支或合并到指定目标后的提交。用 [Git 只读核验](read-only.md) 检查推送结果。冲突交给人工解决，禁止自动重试推送。
 
 ## 合并冲突和续接
 

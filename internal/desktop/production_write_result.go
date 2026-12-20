@@ -27,7 +27,7 @@ func productionCompletedAction(kind string, before *production.Batch) string {
 }
 
 // A successful push already tells us what this operation changed. Keep that
-// result visible without a second, blocking observation of Git and Genbu.
+// result visible without a second, blocking observation of Git.
 func applyProductionWritePreview(v *productionView, b production.Batch, kind string) {
 	if v.Preview == nil || v.Preview.Target != b.Target {
 		return

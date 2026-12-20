@@ -16,7 +16,7 @@ func TestOptionalCLIConfigPreservesLegacyPathsAndExplicitSettings(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"lark", "genbu", "dragon"} {
+	for _, tool := range []string{"lark", "genbu"} {
 		if cfg.OptionalCLIEnabled(tool) || cfg.OptionalCLIPath(tool) != "" {
 			t.Fatalf("fresh config enables %s", tool)
 		}
@@ -43,9 +43,9 @@ func TestOptionalCLIConfigPreservesLegacyPathsAndExplicitSettings(t *testing.T) 
 		}
 		fields[key] = raw
 	}
-	// Recreate the integrations shard written before the optional switches.
+	// Include a retired switch alongside an unknown extension.
 	fields["larkExecutablePath"] = json.RawMessage(`"  lark-fixture  "`)
-	delete(fields, "optionalCLIs")
+	fields["optionalCLIs"] = json.RawMessage(`{"dragon":true,"future":true}`)
 	data, err = json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestOptionalCLIConfigPreservesLegacyPathsAndExplicitSettings(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if legacy.OptionalCLIs != (domain.OptionalCLISettings{}) || !legacy.OptionalCLIEnabled("lark") || legacy.OptionalCLIPath("lark") != "lark-fixture" || legacy.OptionalCLIEnabled("genbu") || legacy.OptionalCLIEnabled("dragon") {
+	if legacy.OptionalCLIs != (domain.OptionalCLISettings{}) || !legacy.OptionalCLIEnabled("lark") || legacy.OptionalCLIPath("lark") != "lark-fixture" || legacy.OptionalCLIEnabled("genbu") {
 		t.Fatalf("legacy config lost the path-based defaults: %#v", legacy.OptionalCLIs)
 	}
 	archive := filepath.Join(t.TempDir(), "legacy-config.zip")
@@ -68,22 +68,49 @@ func TestOptionalCLIConfigPreservesLegacyPathsAndExplicitSettings(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if imported.GenbuExecutablePath == nil || *imported.GenbuExecutablePath != "genbu-fixture" || !imported.GenbuExecutableAutoDetected ||
-		imported.DragonExecutablePath == nil || *imported.DragonExecutablePath != "dragon-fixture" || !imported.DragonExecutableAutoDetected ||
-		imported.OptionalCLIPath("genbu") != "" || imported.OptionalCLIPath("dragon") != "" {
+	if imported.OptionalCLIPath("genbu") != "" {
 		t.Fatal("legacy archive lost stored values or activated a retired executable")
 	}
 
-	disabled, enabled := false, true
-	legacy.OptionalCLIs.Lark, legacy.OptionalCLIs.Dragon = &disabled, &enabled
+	disabled := false
+	legacy.OptionalCLIs.Lark = &disabled
 	if err := store.Save(legacy); err != nil {
 		t.Fatal(err)
+	}
+	data, err = os.ReadFile(shardPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted map[string]json.RawMessage
+	if err := json.Unmarshal(data, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	var switches map[string]json.RawMessage
+	if err := json.Unmarshal(persisted["optionalCLIs"], &switches); err != nil {
+		t.Fatal(err)
+	}
+	if persisted["dragonExecutablePath"] != nil || persisted["dragonExecutableAutoDetected"] != nil ||
+		switches["dragon"] != nil || string(switches["future"]) != "true" {
+		t.Fatal("retired keys survived or the unknown extension was lost")
 	}
 	saved, err := NewConfigStore(paths).Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.OptionalCLIEnabled("lark") || saved.OptionalCLIPath("lark") != "lark-fixture" || saved.OptionalCLIs.Lark == nil || saved.OptionalCLIs.Genbu != nil || !saved.OptionalCLIEnabled("dragon") || saved.OptionalCLIPath("dragon") != "" || saved.OptionalCLIEnabled("codex") {
+	if saved.OptionalCLIEnabled("lark") || saved.OptionalCLIPath("lark") != "lark-fixture" || saved.OptionalCLIs.Lark == nil || saved.OptionalCLIEnabled("codex") {
 		t.Fatalf("roundtrip altered optional CLI settings: %#v", saved.OptionalCLIs)
+	}
+}
+
+func TestRetiredServiceSettingsOnImport(t *testing.T) {
+	files, err := importedConfigFiles(decodedConfig{Files: map[string][]byte{
+		"workspace.json": []byte("{}"), "integrations.json": []byte("{}"),
+		"services.json": []byte(`{"schema":1,"services":[{"id":"example","genbuProbeEnabled":true,"genbuServiceName":"old","future":42,"productionMergeMode":"ff-only"}]}`),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equalConfigJSON(files["services.json"], []byte(`{"schema":1,"services":[{"id":"example","future":42,"productionMergeMode":"ff-only"}]}`)) {
+		t.Fatal(string(files["services.json"]))
 	}
 }

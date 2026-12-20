@@ -38,7 +38,7 @@ func TestRequirementCommentCardsPageLayoutsAndScroll(test *testing.T) {
 					parentID := "opening"
 					attachmentURL := "https://example.invalid/files/acceptance.pdf"
 					state.updateRequirementReaderComments(reader, application.RequirementComments{Comments: []domain.RequirementComment{
-						{ID: parentID, AuthorName: "王震", CreatedAt: "2026-10-19 09:30:00", Content: "需求已提测，请检查 **边界与间距**。"},
+						{ID: parentID, AuthorName: "王震", CreatedAt: "2026-10-19 09:30:00", Content: "需求已送测，请检查 **边界与间距**。"},
 						{ID: "reply", AuthorName: "测试同事", CreatedAt: "2026-10-19 09:35:00", ParentID: &parentID, Content: "收到，会覆盖窄屏与长内容。"},
 						{ID: "attachment", AuthorName: "产品同事", CreatedAt: "2026-10-19 09:40:00", AttachmentURL: &attachmentURL},
 						{ID: "long", AuthorName: "开发同事", CreatedAt: "2026-10-19 10:00:00", Content: strings.Repeat("长评论仍然全部展开，与正文共用纵向滚动。\n\n", 24) + "评论末尾定位标记"},

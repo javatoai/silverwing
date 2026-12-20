@@ -84,7 +84,7 @@ func TestProductionHistoryClearHandlesOldActiveBatchesAlongsideCurrentBuild(t *t
 	now := time.Now()
 	fresh.Target.ServiceName = "pay-center"
 	fresh.ReleaseCreatedAt = now.Add(-time.Hour).UTC().Format(time.RFC3339Nano)
-	fresh.Tags = []production.Tag{{Name: "2.3.44", PushedAt: fresh.ReleaseCreatedAt, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding}}}
+	fresh.Tags = []production.Tag{{Name: "2.3.44", PushedAt: fresh.ReleaseCreatedAt, Status: domain.BuildStatus{Build: domain.StageBuilding}}}
 	state.batches = []production.Batch{fresh}
 	oldServices := []string{"android-transit-service", "order-center", "message-push", "standard-gateway", "transit-notification-service", "ios-transit-service", "job-manager", "mobile-gateway", "data-sync-service"}
 	for i, name := range oldServices {
@@ -92,7 +92,7 @@ func TestProductionHistoryClearHandlesOldActiveBatchesAlongsideCurrentBuild(t *t
 		b.Target.ServiceID, b.Target.ServiceName = name, name
 		b.ID = strings.Repeat(string(rune('1'+i)), 32)
 		b.ReleaseCreatedAt = now.Add(-13 * time.Hour).UTC().Format(time.RFC3339Nano)
-		b.Tags = []production.Tag{{Name: "2.3.44", PushedAt: b.ReleaseCreatedAt, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess}}}
+		b.Tags = []production.Tag{{Name: "2.3.44", PushedAt: b.ReleaseCreatedAt, Status: domain.BuildStatus{Build: domain.StageSuccess}}}
 		state.batches = append(state.batches, b)
 	}
 	state.addHistoricalChoices(s.snapshot)

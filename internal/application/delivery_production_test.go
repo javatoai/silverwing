@@ -258,7 +258,7 @@ func productionDeliveryHistoryFixture(t *testing.T, a *App, task domain.TaskMani
 			Repository: workspace.RepositoryPath, ServiceName: workspace.ServiceName,
 			WorktreeRoot: filepath.Join(filepath.Dir(path), "silverwing-"+a.Paths.ProfileID, "production-worktrees")},
 		Tags: []production.Tag{{Name: "1.2.3", Commit: commit, PushedAt: "2026-12-14T12:30:00Z",
-			Status: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess}}},
+			Status: domain.BuildStatus{Build: domain.StageSuccess}}},
 		Branches: []production.MergedBranch{{Branch: workspace.Branch, Commit: commit, At: "2026-12-14T12:20:00Z"}},
 	}
 	if ended {
@@ -280,7 +280,6 @@ func TestProductionDeliveryPreservedFromBatchBeforeHistoryClear(t *testing.T) {
 			a, m, path := deliveryTask(t)
 			a.Paths.ProfileID = "fixture"
 			a.optionalCLIRequire = func(context.Context, string) error { return nil }
-			a.connections.transport = productionHistoryLocalTransport{t}
 			ctx := t.Context()
 			b, token := productionDeliveryHistoryFixture(t, a, m, path, "a", method == "production.delete")
 			store := production.New(a.Paths, nil, nil, nil).Store
@@ -330,7 +329,6 @@ func TestProductionDeliveryClearRetainsBatchWhenItsJournalCannotBePreserved(t *t
 	a, m, path := deliveryTask(t)
 	a.Paths.ProfileID = "fixture"
 	a.optionalCLIRequire = func(context.Context, string) error { return nil }
-	a.connections.transport = productionHistoryLocalTransport{t}
 	ctx := t.Context()
 	good, goodToken := productionDeliveryHistoryFixture(t, a, m, path, "b", true)
 	blocked, blockedToken := productionDeliveryHistoryFixture(t, a, m, path, "c", true)

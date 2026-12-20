@@ -646,10 +646,6 @@ func decodeShardsContext(ctx context.Context, files map[string][]byte) (decodedC
 	config.CommandProxyUsername = integrations.CommandProxyUsername
 	config.CommandProxyPassword = integrations.CommandProxyPassword
 	config.CommandProxyTargets = integrations.CommandProxyTargets
-	config.GenbuExecutablePath = integrations.GenbuExecutablePath
-	config.GenbuExecutableAutoDetected = integrations.GenbuExecutableAutoDetected
-	config.DragonExecutablePath = integrations.DragonExecutablePath
-	config.DragonExecutableAutoDetected = integrations.DragonExecutableAutoDetected
 	config.RequirementMaterialsRoot = integrations.RequirementMaterialsRoot
 	config.RequirementMaterialsSubdirectory = integrations.RequirementMaterialsSubdirectory
 	config.MaterialsGitSync = integrations.MaterialsGitSync
@@ -765,10 +761,6 @@ func shardsFor(config domain.AppConfig) configShards {
 			CommandProxyUsername:              config.CommandProxyUsername,
 			CommandProxyPassword:              config.CommandProxyPassword,
 			CommandProxyTargets:               config.CommandProxyTargets,
-			GenbuExecutablePath:               config.GenbuExecutablePath,
-			GenbuExecutableAutoDetected:       config.GenbuExecutableAutoDetected,
-			DragonExecutablePath:              config.DragonExecutablePath,
-			DragonExecutableAutoDetected:      config.DragonExecutableAutoDetected,
 			RequirementMaterialsRoot:          config.RequirementMaterialsRoot,
 			RequirementMaterialsSubdirectory:  config.RequirementMaterialsSubdirectory,
 			MaterialsGitSync:                  config.MaterialsGitSync,
@@ -1203,10 +1195,6 @@ type integrationsShard struct {
 	MaterialsGitSync                  *domain.MaterialsGitSyncSettings `json:"materialsGitSync"`
 
 	// Older configurations and backups may contain these retired fields.
-	GenbuExecutablePath          *string `json:"genbuExecutablePath,omitempty"`
-	GenbuExecutableAutoDetected  bool    `json:"genbuExecutableAutoDetected,omitempty"`
-	DragonExecutablePath         *string `json:"dragonExecutablePath,omitempty"`
-	DragonExecutableAutoDetected bool    `json:"dragonExecutableAutoDetected,omitempty"`
 
 	ProjectInstructionsGitURL             string `json:"projectInstructionsGitUrl"`
 	ProjectInstructionsGitEnabled         *bool  `json:"projectInstructionsGitEnabled,omitempty"`

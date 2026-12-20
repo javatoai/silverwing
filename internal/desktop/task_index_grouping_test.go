@@ -53,7 +53,7 @@ func TestTaskIndexGroupsSortAllRequirementStatuses(t *testing.T) {
 	}{
 		{taskIndexGroupDesign, []string{"需求提出", "产品设计中", "待评审", "待技术调研", "技术设计中", "设计中", "待技术评审", "待测试用例评审"}},
 		{taskIndexGroupDevelopment, []string{"待排期", "待开发", "待办", "TO DO", "开发中", "进行中", "IN PROGRESS"}},
-		{taskIndexGroupTesting, []string{"待提测", "待测试", "测试中", "TESTING"}},
+		{taskIndexGroupTesting, []string{"待测试", "测试中", "TESTING"}},
 		{taskIndexGroupAcceptance, []string{"待验收"}},
 		{taskIndexGroupComplete, []string{"已验收", "DONE", "CLOSED", "已终止", "已完成"}},
 		{taskIndexGroupUnknown, []string{"自定义状态"}},

@@ -106,7 +106,7 @@ func TestWorktreeDoctorReportsConflictsAndUnfinishedMerge(t *testing.T) {
 	f := newCLIFixture(t, false)
 	dir := filepath.Join(f.taskDir, "svc-primary")
 	t.Chdir(dir)
-	merge := exec.Command(f.git, "-C", dir, "merge", "--no-edit", "uat")
+	merge := exec.Command(f.git, "-C", dir, "merge", "--no-edit", "staging")
 	if data, err := merge.CombinedOutput(); err == nil || f.gitRun(t, dir, "diff", "--name-only", "--diff-filter=U") != "base.txt" {
 		t.Fatalf("expected local conflict: %v %s", err, data)
 	}

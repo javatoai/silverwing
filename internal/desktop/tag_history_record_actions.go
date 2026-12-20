@@ -10,7 +10,7 @@ import (
 func tagHistoryRetryPresentation(record application.TagRecord) (string, string) {
 	switch record.RetryKind {
 	case "RETAG":
-		return "重新打Tag", "Genbu 构建失败，重新打Tag 后版本号自动 +1，当前记录将被替换。"
+		return "重新打Tag", "重新打Tag 后版本号自动 +1，当前记录将被替换。"
 	case "RESUME_PARTIAL":
 		return "继续构建Tag", "测试Tag的创建或推送尚未完成。解决记录中的错误后，可继续使用已记录的Tag和提交构建。"
 	case "RETRY_INTERRUPTED":

@@ -64,7 +64,7 @@ func (g *reviewGit) RunContext(ctx context.Context, path string, timeout time.Du
 	if g.rejectSource {
 		return process.Result{ExitCode: 1}, errors.New("source push denied")
 	}
-	result, err := g.Git.RunContext(ctx, path, timeout, check, readOnly, args...)
+	result, err := g.Git.RunContext(ctx, path, timeout, check, readOnly, actual...)
 	result.Stderr += "\nremote:   " + g.receipt + "  \n"
 	return result, err
 }
@@ -148,7 +148,6 @@ func TestProductionMainReviewWaitsForManualMerge(t *testing.T) {
 		t.Fatal("unexpected remote commit")
 	}
 	f.s = New(f.s.Paths, f.s.Config, g, r)
-	f.s.Genbu = f.g
 	if _, err = f.s.ResumeMainReview(ctx, b.ID, m.ID, ""); err == nil {
 		t.Fatal("stale create click accepted")
 	}
@@ -278,10 +277,10 @@ func TestProductionMainReviewMessagesAndLinks(t *testing.T) {
 func TestProductionMainReviewChecksBaselineAndDoesNotAdvanceRelease(t *testing.T) {
 	f, g, _, _ := newReviewTest(t)
 	ctx := t.Context()
-	f.g.versions = []string{"2.3.43"}
+	f.baseline("2.3.43")
 	b := f.create()
 	before := b.ReleaseSHA
-	f.g.versions = []string{"2.3.43.1"}
+	f.baseline("2.3.43.1")
 	_, p, err := f.s.InspectBatch(ctx, b.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -291,11 +290,11 @@ func TestProductionMainReviewChecksBaselineAndDoesNotAdvanceRelease(t *testing.T
 	if err != nil || m == nil || b.Phase != "WAITING_MR" || b.ReleaseSHA != before {
 		t.Fatal("release did not pause for MR", err)
 	}
-	f.g.versions = []string{"2.3.43"}
+	f.baseline("2.3.43")
 	if _, err = f.s.ResumeMainReview(ctx, b.ID, m.ID, m.ReviewURL); err == nil || !strings.Contains(err.Error(), "生产基线已变化") {
 		t.Fatal("accepted changed production version", err)
 	}
-	f.g.versions = []string{"2.3.43.1"}
+	f.baseline("2.3.43.1")
 	f.run(f.seed, "fetch", "origin", m.Branch)
 	f.run(f.seed, "push", "origin", m.AfterSHA+":refs/heads/master")
 	b, err = f.s.ResumeMainReview(ctx, b.ID, m.ID, m.ReviewURL)

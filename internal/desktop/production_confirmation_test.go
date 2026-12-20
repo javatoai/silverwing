@@ -24,7 +24,7 @@ func productionConfirmationFixture(t *testing.T, kind string) (*app, *production
 	s.taskUnit.state.tasks = []task{{id: "selected-task", path: "selected-path", createdAt: "selected-created"}}
 	s.taskUnit.state.notes[0] = "unsaved draft"
 	v.Preview.BranchHeads = map[string]string{v.Branch: strings.Repeat("d", 40)}
-	v.Preview.ProductionStatus = domain.GenbuTagProbeStatus{Build: domain.GenbuUnknown, UAT: domain.GenbuUnknown, Production: domain.GenbuSuccess}
+	v.Preview.ProductionStatus = domain.BuildStatus{Build: domain.StageUnknown, Production: domain.StageSuccess}
 	b.TagPlan = &production.TagPlan{Tag: "2.3.44", Token: "confirmed-token", Commit: b.ReleaseSHA, MainSHA: v.Preview.MainSHA, Preview: *v.Preview}
 	if kind == "resume" || kind == "pending" {
 		b.Intent = &production.Intent{Kind: "feature", SourceBranch: v.Branch, Merge: &production.Merge{SourceSHA: strings.Repeat("d", 40), BeforeSHA: b.ReleaseSHA, TargetBranch: b.ReleaseBranch, Worktree: "retained conflict workspace"}}

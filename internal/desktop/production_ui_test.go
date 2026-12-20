@@ -49,9 +49,7 @@ func (b *productionTestBackend) Dispatch(ctx context.Context, a application.Acti
 func productionFixture(t *testing.T) (*app, *productionView, production.Batch) {
 	t.Helper()
 	c := domain.DefaultAppConfig()
-	genbuEnabled := true
-	c.OptionalCLIs.Genbu = &genbuEnabled
-	c.Services = []domain.GroupServiceConfig{{ID: "service", RepositoryID: "repo", DisplayName: "示例服务", Enabled: true, GenbuProbeEnabled: true, GenbuServiceName: "fixture-service", MasterBranch: "origin/master", TestTagBaselineRef: "origin/release/test", DevelopmentTool: domain.DevelopmentToolVisualStudioCode, Modules: []domain.ServiceModuleConfig{}}}
+	c.Services = []domain.GroupServiceConfig{{ID: "service", RepositoryID: "repo", DisplayName: "示例服务", Enabled: true, MasterBranch: "origin/master", TestTagBaselineRef: "origin/release/test", DevelopmentTool: domain.DevelopmentToolVisualStudioCode, Modules: []domain.ServiceModuleConfig{}}}
 	c.Services[0].Bootstrap = domain.BootstrapConfig{CopyRules: []domain.BootstrapCopyRule{}, Commands: []domain.BootstrapCommand{}}
 	data, err := json.Marshal(c)
 	if err != nil {
@@ -65,11 +63,10 @@ func productionFixture(t *testing.T) (*app, *productionView, production.Batch) {
 	s.loading = false
 	s.settingsUnit.state.configJSON = string(data)
 	s.snapshot = application.Snapshot{Home: t.TempDir(), Services: []application.Service{{ID: "service", GroupID: domain.DefaultGroupID, Name: "示例服务", RepositoryID: "repo", MasterBranch: "origin/master"}}, Groups: []application.Group{{ID: domain.DefaultGroupID, Name: "国内组"}}, Repositories: []application.Repository{{ID: "repo", Name: "synthetic-repo", RootPath: "C:/synthetic/repo-one"}}}
-	seedPlatformConnectionsForDesktopTest(s, true, false)
 	selection := production.Selection{GroupID: domain.DefaultGroupID, ServiceID: "service"}
 	v := &productionView{Selection: selection, Version: "release/2.3.44", Branch: "feature/synthetic"}
 	target := production.Target{Selection: selection, ServiceName: "示例服务", RepositoryID: "repo", Repository: "C:/synthetic/repo-one", Remote: "origin", MainBranch: "master", IDE: string(domain.DevelopmentToolVisualStudioCode)}
-	v.Preview = &production.Preview{Target: target, ProductionTag: "2.3.43", ProductionSHA: strings.Repeat("a", 40), MainSHA: strings.Repeat("a", 40), ReleaseSHA: strings.Repeat("c", 40), ProductionInMain: true, SuggestedVersion: "2.3.44", ProductionStatus: domain.GenbuTagProbeStatus{Production: domain.GenbuSuccess}, Branches: []string{"master", "feature/synthetic", "release/2.3.44"}, Tags: []string{"2.3.43"}}
+	v.Preview = &production.Preview{Target: target, ProductionTag: "2.3.43", ProductionSHA: strings.Repeat("a", 40), MainSHA: strings.Repeat("a", 40), ReleaseSHA: strings.Repeat("c", 40), ProductionInMain: true, SuggestedVersion: "2.3.44", ProductionStatus: domain.BuildStatus{Production: domain.StageSuccess}, Branches: []string{"master", "feature/synthetic", "release/2.3.44"}, Tags: []string{"2.3.43"}}
 	b := production.Batch{ID: strings.Repeat("b", 32), Target: target, Version: "2.3.44", ReleaseBranch: "release/2.3.44", Phase: "READY", InitialSHA: strings.Repeat("a", 40), ReleaseSHA: strings.Repeat("c", 40), Branches: []production.MergedBranch{{Branch: "feature/synthetic", SourceSHA: strings.Repeat("d", 40)}}, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	v.BatchID = b.ID
 	state := s.ensureProduction()
@@ -236,9 +233,8 @@ func TestProductionHistoryDetailKeepsUnconfirmedTagVisible(t *testing.T) {
 func TestProductionNavigationUsesIndependentGlobalTagGate(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		s := &app{
-			settingsUnit: settingsController{state: settingsState{configJSON: fmt.Sprintf(`{"tagEnabled":%t,"optionalCLIs":{"genbu":true}}`, enabled)}},
+			settingsUnit: settingsController{state: settingsState{configJSON: fmt.Sprintf(`{"tagEnabled":%t}`, enabled)}},
 		}
-		seedPlatformConnectionsForDesktopTest(s, true, false)
 		found := false
 		for _, item := range s.sidebarNavigationItems() {
 			if item.page == "production" {

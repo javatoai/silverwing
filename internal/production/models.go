@@ -22,31 +22,32 @@ type Target struct {
 	MainBranch      string `json:"mainBranch"`
 	RemoteIdentity  string `json:"remoteIdentity"`
 	ConfigIdentity  string `json:"configIdentity"`
-	GenbuService    string `json:"genbuService"`
-	IDE             string `json:"ide"`
+
+	MergeMode string `json:"mergeMode,omitempty"`
+	IDE       string `json:"ide"`
 }
 
 type Preview struct {
-	Target               Target                     `json:"target"`
-	SoleRemote           string                     `json:"-"`
-	ObservedAt           string                     `json:"observedAt"`
-	ProductionCandidates []string                   `json:"productionCandidates"`
-	RuntimeAvailable     bool                       `json:"runtimeAvailable"`
-	ProductionTag        string                     `json:"productionTag"`
-	ProductionSHA        string                     `json:"productionSha"`
-	ProductionInMain     bool                       `json:"productionInMain,omitempty"`
-	ProductionInRelease  bool                       `json:"productionInRelease,omitempty"`
-	MainInRelease        bool                       `json:"mainInRelease,omitempty"`
-	ProductionStatus     domain.GenbuTagProbeStatus `json:"productionStatus"`
-	Warning              string                     `json:"warning"`
-	MainSHA              string                     `json:"mainSha"`
-	ReleaseSHA           string                     `json:"releaseSha"`
-	SuggestedVersion     string                     `json:"suggestedVersion"`
-	Branches             []string                   `json:"branches"`
-	BranchHeads          map[string]string          `json:"branchHeads"`
-	Tags                 []string                   `json:"tags"`
-	Commits              string                     `json:"commits"`
-	Diff                 string                     `json:"diff"`
+	Target               Target             `json:"target"`
+	SoleRemote           string             `json:"-"`
+	ObservedAt           string             `json:"observedAt"`
+	ProductionCandidates []string           `json:"productionCandidates"`
+	RuntimeAvailable     bool               `json:"runtimeAvailable"`
+	ProductionTag        string             `json:"productionTag"`
+	ProductionSHA        string             `json:"productionSha"`
+	ProductionInMain     bool               `json:"productionInMain,omitempty"`
+	ProductionInRelease  bool               `json:"productionInRelease,omitempty"`
+	MainInRelease        bool               `json:"mainInRelease,omitempty"`
+	ProductionStatus     domain.BuildStatus `json:"productionStatus"`
+	Warning              string             `json:"warning"`
+	MainSHA              string             `json:"mainSha"`
+	ReleaseSHA           string             `json:"releaseSha"`
+	SuggestedVersion     string             `json:"suggestedVersion"`
+	Branches             []string           `json:"branches"`
+	BranchHeads          map[string]string  `json:"branchHeads"`
+	Tags                 []string           `json:"tags"`
+	Commits              string             `json:"commits"`
+	Diff                 string             `json:"diff"`
 }
 
 type ReleaseBranchPlan struct {
@@ -89,12 +90,11 @@ type MergedBranch struct {
 }
 
 type Tag struct {
-	Name     string                     `json:"name"`
-	Commit   string                     `json:"commit"`
-	Object   string                     `json:"object"`
-	PushedAt string                     `json:"pushedAt"`
-	Status   domain.GenbuTagProbeStatus `json:"status"`
-	Rebuild  *tagRebuildAttempt         `json:"rebuild,omitempty"`
+	Name     string             `json:"name"`
+	Commit   string             `json:"commit"`
+	Object   string             `json:"object"`
+	PushedAt string             `json:"pushedAt"`
+	Status   domain.BuildStatus `json:"status"`
 }
 
 type TagPlan struct {

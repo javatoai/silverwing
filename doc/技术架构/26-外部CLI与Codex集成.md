@@ -2,7 +2,7 @@
 
 [← 知识库目录](../Index.md)
 
-Silverwing 将 Git、Meegle、飞书和 Codex 等工具作为本机程序调用。本文按当前 Go / MyGO 实现说明调用边界；核对日期：2026-10-19。
+Silverwing 将 Git、Meegle、飞书和 Codex 等工具作为本机程序调用。本文按当前 Go / MyGO 实现说明调用边界。
 
 ![外部工具、任务上下文与 Silverwing 的调用关系示意](../assets/agent-context.png)
 

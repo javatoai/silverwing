@@ -297,7 +297,7 @@ func captureWindow(s *app, frame *captureFrameState, path string, captureOnly bo
 }
 
 func (s *app) captureReady() bool {
-	if s == nil || s.loading || s.busy || s.initialGenbuRouteWaiting() {
+	if s == nil || s.loading || s.busy {
 		return false
 	}
 	if s.page == "welcome" {

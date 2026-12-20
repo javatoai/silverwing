@@ -12,7 +12,7 @@ func TestWorktreeRequestRetiresOnlyAppendedModules(t *testing.T) {
 	app, cfg, m, path := taskContextScopeFixture(t)
 	repo := t.TempDir()
 	cfg.Repositories = []domain.RepositoryConfig{{ID: "api", Name: "api", RootPath: repo, GitCommonDirectory: filepath.Join(repo, ".git")}}
-	cfg.Services = []domain.ServiceConfig{{ID: "api", RepositoryID: "api", DisplayName: "api", Enabled: true, MasterBranch: "origin/master", TestTagBaselineRef: "origin/uat",
+	cfg.Services = []domain.ServiceConfig{{ID: "api", RepositoryID: "api", DisplayName: "api", Enabled: true, MasterBranch: "origin/master", TestTagBaselineRef: "origin/staging",
 		DevelopmentTool: domain.DevelopmentToolVisualStudioCode,
 		Modules:         []domain.ServiceModuleConfig{{ID: "web", Name: "web", Strategy: domain.WorkspaceStandardWorktree, TagMode: domain.TagBuildCurrentBranch}, {ID: "job", Name: "job", Strategy: domain.WorkspaceStandardWorktree, TagMode: domain.TagBuildCurrentBranch}}}}
 	if err := app.Config.Save(cfg); err != nil {

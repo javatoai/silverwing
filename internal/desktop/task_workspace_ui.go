@@ -139,8 +139,6 @@ func (s *app) taskWorkspaceContent(p palette, key taskContentViewKey) {
 		s.renderTaskTagHistory(p, s.taskUnit.currentTask())
 	case taskFilesTab:
 		s.renderTaskFiles(p)
-	case taskServicesTab:
-		s.renderTaskServices(p)
 	case taskTerminalTab:
 		s.renderTaskTerminals(p)
 	case 0:
@@ -222,8 +220,7 @@ func (s *app) renderTaskDetails(p palette, t task) {
 		failedServiceIDs := s.taskFailedServiceIDs(t)
 		showWorkspaceTools := len(t.workspaces) > 0 || len(s.taskAddableServices(t)) > 0 || len(failedServiceIDs) > 0 && !t.archived
 		canBuildTag := s.taskCanBuildAnyTag(t)
-		showDragonQA := s.dragonQAAvailable(t)
-		if showWorkspaceTools || s.configBool("showTaskDetailPathActionGroup", false) || canBuildTag || showDragonQA {
+		if showWorkspaceTools || s.configBool("showTaskDetailPathActionGroup", false) || canBuildTag {
 			ui.Row().Style(style.Gap(8)).Children(func() {
 				if s.configBool("showTaskDetailPathActionGroup", false) {
 					iconGroup(p, func() {
@@ -239,20 +236,12 @@ func (s *app) renderTaskDetails(p palette, t task) {
 						})
 					})
 				}
-				if canBuildTag || showDragonQA {
+				if canBuildTag {
 					iconGroup(p, func() {
-						if canBuildTag {
-							iconButton("batch-tag", "tag", "批量构建 Tag", p).OnClick(func() {
-								defer s.refreshDesktop()
-								s.openTagBuildBatch(t)
-							})
-						}
-						if showDragonQA {
-							dragonQAIconButton(p).OnClick(func() {
-								defer s.refreshDesktop()
-								s.openDragonQA(t)
-							})
-						}
+						iconButton("batch-tag", "tag", "批量构建 Tag", p).OnClick(func() {
+							defer s.refreshDesktop()
+							s.openTagBuildBatch(t)
+						})
 					})
 				}
 				if s.configBool("showTaskDetailGitActionGroup", false) && taskHasPhysicalWorkspace(t) {
@@ -276,7 +265,6 @@ func (s *app) renderTaskDetails(p palette, t task) {
 						if len(failedServiceIDs) > 0 && !t.archived {
 							iconButtonDisabled("retry-failed-services", "refresh", "重试全部失败服务", p, s.busy || t.archived).OnClick(func() {
 								defer s.refreshDesktop()
-								s.retryFailedTaskServices(t, nil)
 							})
 						}
 						if len(t.workspaces) > 0 {

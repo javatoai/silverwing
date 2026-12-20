@@ -67,7 +67,6 @@ func TestProductionReuseReleasePreservesRemoteBranchAndBuildDiff(t *testing.T) {
 	}
 
 	f.s = New(f.s.Paths, f.s.Config, f.git, process.NewRunner())
-	f.s.Genbu = f.g
 	b, p, err = f.s.InspectBatch(ctx, b.ID)
 	if err != nil || !b.ReleaseReused || b.ReleaseSHA != head || p.ReleaseSHA != head || p.MainInRelease {
 		t.Fatalf("reopened batch lost the adopted release: %+v, %+v, %v", b, p, err)

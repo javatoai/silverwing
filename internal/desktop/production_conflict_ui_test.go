@@ -181,7 +181,7 @@ func TestProductionConflictBuildReasonAndFailureFeedback(t *testing.T) {
 		s, v, b := productionFixture(t)
 		b = productionConflictBatch(b, "feature")
 		b.Phase, b.Branches = phase, nil
-		b.Tags = []production.Tag{{Name: "2.3.44.1", Status: domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding}}}
+		b.Tags = []production.Tag{{Name: "2.3.44.1", Status: domain.BuildStatus{Build: domain.StageBuilding}}}
 		v.ActiveStep = 4
 		v.Steps = map[int]productionStepView{4: {State: "failed", Message: "当前操作失败：需要人工核对"}}
 		s.releaseUnit.state.production.batches[0] = b
@@ -196,7 +196,7 @@ func TestProductionConflictBuildReasonAndFailureFeedback(t *testing.T) {
 		if !tester.HasText(want) || !tester.HasText(v.Steps[4].Message) || tester.HasText("请先合并至少一个") {
 			t.Fatal("conflict reason or the actual operation failure was hidden")
 		}
-		if !tester.HasText(productionTagRecordText(b, b.Tags[0])) || !tester.HasText("构建中") {
+		if !tester.HasText(productionTagRecordText(b, b.Tags[0])) || !tester.HasText("未确认推送") {
 			t.Fatal("current conflict hid the previous Tag build result")
 		}
 		v.Busy, v.ActiveAction = true, "production.abort-merge"

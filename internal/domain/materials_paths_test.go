@@ -8,7 +8,7 @@ import (
 func TestMaterialsPathsUseExactConfiguredRoot(t *testing.T) {
 	base := t.TempDir()
 	for _, root := range []string{
-		filepath.Join(base, "snb-work-data"),
+		filepath.Join(base, "work-data"),
 		filepath.Join(base, "requirements"),
 		filepath.Join(base, "Requirements"),
 		filepath.Join(base, "requirements", "requirements"),

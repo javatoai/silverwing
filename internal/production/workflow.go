@@ -153,6 +153,14 @@ func (s *Service) MergeFeature(ctx context.Context, id, branch, sourceSHA, relea
 			return err
 		}
 		contained, err := s.ancestor(ctx, b.Target, sourceSHA, releaseSHA)
+		if b.Target.MergeMode == "squash" && err == nil && !contained {
+			for _, entry := range b.Branches {
+				if entry.SourceSHA == sourceSHA {
+					contained, err = s.ancestor(ctx, b.Target, entry.Commit, releaseSHA)
+					break
+				}
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -166,6 +174,9 @@ func (s *Service) MergeFeature(ctx context.Context, id, branch, sourceSHA, relea
 			}
 			batchProgress(ctx, b, 4, "skipped", b.Message)
 			return nil
+		}
+		if err := s.checkFastForward(ctx, b.Target, releaseSHA, sourceSHA); err != nil {
+			return err
 		}
 		b.TagPlan = nil
 		b.Intent = &Intent{Kind: "feature", Step: "feature", SourceBranch: branch, SourceSHA: sourceSHA, Preview: Preview{ReleaseSHA: releaseSHA}}
@@ -292,7 +303,7 @@ func (s *Service) advance(ctx context.Context, b *Batch, c domain.AppConfig, rec
 		i := b.Intent
 		switch i.Step {
 		case "main":
-			b.Phase, b.Message = "SYNC_MAIN", "正在将线上生产 Tag 同步到主分支"
+			b.Phase, b.Message = "SYNC_MAIN", "正在将生产基线 Tag 同步到主分支"
 			step := 5
 			if b.InitialSHA == "" {
 				step = 2

@@ -2,8 +2,6 @@
 
 [返回知识库目录](../Index.md)
 
-> 适用：Silverwing Go / MyGO，源码版本 0.0.1；按 2026-10-19 的代码核对。
-
 Silverwing 负责准备任务和工作区，并把目录交给你选择的外部工具。IDE、Codex 桌面应用和 Codex CLI 各有独立的配置与可用状态。
 
 ![任务说明与外部开发工具的打开路径示意图](../assets/agent-context.png)

@@ -82,7 +82,7 @@ func TestTagFailureCompactLayout(t *testing.T) {
 						}
 					}
 				}
-				if !tester.HasText("继续构建Tag") || !tester.HasText("重试冲突操作") || tester.HasText("构建 未知") || tester.HasText("UAT 未知") || tester.HasText("复制构建记录") {
+				if !tester.HasText("继续构建Tag") || !tester.HasText("重试冲突操作") || tester.HasText("构建 未知") || tester.HasText("复制构建记录") {
 					t.Fatal("retry distinctions changed or unpublished Tags showed remote badges")
 				}
 				captureTagFailure(t, tester, fmt.Sprintf("failure-%d-dark-%t", width, dark))
@@ -181,8 +181,8 @@ func TestTagBatchProgressAndTruePhase(t *testing.T) {
 		retryExplanation != "" && tester.HasText(retryExplanation) {
 		t.Fatal("an active record displayed its previous failure or recovery advice")
 	}
-	if tester.HasText("构建 未知") || tester.HasText("UAT 未知") || tester.HasText("构建 成功") {
-		t.Fatal("unconfirmed local work displayed remote Genbu badges")
+	if tester.HasText("构建 未知") || tester.HasText("构建 成功") {
+		t.Fatal("unconfirmed local work displayed remote build badges")
 	}
 	view.snapshot.Items[0].Phase = application.TagJobPhasePushingTag
 	publishTagTestState(s)

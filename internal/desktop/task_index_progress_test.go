@@ -112,7 +112,7 @@ func TestTaskIndexProgressWithPinnedChatAndPriority(t *testing.T) {
 			s.taskUnit.replaceTasks([]task{item}, 0)
 			s.setTaskPinned(item, true)
 			s.setTaskRequirementMetadata(item.id, taskRequirementMetadataState{URL: item.requirementURL, Status: requirementMetadataLoaded,
-				Metadata: requirementMetadata{Title: refreshTestString("【P2】支付联调"), Status: refreshTestString("待提测")}})
+				Metadata: requirementMetadata{Title: refreshTestString("【P2】支付联调"), Status: refreshTestString("待测试")}})
 			v := renderTaskChatSidebar(t, s, width, colors(width == 220))
 			t.Cleanup(func() {
 				s.stopDesktopFeatures()
@@ -154,7 +154,7 @@ func TestTaskIndexProgressWithPinnedChatAndPriority(t *testing.T) {
 				} else if width >= 220 {
 					t.Fatal("lost priority")
 				}
-				labels = append(labels, "待提测")
+				labels = append(labels, "待测试")
 				prev := row.X + 32
 				for _, label := range labels {
 					badge := find(label)
@@ -163,7 +163,7 @@ func TestTaskIndexProgressWithPinnedChatAndPriority(t *testing.T) {
 					}
 					prev = badge.X + badge.W
 				}
-				if width >= 320 && (find("待提测").W < 20 || !v.HasExactText("12")) {
+				if width >= 320 && (find("待测试").W < 20 || !v.HasExactText("12")) {
 					t.Fatal("room for complete badges")
 				}
 				if hovered {

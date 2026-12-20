@@ -20,7 +20,7 @@ func TestSettingsSystemScreensIsolatedLayout(test *testing.T) {
 				state.snapshot.Home = filepath.Join(root, "SilverWing 应用数据")
 				tester := settingsShellTester(state, size[0], size[1])
 				assertSettingsHideAutosaveStatus(test, tester)
-				for _, name := range []string{"外观与导航", "任务界面", "编辑器与 IDE", "命令行与账号", "Silverwing CLI", "Genbu设置", "网络代理", "数据与备份", "日志与诊断", "关于"} {
+				for _, name := range []string{"外观与导航", "任务界面", "编辑器与 IDE", "命令行与账号", "Silverwing CLI", "网络代理", "数据与备份", "日志与诊断", "关于"} {
 					assertSettingsVisibleBounds(test, tester, name, size[0], size[1])
 				}
 				if err := tester.Click("关于"); err != nil {
@@ -94,7 +94,6 @@ func TestSettingsStandaloneCategories(t *testing.T) {
 		{"编辑器与 IDE", "dev-tools", "全局默认开发工具", "开发工具说明"},
 		{"命令行与账号", "cli-tools", "Git 状态", ""},
 		{"Silverwing CLI", "sw-install", "sw 命令行", "sw 命令行"},
-		{"Genbu设置", platformConnectionsPage, "共用平台账号", "共用平台账号"},
 		{"网络代理", "proxy", "代理密码", "网络代理说明"},
 		{"日志与诊断", "logs", "打开日志目录", "刷新日志"},
 		{"关于", "about", "版本发布", "SilverWing 产品信息"},

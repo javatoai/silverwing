@@ -21,9 +21,9 @@ func (s *app) replicaTags(p palette) {
 }
 
 const (
-	tagHistoryActionHeight = 28
-	tagHistoryPublishWidth = 104
-	tagHistoryNameWidth    = 174
+	tagHistoryActionHeight  = 28
+	tagHistoryRecoveryWidth = 104
+	tagHistoryNameWidth     = 174
 )
 
 type tagHistoryColumns struct {
@@ -50,15 +50,6 @@ func (s *app) renderTaskTagHistory(p palette, t task) {
 			changes.Update(func(revision uint64) uint64 { return revision + 1 })
 		}
 	}, func(a, b []tagHistoryGroup) bool { return reflect.DeepEqual(a, b) })
-	probeError := func() string {
-		changes.Get()
-		if s.integrationReady("genbu") && slices.ContainsFunc(records.Get(), s.tagServiceProbeEnabled) {
-			if message := strings.TrimSpace(*s.input(tagGenbuTaskErrorKey(t.id), "")); message != "" {
-				return "Genbu 刷新失败：" + message
-			}
-		}
-		return ""
-	}
 	historyError := func() string { changes.Get(); return state.Error }
 	errorColor := func() style.Color { changes.Get(); return tagStatusErrorColor(s.dark) }
 	pending := ui.NewMemoFunc(func() []tagPendingCard {
@@ -66,9 +57,6 @@ func (s *app) renderTaskTagHistory(p palette, t task) {
 		return s.visibleTagPendingCards()
 	}, func(a, b []tagPendingCard) bool { return reflect.DeepEqual(a, b) })
 	ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Padding(8, 28, 28, 8), style.Gap(10)).Children(func() {
-		ui.Show(func() bool { return probeError() != "" }, func() {
-			ui.Text(probeError).Style(style.FontSize(12), style.TextColor(errorColor), style.Wrap(true))
-		})
 		ui.Show(func() bool { return historyError() != "" }, func() {
 			ui.Text(historyError).Style(style.FontSize(12), style.TextColor(errorColor), style.Wrap(true))
 		})
@@ -78,11 +66,7 @@ func (s *app) renderTaskTagHistory(p palette, t task) {
 			changes.Get()
 			width := canvas.Get().Width
 			hasAction := slices.ContainsFunc(records.Get(), func(record application.TagRecord) bool {
-				if (record.PreflightID != "" || record.RetryKind == "RETAG") && s.tagFailedBuildConfirmed(record) {
-					return true
-				}
-				_, reason := s.tagUATPodService(record)
-				return reason == ""
+				return (record.PreflightID != "" || record.RetryKind == "RETAG") && s.tagPublished(record)
 			})
 			return tagHistoryColumns{action: hasAction, wide: width >= 700}
 		})
@@ -228,7 +212,7 @@ func (s *app) renderTagHistoryBatchInfo(p palette, state *tagHistoryViewState, g
 							}
 							return p.muted
 						}),
-					).Tooltip("按服务统计。同一服务的全部 Tag 均成功后计为成功。未核对包括探测未启用、Tag 尚未推送或未获取到状态。")
+					).Tooltip("按服务统计。同一服务的全部 Tag 均已推送才计为成功。未核对表示缺少推送记录。")
 				})
 			}
 		})
@@ -240,16 +224,7 @@ func (s *app) renderTagHistoryBatchInfo(p palette, state *tagHistoryViewState, g
 					s.copyTextToClipboard(c, text, feedback)
 				}
 			})
-			s.renderUATBatchActions(p, state, group)
 		})
-	})
-	unavailable := func() string {
-		changes.Get()
-		_, reason, _ := s.uatBatchActionTargets(state, group)
-		return reason
-	}
-	ui.Show(func() bool { return unavailable() != "" }, func() {
-		ui.Text(unavailable).Style(style.FontSize(11), style.TextColor(p.muted), style.Wrap(true))
 	})
 	progress := ui.NewMemo(func() tagJobProgress { changes.Get(); return s.tagBatchProgress(groupID) })
 	ui.Show(func() bool { return progress.Get().Total > 0 }, func() {
@@ -258,24 +233,6 @@ func (s *app) renderTagHistoryBatchInfo(p palette, state *tagHistoryViewState, g
 			return fmt.Sprintf("本次操作 %d 项 · 执行中 %d · 完成 %d · 失败 %d", value.Total, value.Running, value.Completed, value.Failed)
 		}).Style(style.FontSize(11), style.TextColor(p.muted), style.Wrap(true))
 	})
-}
-
-func (s *app) tagServiceProbeEnabled(record application.TagRecord) bool {
-	return s.tagRecordProbeService(record) != ""
-}
-
-func (s *app) tagRecordProbeService(record application.TagRecord) string {
-	cfg, err := s.readSnapshotAppConfig()
-	if err != nil {
-		return ""
-	}
-	// A disabled development service can still have readable historical
-	// logs. Release and rebuild eligibility are checked separately.
-	service, err := cfg.Service(record.ServiceID)
-	if err != nil || !service.GenbuProbeEnabled {
-		return ""
-	}
-	return strings.TrimSpace(service.GenbuServiceName)
 }
 
 func (s *app) tagHistorySoleRemote(record application.TagRecord) string {
@@ -294,14 +251,12 @@ func (s *app) tagHistorySoleRemote(record application.TagRecord) string {
 func (s *app) renderTagHistoryRecord(p palette, state *tagHistoryViewState, record application.TagRecord, columns func() tagHistoryColumns) {
 	changes := s.desktopState().changes
 	type recordState struct {
-		genbuEligible, recordActive, canRelease, dark, failedBuild bool
-		phase, remote, probeError, probeService                    string
+		published, recordActive, canRetag bool
+		phase, remote                     string
 	}
 	data := func() recordState {
 		changes.Get()
-		probeService := s.tagRecordProbeService(record)
-		genbuEnabled := s.integrationReady("genbu") && probeService != ""
-		genbuEligible := genbuEnabled && domain.TagGenbuProbeEligible(domain.TagOperationState(record.State), record.Tag)
+		published := domain.PublishedTag(domain.TagOperationState(record.State), record.Tag)
 		item, _ := s.tagRecordJobItem(record)
 		recordActive := item.Busy || item.Queued
 		phase := s.tagRecordPhase(record)
@@ -311,43 +266,33 @@ func (s *app) renderTagHistoryRecord(p palette, state *tagHistoryViewState, reco
 			}
 			recordActive = true
 		}
-		canRelease := false
-		if genbuEligible {
-			_, reason := s.tagUATPodService(record)
-			canRelease = reason == ""
-		}
 		return recordState{
-			genbuEligible: genbuEligible, recordActive: recordActive, canRelease: canRelease,
-			dark: s.dark, failedBuild: genbuEligible && s.tagFailedBuildConfirmed(record), phase: phase,
-			remote: s.tagHistorySoleRemote(record), probeError: s.tagGenbuError(record.ID), probeService: probeService,
+			published: published, recordActive: recordActive,
+			canRetag: published && s.tagPublished(record), phase: phase,
+			remote: s.tagHistorySoleRemote(record),
 		}
 	}
 	ui.DynamicOn(data, func(view recordState) {
 		record := record
-		previous := record.GenbuStatus
-		record.GenbuStatus = previous.ForProbeService(view.probeService)
-		needsProbe := record.GenbuStatus.ProbeService == "" && (previous.ProbeService != "" || previous.BuildEvidence() != domain.GenbuUnknown || previous.ObservationFailed())
-		genbuEligible, recordActive, phase := view.genbuEligible, view.recordActive, view.phase
+		published, recordActive, phase := view.published, view.recordActive, view.phase
 		compactFailure := tagWorkspaceCheckEligible(record)
-		recheck := record.PreflightID != "" && view.failedBuild && !recordActive
-		retry := !compactFailure && !recordActive && !recheck && tagHistoryRetryable(record) && (record.RetryKind != "RETAG" || view.failedBuild)
+		recheck := record.PreflightID != "" && view.canRetag && !recordActive
+		retry := !compactFailure && !recordActive && !recheck && tagHistoryRetryable(record) && (record.RetryKind != "RETAG" || view.canRetag)
 		retryLabel, retryExplanation := tagHistoryRetryPresentation(record)
 		if recheck {
-			retryExplanation = "Genbu 构建失败，可重新预检此模块，确认后创建新的测试 Tag。"
+			retryExplanation = "可重新预检此模块，确认后创建新的测试 Tag。"
 		}
 		renderRecovery := func() ui.Element {
 			if recheck {
 				return reactiveTagAction(p, "tag-recheck-"+record.ID, "refresh", "重新预检", false, func() bool {
 					changes.Get()
 					return s.tagRecordBusy(record) || s.taskUnit.currentTask().archived
-				}).OnClick(func() { s.recheckFailedTag(state, record) })
+				}).OnClick(func() { s.recheckPublishedTag(state, record) })
 			}
 			return reactiveTagAction(p, "tag-retry-"+record.ID, "refresh", retryLabel, false, func() bool { changes.Get(); return s.tagRecordBusy(record) }).OnClick(func() {
 				s.queueTagAction(application.Action{Kind: "tag.retry", TaskID: record.TaskID, ServiceID: record.ServiceID, ModuleID: record.ModuleID, Payload: s.tagHistoryRecordPayload(record)})
 			})
 		}
-		// An interrupted TAG_PUSHED can offer both resume and UAT. Only
-		// remote build failure actions are mutually exclusive with UAT.
 		var inlineRecovery func() ui.Element
 		if recheck || (retry && record.RetryKind == "RETAG") {
 			inlineRecovery = renderRecovery
@@ -360,7 +305,7 @@ func (s *app) renderTagHistoryRecord(p palette, state *tagHistoryViewState, reco
 					name := firstNonEmpty(record.ServiceName, record.ServiceID)
 					text := firstNonEmpty(record.Tag, "尚未生成 Tag")
 					identity := ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(10), style.Align(style.Center))
-					if genbuEligible {
+					if published {
 						identity.Style(style.MinHeight(tagHistoryActionHeight))
 					}
 					identity.Children(func() {
@@ -369,9 +314,8 @@ func (s *app) renderTagHistoryRecord(p palette, state *tagHistoryViewState, reco
 					})
 					renderTagHistoryBranches(p, record, view.remote)
 				})
-				if genbuEligible {
-					s.renderTagHistoryLog(p, state, record)
-					s.renderTagHistoryGenbuActions(p, state, record, view.canRelease, columns, inlineRecovery)
+				if published {
+					s.renderTagRecordActions(p, record, columns, inlineRecovery)
 				}
 			})
 			// SUCCESS is the local create/push operation, not the remote build.
@@ -404,19 +348,6 @@ func (s *app) renderTagHistoryRecord(p palette, state *tagHistoryViewState, reco
 			}
 			if compactFailure && !recordActive {
 				s.renderTagConflictCard(p, state, record)
-			}
-			if genbuEligible {
-				renderTagGenbuNotes(p, view.dark, record, view.probeError)
-				observed := func() string {
-					changes.Get()
-					return s.tagUATBatchRuntime(record)
-				}
-				ui.Show(func() bool { return observed() != "" }, func() {
-					ui.Text(observed).Style(style.FontSize(11), style.TextColor(p.muted), style.Wrap(true))
-				})
-				if needsProbe && view.probeError == "" {
-					label(tagGenbuBuildNeedsRefresh, 11, p.muted).Style(style.Wrap(true))
-				}
 			}
 			if retryExplanation != "" && (recheck || retry) {
 				label(retryExplanation, 12, tagStatusErrorColor(s.dark)).Style(style.Wrap(true), style.LineHeight(1.5))
@@ -453,32 +384,14 @@ func renderTagHistoryBranches(p palette, record application.TagRecord, remote st
 	})
 }
 
-func (s *app) renderTagHistoryLog(p palette, state *tagHistoryViewState, record application.TagRecord) {
-	reactiveTagAction(p, "tag-build-log-"+record.ID, "", "构建日志", false, func() bool { return false }).
-		FocusRing(true).Label("构建日志 · " + record.Tag).Tooltip("查看 " + record.Tag + " 的构建日志").OnClick(func() {
-		s.openTagHistoryBuildLog(state, record)
-	})
-}
-
-func (s *app) renderTagHistoryGenbuActions(p palette, state *tagHistoryViewState, record application.TagRecord, canRelease bool, columns func() tagHistoryColumns, renderRecovery func() ui.Element) {
-	changes := s.desktopState().changes
+func (s *app) renderTagRecordActions(p palette, record application.TagRecord, columns func() tagHistoryColumns, renderRecovery func() ui.Element) {
 	ui.Row().Style(style.NoShrink(true), style.MinWidth(0), style.MaxWidth(style.Percent(100)), style.Gap(10), style.Wrap(true), style.Justify(style.End), style.Align(style.Center)).Children(func() {
-		renderTagGenbuStages(p, s.dark, s.tagHistoryGenbuStatus(record.TaskID, record.ID, record.GenbuStatus))
+		label("已推送", 11, p.green).Style(style.NoWrap(true))
 		if renderRecovery != nil {
-			renderRecovery().Style(style.Width(tagHistoryPublishWidth), style.Justify(style.Center)).FocusRing(true)
-		} else if canRelease {
-			text := tagUATReleaseLabel(record)
-			target := text + " · " + record.Tag
-			reactiveTagAction(p, "tag-uat-release-"+record.ID, "", text, true, func() bool {
-				changes.Get()
-				return s.busy || s.taskServicesUnit.uatWriteRunning()
-			}).FocusRing(true).
-				Style(style.Width(tagHistoryPublishWidth), style.Justify(style.Center)).Label(target).Tooltip(target).OnClick(func() {
-				s.openTagUATPodAction(state, record)
-			})
+			renderRecovery().Style(style.Width(tagHistoryRecoveryWidth), style.Justify(style.Center)).FocusRing(true)
 		} else {
 			ui.Show(func() bool { return columns().action }, func() {
-				ui.Box().Style(style.Width(tagHistoryPublishWidth), style.NoShrink(true))
+				ui.Box().Style(style.Width(tagHistoryRecoveryWidth), style.NoShrink(true))
 			})
 		}
 	})
@@ -507,4 +420,11 @@ func tagHistoryBatchTimeLabel(value string) string {
 		return "批次创建于 " + parsed.Local().Format("2006-01-02 15:04")
 	}
 	return "批次创建时间未知"
+}
+
+func (s *app) requestTagHistoryRefresh() {
+	state := s.ensureTaskTagHistoryView(s.taskUnit.currentTask())
+	if state.TaskID != "" {
+		s.act("tag.history.refresh", state.TaskID, "", "", "", "", tagHistoryScopePayload(state))
+	}
 }

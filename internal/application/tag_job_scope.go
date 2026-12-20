@@ -26,7 +26,7 @@ func (a *App) tagJobManager() *tagJobManager {
 	a.tagJobsMu.Lock()
 	defer a.tagJobsMu.Unlock()
 	if a.tagJobs == nil {
-		a.tagJobs = &tagJobManager{app: a, jobs: map[string]*tagJob{}, resources: map[string]bool{}, probeFlights: map[string]*tagProbeFlight{}}
+		a.tagJobs = &tagJobManager{app: a, jobs: map[string]*tagJob{}, resources: map[string]bool{}}
 		a.tagJobs.openTask = func(config domain.AppConfig, id string) (tagTaskRunner, error) {
 			return a.gitTagService(config).OpenTagTask(id)
 		}
@@ -34,17 +34,11 @@ func (a *App) tagJobManager() *tagJobManager {
 	return a.tagJobs
 }
 
-// Only desktop composition opts into live platform probes and re-tagging
-// based on build status. A Git-only command cannot reach those clients.
 func (a *App) bindDesktopTagJobs() {
 	m := a.tagJobManager()
 	m.openTask = func(config domain.AppConfig, id string) (tagTaskRunner, error) {
 		return a.delivery(config).OpenTagTask(id)
 	}
-	m.probe = func(ctx context.Context, config domain.AppConfig, tasks []domain.TaskManifest, force bool, ids []string, emit func(string, domain.TagOperation)) (bool, error) {
-		return a.delivery(config).ProbeWithProgress(ctx, config, tasks, force, ids, emit)
-	}
-	m.requireRetag = func(ctx context.Context) error { return a.RequireOptionalCLI(ctx, "genbu") }
 }
 
 func configTagIdentity(config domain.AppConfig) string {
@@ -117,14 +111,6 @@ func (m *tagJobManager) prepare(ctx context.Context, scope TagJobScope, request 
 			return nil, err
 		}
 		record := tagRecord(scope.TaskID, delivery.DescribeTagOperation(planned.Operation, scope.TaskID))
-		if request.Kind == "tag.retry" && record.RetryKind == string(delivery.TagRetryRetag) {
-			if m.requireRetag == nil {
-				return nil, errors.New("此 Git Tag 操作已完成。如需创建新 Tag，请重新预检")
-			}
-			if err := m.requireRetag(ctx); err != nil {
-				return nil, err
-			}
-		}
 		works = append(works, &tagJobWork{planned: planned, view: TagJobItem{ID: delivery.NewTagJobID(), Kind: request.Kind,
 			SelectionKey: planned.SelectionKey, ServiceID: record.ServiceID, ModuleID: record.ModuleID,
 			WorkspacePath: planned.WorkspacePath, OperationID: record.ID, Phase: TagJobPhaseQueued, Step: "等待执行", Busy: true, Queued: true, Record: &record}})

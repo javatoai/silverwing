@@ -15,7 +15,7 @@ func TestSystemCLITerminalRejectsDisabledAndStaleOptionalCommands(t *testing.T) 
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	for _, tool := range []string{"lark", "genbu", "dragon"} {
+	for _, tool := range []string{"lark"} {
 		t.Run(tool, func(t *testing.T) {
 			command := filepath.Join(a.Paths.Home, tool+".exe")
 			cfg := domain.DefaultAppConfig()
@@ -23,27 +23,12 @@ func TestSystemCLITerminalRejectsDisabledAndStaleOptionalCommands(t *testing.T) 
 			switch tool {
 			case "lark":
 				cfg.LarkExecutablePath, cfg.OptionalCLIs.Lark = &command, &disabled
-			case "genbu":
-				cfg.GenbuExecutablePath, cfg.OptionalCLIs.Genbu = &command, &disabled
-			case "dragon":
-				cfg.DragonExecutablePath, cfg.OptionalCLIs.Dragon = &command, &disabled
 			}
 			if err := a.Config.Save(cfg); err != nil {
 				t.Fatal(err)
 			}
 			a.optionalCLIRequire = nil
 			action := Action{Kind: "system.cli-terminal", Path: command, Payload: map[string]any{"tool": tool}}
-			if nativePlatform(tool) {
-				for _, enabled := range []bool{false, true} {
-					if _, err := a.Dispatch(ctx, Action{Kind: "platform.connection.set", ServiceID: tool, Payload: map[string]any{"enabled": enabled}}); err != nil {
-						t.Fatal(err)
-					}
-					if _, err := a.Dispatch(ctx, action); err == nil || !strings.Contains(err.Error(), "请指定") {
-						t.Fatalf("native integration accepted a local executable: %v", err)
-					}
-				}
-				return
-			}
 			if _, err := a.Dispatch(ctx, action); err == nil || !strings.Contains(err.Error(), "未启用") {
 				t.Fatalf("disabled terminal result: %v", err)
 			}

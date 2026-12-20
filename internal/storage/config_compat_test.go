@@ -187,7 +187,7 @@ func TestConfigCompatibilityNestedRowIdentityAndDeletion(t *testing.T) {
 	}
 	config.MeegleProjects = []domain.MeegleProjectConfig{{ProjectKey: "first", SimpleName: "one"}, {ProjectKey: "second", SimpleName: "two"}}
 	config.Repositories = []domain.RepositoryConfig{{ID: "repo", Name: "repo", RootPath: "C:/repo", GitCommonDirectory: "C:/repo/.git"}}
-	config.Services = []domain.ServiceConfig{{ID: "service", RepositoryID: "repo", DisplayName: "service", Enabled: true, GenbuServiceName: "service", MasterBranch: "origin/master", TestTagBaselineRef: "origin/release/test", DevelopmentTool: domain.DevelopmentToolIntelliJIdea,
+	config.Services = []domain.ServiceConfig{{ID: "service", RepositoryID: "repo", DisplayName: "service", Enabled: true, MasterBranch: "origin/master", TestTagBaselineRef: "origin/release/test", DevelopmentTool: domain.DevelopmentToolIntelliJIdea,
 		Modules: []domain.ServiceModuleConfig{{ID: "one", Name: "one", Strategy: domain.WorkspaceStandardWorktree, TagMode: domain.TagBuildMergeToTargetBranch}, {ID: "two", Name: "two", Strategy: domain.WorkspaceStandardWorktree, TagMode: domain.TagBuildMergeToTargetBranch}}}}
 	if err := store.Save(config); err != nil {
 		t.Fatal(err)

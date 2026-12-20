@@ -24,8 +24,9 @@ func TestOptionalCLIStatusSkipsDisabledExecutablesAndOnlyChecksVersionOnRequest(
 	t.Setenv("SILVERWING_OPTIONAL_CLI_TEST_LOG", logPath)
 	disabled, enabled := false, true
 	_, err := store.Update(func(cfg domain.AppConfig) (domain.AppConfig, error) {
-		cfg.LarkExecutablePath, cfg.GenbuExecutablePath, cfg.DragonExecutablePath = &command, &command, &command
-		cfg.OptionalCLIs = domain.OptionalCLISettings{Lark: &disabled, Genbu: &disabled, Dragon: &disabled}
+		cfg.LarkNotice = &domain.LarkNoticeConfig{Profile: "fixture", AppID: "cli_fixture", Contacts: []domain.LarkNoticeContact{}}
+		cfg.LarkExecutablePath = &command
+		cfg.OptionalCLIs = domain.OptionalCLISettings{Lark: &disabled}
 		return cfg, nil
 	})
 	if err != nil {
@@ -52,7 +53,7 @@ func TestOptionalCLIStatusSkipsDisabledExecutablesAndOnlyChecksVersionOnRequest(
 		t.Fatalf("disabled tool touched the process log: %v", err)
 	}
 	_, err = store.Update(func(cfg domain.AppConfig) (domain.AppConfig, error) {
-		cfg.OptionalCLIs = domain.OptionalCLISettings{Lark: &enabled, Genbu: &enabled, Dragon: &enabled}
+		cfg.OptionalCLIs = domain.OptionalCLISettings{Lark: &enabled}
 		return cfg, nil
 	})
 	if err != nil {
@@ -82,14 +83,14 @@ func TestOptionalCLIDiscoveryRespectsConcurrentDisable(t *testing.T) {
 	store := storage.NewConfigStore(paths)
 	enabled, disabled := true, false
 	before, err := store.Update(func(cfg domain.AppConfig) (domain.AppConfig, error) {
-		cfg.OptionalCLIs = domain.OptionalCLISettings{Lark: &enabled, Genbu: &enabled, Dragon: &enabled}
+		cfg.OptionalCLIs = domain.OptionalCLISettings{Lark: &enabled}
 		return cfg, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = store.Update(func(cfg domain.AppConfig) (domain.AppConfig, error) {
-		cfg.OptionalCLIs = domain.OptionalCLISettings{Lark: &disabled, Genbu: &disabled, Dragon: &disabled}
+		cfg.OptionalCLIs = domain.OptionalCLISettings{Lark: &disabled}
 		return cfg, nil
 	})
 	if err != nil {
@@ -120,7 +121,7 @@ func TestOptionalCLIDiscoveryRespectsConcurrentDisable(t *testing.T) {
 func buildOptionalCLIStatusFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	command := filepath.Join(dir, "genbu")
+	command := filepath.Join(dir, "lark")
 	if runtime.GOOS == "windows" {
 		command += ".exe"
 	}
@@ -155,6 +156,6 @@ func main() {
 	if output, err := exec.Command("go", "build", "-o", command, source).CombinedOutput(); err != nil {
 		t.Fatalf("build optional CLI fixture: %v\n%s", err, output)
 	}
-	t.Setenv("SILVERWING_OPTIONAL_CLI_TEST_APP", domain.DefaultLarkNoticeConfig().AppID)
+	t.Setenv("SILVERWING_OPTIONAL_CLI_TEST_APP", "cli_fixture")
 	return command
 }

@@ -48,7 +48,7 @@ func TestTaskProgressOverviewReadOnlyAcrossTasks(t *testing.T) {
 		return result.Recorded.ID
 	}
 	wait := write(shared, taskprogress.Change{Kind: taskprogress.Blocker, Text: "等待样例"})
-	write(active, taskprogress.Change{Kind: taskprogress.Update, Stage: "已开发", Summary: "准备提测", Next: "补充用例"})
+	write(active, taskprogress.Change{Kind: taskprogress.Update, Stage: "已开发", Summary: "准备送测", Next: "补充用例"})
 	blockerID := write(active, taskprogress.Change{Kind: taskprogress.Blocker, Text: "缺少测试账号"})
 	planID := write(active, taskprogress.Change{Kind: taskprogress.Plan, Text: "整理环境配置"})
 	offline := scope.Owned + ".offline"
@@ -92,7 +92,7 @@ func TestTaskProgressOverviewReadOnlyAcrossTasks(t *testing.T) {
 	if rows[1].Failure != "" || len(rows[1].Blockers) != 0 || len(rows[1].Activity) != 3 || !strings.Contains(rows[1].Activity[0].Text, "等待样例") || rows[1].Activity[1].Text != "离线记录" {
 		t.Fatalf("archived shared task: %+v", rows[1])
 	}
-	if row := rows[4]; row.Summary != "准备提测" || row.Stage != "已开发" || row.Next != "补充用例" || len(row.Plans) != 1 || len(row.Blockers) != 1 ||
+	if row := rows[4]; row.Summary != "准备送测" || row.Stage != "已开发" || row.Next != "补充用例" || len(row.Plans) != 1 || len(row.Blockers) != 1 ||
 		row.Blockers[0].ID != blockerID || row.Blockers[0].Text != "缺少测试账号" || row.Blockers[0].Recorded.IsZero() ||
 		row.Plans[0].ID != planID || row.Plans[0].Text != "整理环境配置" || row.Plans[0].Recorded.IsZero() {
 		t.Fatalf("active %+v", row)

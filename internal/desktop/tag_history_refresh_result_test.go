@@ -10,8 +10,8 @@ import (
 
 func TestTagHistoryRefreshResponse(t *testing.T) {
 	newRecord := func(id, taskID string) application.TagRecord {
-		return application.TagRecord{ID: id, TaskID: taskID, GenbuStatus: domain.GenbuTagProbeStatus{
-			Build: domain.GenbuInitial, UAT: domain.GenbuInitial, Production: domain.GenbuInitial,
+		return application.TagRecord{ID: id, TaskID: taskID, BuildStatus: domain.BuildStatus{
+			Build: domain.StageInitial, Production: domain.StageInitial,
 		}}
 	}
 	makeState := func() (*app, application.Action) {
@@ -33,7 +33,7 @@ func TestTagHistoryRefreshResponse(t *testing.T) {
 		}
 		s.applyDeliveryActionResult(action, application.ActionResult{Data: data})
 		want := []application.TagRecord{{ID: "kept-b", TaskID: "b"}, newRecord("new-a", "a")}
-		if !reflect.DeepEqual(s.snapshot.TagHistory, want) || *s.input(tagGenbuTaskErrorKey("a"), "") != "remote probe failed" {
+		if !reflect.DeepEqual(s.snapshot.TagHistory, want) || *s.input(tagRecordTaskErrorKey("a"), "") != "remote probe failed" {
 			t.Fatalf("map=%t: local history or task isolation lost: %#v", asMap, s.snapshot.TagHistory)
 		}
 	}

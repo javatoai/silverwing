@@ -42,8 +42,8 @@ const (
 )
 
 type tagHistoryServiceResult struct {
-	build, uat tagHistoryStage
-	tagIssue   bool
+	build    tagHistoryStage
+	tagIssue bool
 }
 
 type tagHistoryStageSummary struct {
@@ -51,22 +51,11 @@ type tagHistoryStageSummary struct {
 }
 
 type tagHistoryBatchSummary struct {
-	build, uat       tagHistoryStageSummary
+	build            tagHistoryStageSummary
 	total, tagIssues int
 }
 
-func tagHistoryGenbuProbeService(config domain.AppConfig, serviceID string) string {
-	service, err := config.Service(serviceID)
-	if err != nil || !service.Enabled || !service.GenbuProbeEnabled {
-		return ""
-	}
-	return strings.TrimSpace(service.GenbuServiceName)
-}
-
 func (s *app) tagHistoryBatchSummary(operations []domain.TagOperation) tagHistoryBatchSummary {
-	cfg, err := s.readSnapshotAppConfig()
-	probeAvailable := err == nil && s.integrationReady("genbu")
-	taskID := s.taskUnit.currentTask().id
 	services := make(map[string]tagHistoryServiceResult, len(operations))
 	for _, operation := range operations {
 		key := firstNonEmpty(operation.GroupServiceID, operation.ServiceName, operation.OperationID)
@@ -75,25 +64,18 @@ func (s *app) tagHistoryBatchSummary(operations []domain.TagOperation) tagHistor
 		case domain.TagOperationConflict, domain.TagOperationFailed, domain.TagOperationPartial:
 			result.tagIssue = true
 		}
-		build, uat := tagHistoryStageUnchecked, tagHistoryStageUnchecked
-		if probeAvailable && operation.Tag != nil && domain.TagGenbuProbeEligible(operation.State, *operation.Tag) {
-			alias := tagHistoryGenbuProbeService(cfg, operation.GroupServiceID)
-			status := s.tagHistoryGenbuStatus(taskID, operation.OperationID, operation.GenbuStatus)
-			status = status.ForProbeService(alias)
-			build = tagHistoryStageOf(status.BuildEvidence())
-			if !status.ObservationFailed() {
-				uat = tagHistoryStageOf(status.UAT)
-			}
+		build := tagHistoryStageUnchecked
+		if operation.Tag != nil && domain.PublishedTag(operation.State, *operation.Tag) {
+			build = tagHistoryStageSuccess
 		}
 		// Count a service once. Any failed Tag takes precedence, and every
 		// Tag within the service must succeed before counting the service.
-		result.build, result.uat = max(result.build, build), max(result.uat, uat)
+		result.build = max(result.build, build)
 		services[key] = result
 	}
 	summary := tagHistoryBatchSummary{total: len(services)}
 	for _, result := range services {
 		summary.build.add(result.build)
-		summary.uat.add(result.uat)
 		if result.tagIssue {
 			summary.tagIssues++
 		}
@@ -101,13 +83,13 @@ func (s *app) tagHistoryBatchSummary(operations []domain.TagOperation) tagHistor
 	return summary
 }
 
-func tagHistoryStageOf(status domain.GenbuStageStatus) tagHistoryStage {
+func tagHistoryStageOf(status domain.StageStatus) tagHistoryStage {
 	switch status {
-	case domain.GenbuSuccess:
+	case domain.StageSuccess:
 		return tagHistoryStageSuccess
-	case domain.GenbuFailed:
+	case domain.StageFailed:
 		return tagHistoryStageFailed
-	case domain.GenbuInitial, domain.GenbuBuilding:
+	case domain.StageInitial, domain.StageBuilding:
 		return tagHistoryStagePending
 	default:
 		return tagHistoryStageUnchecked
@@ -140,7 +122,7 @@ func (summary tagHistoryStageSummary) text(stage string, total int) string {
 }
 
 func (summary tagHistoryBatchSummary) text() string {
-	text := summary.build.text("构建", summary.total) + " · " + summary.uat.text("UAT ", summary.total)
+	text := summary.build.text("推送", summary.total)
 	if summary.tagIssues > 0 {
 		text += fmt.Sprintf(" · Tag 异常 %d", summary.tagIssues)
 	}
@@ -148,7 +130,7 @@ func (summary tagHistoryBatchSummary) text() string {
 }
 
 func (summary tagHistoryBatchSummary) hasFailures() bool {
-	return summary.build.failed > 0 || summary.uat.failed > 0 || summary.tagIssues > 0
+	return summary.build.failed > 0 || summary.tagIssues > 0
 }
 
 func (s *app) ensureTagHistoryView() *tagHistoryViewState {
@@ -249,7 +231,7 @@ func tagHistoryOperation(record application.TagRecord) domain.TagOperation {
 		ServiceName: record.ServiceName, GroupServiceID: record.ServiceID, ModuleID: record.ModuleID,
 		SourceBranch: record.SourceBranch, TargetBranch: &record.TargetBranch, Remote: record.Remote,
 		Tag: &record.Tag, BatchID: &record.BatchID, CreatedAt: record.CreatedAt, UpdatedAt: record.Updated,
-		State: domain.TagOperationState(record.State), Message: &record.Detail, GenbuStatus: record.GenbuStatus}
+		State: domain.TagOperationState(record.State), Message: &record.Detail, BuildStatus: record.BuildStatus}
 }
 
 func filterTagHistory(records []application.TagRecord, query string, onlyProblems bool) []tagHistoryGroup {

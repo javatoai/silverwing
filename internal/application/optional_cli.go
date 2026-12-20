@@ -47,14 +47,10 @@ type OptionalCLIFeature uint8
 
 const (
 	OptionalCLIFeatureBranchNotice OptionalCLIFeature = iota
-	OptionalCLIFeatureGenbu
-	OptionalCLIFeatureDragonQA
 )
 
 var optionalCLIFeatureTools = [...][]string{
 	OptionalCLIFeatureBranchNotice: {"lark"},
-	OptionalCLIFeatureGenbu:        {"genbu"},
-	OptionalCLIFeatureDragonQA:     {"dragon"},
 }
 
 func (f OptionalCLIFeature) Available(ready func(string) bool) bool {
@@ -89,10 +85,6 @@ func optionalCLIName(tool string) string {
 	switch tool {
 	case "lark":
 		return "Lark"
-	case "genbu":
-		return "Genbu"
-	case "dragon":
-		return "Dragon"
 	default:
 		return ""
 	}
@@ -115,13 +107,6 @@ func (r *optionalCLIRegistry) matching(cfg domain.AppConfig, tool string) *optio
 }
 
 func (a *App) OptionalCLIStatus(tool string) OptionalCLIStatus {
-	if nativePlatform(tool) {
-		status, err := a.embeddedPlatformStatus(context.Background(), tool)
-		if err != nil {
-			status.Error = err.Error()
-		}
-		return status
-	}
 	r := &a.optionalCLIs
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -138,9 +123,6 @@ func (a *App) OptionalCLIStatus(tool string) OptionalCLIStatus {
 // ProbeOptionalCLI checks the executable only. Account and permissions are
 // checked by the feature that uses it. Concurrent requests share the probe.
 func (a *App) ProbeOptionalCLI(ctx context.Context, tool string, force bool) (OptionalCLIStatus, error) {
-	if nativePlatform(tool) {
-		return a.embeddedPlatformStatus(ctx, tool)
-	}
 	if optionalCLIName(tool) == "" {
 		return OptionalCLIStatus{}, fmt.Errorf("不支持的选装 CLI：%s", tool)
 	}
@@ -252,10 +234,6 @@ func (a *App) ProbeOptionalCLI(ctx context.Context, tool string, force bool) (Op
 }
 
 func (a *App) RequireOptionalCLI(ctx context.Context, tool string) error {
-	if nativePlatform(tool) {
-		_, err := a.platformAdmission(ctx, tool)
-		return err
-	}
 	if a.optionalCLIRequire != nil {
 		return a.optionalCLIRequire(ctx, tool)
 	}
@@ -278,10 +256,6 @@ func (a *App) RequireOptionalCLI(ctx context.Context, tool string) error {
 // optionalCLIScope admits an operation once and lets later steps verify the
 // same executable/configuration without probing a newer scope.
 func (a *App) optionalCLIScope(ctx context.Context, tool string) (string, func(context.Context) error, error) {
-	if nativePlatform(tool) {
-		check, err := a.platformAdmission(ctx, tool)
-		return "", check, err
-	}
 	if err := a.RequireOptionalCLI(ctx, tool); err != nil {
 		return "", nil, err
 	}
@@ -328,31 +302,19 @@ func (a *App) optionalCLIScope(ctx context.Context, tool string) (string, func(c
 // own compare-and-update check.
 func (a *App) updateOptionalCLIConfig(replace bool, apply func() (ActionResult, error)) (ActionResult, error) {
 	r := &a.optionalCLIs
-	p := &a.connections
 	r.mu.Lock()
-	p.mu.Lock()
 	result, err := apply()
 	if err != nil {
-		p.mu.Unlock()
 		r.mu.Unlock()
 		return result, err
 	}
 	cfg, readErr := a.Config.LoadForPreview(context.Background())
-	if readErr == nil {
-		a.refreshPlatformConnections(cfg)
-	}
-	if replace || readErr != nil {
-		p.retire("genbu")
-		p.retire("dragon")
-		p.revision++
-	}
 	for tool, record := range r.records {
 		if replace || readErr != nil || r.matching(cfg, tool) == nil {
 			record.cancel()
 			delete(r.records, tool)
 		}
 	}
-	p.mu.Unlock()
 	r.mu.Unlock()
 	return result, nil
 }

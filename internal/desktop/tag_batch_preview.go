@@ -24,30 +24,22 @@ func tagPreviewMatches(preview *application.TagBatchPreview, keys []string) bool
 	return true
 }
 
-func (s *app) tagFailedBuildConfirmed(record application.TagRecord) bool {
-	if record.State != string(domain.TagOperationSuccess) || record.GenbuStatus.Build != domain.GenbuFailed || !s.integrationReady("genbu") {
-		return false
-	}
-	cfg, err := s.readSnapshotAppConfig()
-	if err != nil {
-		return false
-	}
-	status := s.tagHistoryGenbuStatus(record.TaskID, record.ID, record.GenbuStatus)
-	return status.ForProbeService(tagHistoryGenbuProbeService(cfg, record.ServiceID)).BuildEvidence() == domain.GenbuFailed
+func (s *app) tagPublished(record application.TagRecord) bool {
+	return record.State == string(domain.TagOperationSuccess) && domain.PublishedTag(domain.TagOperationState(record.State), record.Tag)
 }
 
-func (s *app) failedTagCurrent(record application.TagRecord) bool {
+func (s *app) publishedTagCurrent(record application.TagRecord) bool {
 	return record.PreflightID != "" && !s.tagRecordBusy(record) &&
 		slices.ContainsFunc(s.taskTagHistoryRecords(record.TaskID), func(current application.TagRecord) bool {
 			return current.ID == record.ID && current.PreflightID == record.PreflightID && current.ServiceID == record.ServiceID &&
-				current.ModuleID == record.ModuleID && current.Tag == record.Tag && s.tagFailedBuildConfirmed(current)
+				current.ModuleID == record.ModuleID && current.Tag == record.Tag && s.tagPublished(current)
 		})
 }
 
-// A completed preflight is single-use. Recheck a failed build with the
+// A completed preflight is single-use. Recheck a published Tag with the
 // current workspace and a fresh plan, preserving the old history record.
-func (s *app) recheckFailedTag(history *tagHistoryViewState, record application.TagRecord) {
-	if !s.tagHistoryStateCurrent(history) || history.TaskID != record.TaskID || !s.failedTagCurrent(record) {
+func (s *app) recheckPublishedTag(history *tagHistoryViewState, record application.TagRecord) {
+	if !s.tagHistoryStateCurrent(history) || history.TaskID != record.TaskID || !s.publishedTagCurrent(record) {
 		return
 	}
 	if open := s.releaseUnit.state.tagBuild; open != nil && open.Open {

@@ -54,5 +54,5 @@
   <rect x="790" y="718" width="270" height="56" rx="15" fill="#FFFFFF" stroke="#E2B65C"/>
   <text x="925" y="754" text-anchor="middle" fill="#76561B" font-size="23" font-weight="600" font-family="Segoe UI, Microsoft YaHei, sans-serif">飞书 CLI（可选）</text>
   <rect x="1080" y="718" width="220" height="56" rx="15" fill="#FFFFFF" stroke="#E2B65C"/>
-  <text x="1190" y="754" text-anchor="middle" fill="#76561B" font-size="23" font-weight="600" font-family="Segoe UI, Microsoft YaHei, sans-serif">Genbu（可选）</text>
+  <text x="1190" y="754" text-anchor="middle" fill="#76561B" font-size="23" font-weight="600" font-family="Segoe UI, Microsoft YaHei, sans-serif">Git Tag</text>
 </svg>

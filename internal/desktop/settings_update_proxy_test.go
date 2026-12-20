@@ -38,7 +38,7 @@ func TestSettingsProxyOnlyRendersSupportedTargets(t *testing.T) {
 	s.settingsUnit.state.configJSON = `{"commandProxyUrl":"http://127.0.0.1:7897","commandProxyTargets":["CODEX","APP_UPDATES","GIT","WORKSPACE_COMMAND","MEEGLE","GENBU"]}`
 	t.Cleanup(s.settingsUnit.stopSettingsAutosave)
 	v := ui.NewTester(func() { s.settingsProxy(setTheme(false)) }, 960, 680)
-	for _, title := range []string{"应用更新", "Git", "服务快捷命令", "Meegle CLI", "Genbu CLI"} {
+	for _, title := range []string{"应用更新", "Git", "服务快捷命令", "Meegle CLI"} {
 		if _, found := v.Find(title); found {
 			t.Errorf("removed proxy target %q still renders", title)
 		}

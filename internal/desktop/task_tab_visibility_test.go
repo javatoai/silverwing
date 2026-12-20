@@ -26,9 +26,8 @@ func taskTabsPreferencesFixture(t *testing.T, s *app) string {
 
 func TestTaskTabsDefaultAndLastEnabledPersistence(t *testing.T) {
 	s := newApp(nil, Options{Page: "settings"})
-	seedPlatformConnectionsForDesktopTest(s, true, false)
 	path := taskTabsPreferencesFixture(t, s)
-	visible := []int{0, 1, taskProgressTab, 2, 4, 5, 6, 7}
+	visible := []int{0, 1, taskProgressTab, 2, 4, 5, 7}
 	if s.enabledTaskContentTabCount() != len(visible) || !slices.Equal(s.visibleTaskContentTabs(), visible) {
 		t.Fatal("old preferences must show all tabs in fixed order")
 	}
@@ -49,7 +48,6 @@ func TestTaskTabsDefaultAndLastEnabledPersistence(t *testing.T) {
 		t.Fatal("settings navigation started task work")
 	}
 	restarted := newApp(nil, Options{Page: "tasks"})
-	seedPlatformConnectionsForDesktopTest(restarted, true, false)
 	restarted.restoreDesktopPreferences(filepath.Dir(path))
 	if restarted.tab != taskTerminalTab || restarted.enabledTaskContentTabCount() != 1 {
 		t.Fatal("restart did not restore visibility and fallback", restarted.tab)
@@ -188,8 +186,8 @@ func TestTaskTabsPreferenceNormalizationAndUnrelatedWrites(t *testing.T) {
 		{"invalid", `{"hiddenTaskTabs":true}`, nil},
 		{"retired", `{"hiddenTaskTabs":["NOTES"]}`, nil},
 		{"mixed", `{"hiddenTaskTabs":["TAG","unknown","TAG","FILES"]}`, []string{"TAG", "FILES"}},
-		{"previous tabs", `{"hiddenTaskTabs":["DETAIL","MATERIALS","REQUIREMENT","NOTES","TAG","FILES","PROJECT_INSTRUCTIONS","SERVICES","TERMINAL"]}`, []string{"DETAIL", "MATERIALS", "REQUIREMENT", "TAG", "FILES", "PROJECT_INSTRUCTIONS", "SERVICES", "TERMINAL"}},
-		{"all", `{"hiddenTaskTabs":["DETAIL","MATERIALS","TASK_PROGRESS","REQUIREMENT","NOTES","TAG","FILES","PROJECT_INSTRUCTIONS","SERVICES","TERMINAL"]}`, []string{"MATERIALS", "TASK_PROGRESS", "REQUIREMENT", "TAG", "FILES", "PROJECT_INSTRUCTIONS", "SERVICES", "TERMINAL"}},
+		{"previous tabs", `{"hiddenTaskTabs":["DETAIL","MATERIALS","REQUIREMENT","NOTES","TAG","FILES","PROJECT_INSTRUCTIONS","SERVICES","TERMINAL"]}`, []string{"DETAIL", "MATERIALS", "REQUIREMENT", "TAG", "FILES", "PROJECT_INSTRUCTIONS", "TERMINAL"}},
+		{"all", `{"hiddenTaskTabs":["DETAIL","MATERIALS","TASK_PROGRESS","REQUIREMENT","NOTES","TAG","FILES","PROJECT_INSTRUCTIONS","SERVICES","TERMINAL"]}`, []string{"MATERIALS", "TASK_PROGRESS", "REQUIREMENT", "TAG", "FILES", "PROJECT_INSTRUCTIONS", "TERMINAL"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), desktopPreferencesFile)

@@ -79,7 +79,7 @@ func TestMaterialsGitScopeAndDocumentMutationGuards(t *testing.T) {
 }
 
 func TestMaterialsGitScopeUsesManagedRootRegardlessOfExternalGitMetadata(t *testing.T) {
-	parent := filepath.Join(t.TempDir(), "snb-work-data")
+	parent := filepath.Join(t.TempDir(), "work-data")
 	requirements := filepath.Join(parent, domain.RequirementsDirectory)
 
 	config := domain.DefaultAppConfig()

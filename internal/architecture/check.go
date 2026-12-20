@@ -238,7 +238,7 @@ func commandProfileProblems(set *token.FileSet, file *ast.File, relative, appPat
 				return true
 			}
 			switch sel.Sel.Name {
-			case "App", "Action", "Backend", "OpenDesktop", "New", "NewTagCLI", "NewUATCLI":
+			case "App", "Action", "Backend", "OpenDesktop", "New", "NewTagCLI":
 				report(sel.Pos())
 			}
 			return true
@@ -331,7 +331,7 @@ func remoteCLIName(expression ast.Expr) string {
 			name = strings.TrimSuffix(name, suffix)
 		}
 		switch name {
-		case "meegle", "lark", "genbu":
+		case "meegle", "lark":
 			return name
 		}
 	case *ast.CallExpr:

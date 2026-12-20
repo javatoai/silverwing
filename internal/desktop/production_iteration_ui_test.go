@@ -79,7 +79,7 @@ func TestProductionEndBatchOnlyAvailableForActiveBatch(t *testing.T) {
 
 func TestProductionRepeatedControlsRemainAfterTagsAndFailedBuild(t *testing.T) {
 	s, v, b, backend, window := productionRequestFixture(t)
-	b.Tags = []production.Tag{{Name: "2.3.44", Commit: b.ReleaseSHA, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding}}}
+	b.Tags = []production.Tag{{Name: "2.3.44", Commit: b.ReleaseSHA, Status: domain.BuildStatus{Build: domain.StageBuilding}}}
 	s.releaseUnit.state.production.batches[0] = b
 	for i := 0; i < 3; i++ {
 		tester := productionIterationTester(s, 960, false)
@@ -183,7 +183,7 @@ func TestProductionIterationEvidenceStates(t *testing.T) {
 						b.TagPlan = &production.TagPlan{Tag: "2.3.44.1", Commit: b.ReleaseSHA, MainSHA: v.Preview.MainSHA, Preview: *v.Preview}
 					}
 					if state == "building" {
-						b.Tags = []production.Tag{{Name: "2.3.44", Commit: b.ReleaseSHA, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding}}}
+						b.Tags = []production.Tag{{Name: "2.3.44", Commit: b.ReleaseSHA, Status: domain.BuildStatus{Build: domain.StageBuilding}}}
 					}
 					s.releaseUnit.state.production.batches[0] = b
 					tester := productionIterationTester(s, width, dark)

@@ -18,7 +18,8 @@ const profileRouterEnd = "<!-- silverwing:instructions:end -->"
 const taskProgressInstructions = "## 任务进展记录\n\n" +
 	"- 新会话、接手或上下文压缩后，先用 `sw task progress show --json` 核对现状、当前卡点和下一步。追溯细节用 `sw task progress search \"关键词\" --json`，可按 `--type`、`--since` 筛选，按 `--id` 查单条全文。以最新证据和用户确认的口径为准。\n" +
 	"- 关键进展有变化时，用 `sw task progress update --if-revision <刚读到的 data.revision> --summary \"现状\" --stage \"阶段\" --next \"下一步\"`，只传变化的字段。版本冲突先重读、对比，再决定如何合并，禁止直接拿新版本重放旧摘要。只通过 CLI 维护进展。Silverwing 将记录保存在任务根目录的 `process.json`，不手改、不上传，也不复制到任务资料。\n" +
-	"- 工作区添加、Tag 推送、UAT 发布和青龙提测先查 `sw task progress search --type delivery --json`。已自动记录的事实不重复写。提交回执与实际运行、审批结果分开核实。独立命令交付后，UAT 先用 `sw tag history --task <任务目录名>` 查操作 ID。用 `sw task progress delivery uat --operation <本任务Tag操作ID>` 或 `sw task progress delivery dragon --approval <审批单ID>` 从平台只读核对后补记。UAT 加 `--ready` 同时核对 Pod 就绪。\n" +
+	"- Tag 交付按模块配置核对源分支、合并目标和提交。用 `sw tag status` 核验 Git 推送。生产发版须人工确认，遇到冲突立即停下，不自动解冲突或重试推送。\n" +
+	"- 工作区添加和 Tag 推送先查 `sw task progress search --type delivery --json`，已自动记录的事实不重复写。\n" +
 	"- 用 `--title` 写一句不超过 42 字的短主题，保留结果和重要限制。原文、实例号和证据放在 `--text` 或 `--detail`，不要在主题里重复时间。能核实事件发生时间时加 `--occurred-at \"YYYY-MM-DD HH:mm:ss\"`，不确定就省略，按记录时间展示。\n" +
 	"- `decision add` 只记已确认的决策。最终结论或影响下一步的重要结果用 `conclusion add --title \"短主题\" --text \"详情\"`，也可在同一条 `verify add` 上加 `--conclusion --title \"短主题\"`。普通过程用 `log` 或 `verify add`，不逐档写成结论，同一结果只记一次。\n" +
 	"- 新增待办用 `plan add`，实际受阻用 `blocker add`，Windows 会提示新增事项。完成后按记录 ID 用 `plan done` 或 `blocker resolve` 关闭。群聊用 `discussion add` 留下摘要、时间、发言人和可用链接。区分事实与判断，保留原文，按用户明确要求脱敏。\n" +

@@ -37,8 +37,6 @@ const taskUsage = `任务和进展（支持 --task <任务目录名>、--conf-di
   sw task progress blocker list
   sw task progress blocker resolve --id <卡点ID> [--detail <解决方式>]
   sw task progress verify add --result <结果> --detail <验证范围及证据>
-  sw task progress delivery uat --operation <本任务Tag操作ID> [--ready]
-  sw task progress delivery dragon --approval <审批单ID>
   sw task progress correct --id <原记录ID> --text <修正后全文> [--source <依据>] [--result <验证结果>]
   sw task progress export         输出 Markdown 到标准输出
 
@@ -52,9 +50,8 @@ const taskUsage = `任务和进展（支持 --task <任务目录名>、--conf-di
 写入可加 --request-id <唯一标识>，重试时复用。默认 5 分钟内相同记录只写一次。
 检索按记录时间从新到旧，日期含首尾两天，关键词按字面匹配，忽略大小写。
 类型为 update、log、delivery、decision、conclusion、discussion、verify、plan、done、blocker、resolve。
-用 search --type delivery 查看 Silverwing 已确认的工作区、Tag、UAT 发布和青龙提测记录。
+用 search --type delivery 查看 Silverwing 已确认的工作区和 Tag 记录。
 用 sw tag history --task <任务目录名> 从本机查询已推送测试 Tag 的操作 ID。
-独立 genbu 或 dragon 执行后，可用 delivery 只读核验平台并补记进展。--ready 同时核对 UAT Pod 就绪。
 检索默认隐藏已修正的原文。--id 查单条全文，--include-superseded 含历史版本。
 `
 
@@ -84,7 +81,6 @@ type taskFlags struct {
 	organizationFile      string
 	organization          *application.ProgressOrganization
 	query                 *taskprogress.Query
-	delivery              *application.TaskDeliveryRequest
 }
 
 // Installed by main. Run after TaskProgress returns, outside the task lock.
@@ -121,7 +117,7 @@ func runTaskCommand(ctx context.Context, args []string, dirs profilelaunch.Direc
 		cmd += " " + args[0]
 		args = args[1:]
 	}
-	parent := cmd == "task" || cmd == "worktree" || cmd == "task progress" || cmd == "task progress delivery"
+	parent := cmd == "task" || cmd == "worktree" || cmd == "task progress"
 	if parent && len(args) == 0 || len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
 		fmt.Fprint(out, help)
 		return 0
@@ -224,11 +220,6 @@ func runTaskCommand(ctx context.Context, args []string, dirs profilelaunch.Direc
 			return fail(err)
 		}
 	}
-	if f.delivery != nil {
-		if err := f.delivery.Validate(); err != nil {
-			return fail(err)
-		}
-	}
 	o := options{asJSON: f.json, command: cmd}
 	commands, code, err := openCommands(ctx, dirs)
 	if err != nil {
@@ -266,13 +257,6 @@ func (f *taskFlags) bindProgress(fs *flag.FlagSet, cmd string) bool {
 	switch cmd {
 	case "task progress show":
 		fs.BoolVar(&f.full, "full", false, "包含历史")
-	case "task progress delivery uat":
-		f.delivery = &application.TaskDeliveryRequest{}
-		fs.StringVar(&f.delivery.UATTagOperation, "operation", "", "本任务已推送的 Tag 操作 ID")
-		fs.BoolVar(&f.delivery.UATReady, "ready", false, "同时核对目标 Pod Group 就绪")
-	case "task progress delivery dragon":
-		f.delivery = &application.TaskDeliveryRequest{}
-		fs.StringVar(&f.delivery.DragonApproval, "approval", "", "已提交的青龙审批单 ID")
 	case "task progress search":
 		f.query = &taskprogress.Query{}
 		q := f.query
@@ -366,10 +350,6 @@ func (f taskFlags) execute(ctx context.Context, cmd string, loc application.Task
 		return api.CurrentTask(ctx, loc)
 	case "task services":
 		return api.TaskServices(ctx, loc)
-	case "task progress delivery uat", "task progress delivery dragon":
-		request := *f.delivery
-		request.Location = loc
-		return api.RecordTaskDelivery(ctx, request)
 	case "worktree list", "worktree status", "worktree doctor":
 		return api.Worktrees(ctx, application.WorktreeQuery{Location: loc, Service: f.service, Status: cmd == "worktree status", Doctor: cmd == "worktree doctor", Changes: f.changes})
 	case "worktree request":

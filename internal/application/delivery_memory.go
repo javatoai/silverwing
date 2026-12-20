@@ -11,14 +11,12 @@ import (
 	"time"
 
 	"silverwing-go/internal/domain"
-	"silverwing-go/internal/dragon"
-	"silverwing-go/internal/snowball/dragonapi"
 	"silverwing-go/internal/taskprogress"
 )
 
 // A delivery receipt is evidence, not a change to the task's summary. Build
 // its key from stable operation identities, never from display text or time
-// of observation. Only the digest (not the UAT nonce etc.) is persisted.
+// of observation. Only the digest is persisted.
 func deliveryFact(source, text string, keys ...string) taskprogress.Change {
 	return taskprogress.Change{Kind: taskprogress.Delivery, Source: source, Text: text, RequestID: deliveryID(source, keys...)}
 }
@@ -28,7 +26,7 @@ func deliveryID(source string, keys ...string) string {
 	return fmt.Sprintf("sw:%x", id)
 }
 
-// Tag and UAT already hold the task lease. Other producers re-acquire it and
+// Tag already holds the task lease. Other producers re-acquire it and
 // check the original identity under the lock. A failed local note must never
 // turn a successful remote mutation into a retryable error.
 func (a *App) recordDelivery(ctx context.Context, path, created string, locked bool, facts func(domain.TaskManifest) []taskprogress.Change) {
@@ -43,7 +41,7 @@ func (a *App) recordDelivery(ctx context.Context, path, created string, locked b
 			return nil
 		}
 		for _, fact := range facts(t.Manifest) {
-			if _, err := t.recordVerifiedDelivery(ctx, fact); err != nil {
+			if _, err := t.progress(ctx, TaskProgressRequest{Change: &fact}); err != nil {
 				return err
 			}
 		}
@@ -127,51 +125,5 @@ func (a *App) rememberTestTag(ctx context.Context, path string, m domain.TaskMan
 			}
 		}
 		return nil
-	})
-}
-
-func (a *App) rememberUAT(ctx context.Context, target uatServiceTarget, nonce string, r UATOperationResult) {
-	if r.Action != "release" || r.Status != "submitted" || r.Environment != "UAT" || r.Tag == "" || nonce == "" || r.GroupID <= 0 || target.ServiceID == "" {
-		return
-	}
-	a.recordDelivery(ctx, target.TaskPath, target.TaskCreatedAt, true, func(m domain.TaskManifest) []taskprogress.Change {
-		for _, w := range m.Services {
-			if w.GroupServiceID == target.ServiceID && w.RepositoryID == target.RepositoryID && (target.ModuleID == "" || target.ModuleID == w.ModuleID) {
-				text := fmt.Sprintf("%s · %s · 已提交", r.Service, r.Tag)
-				if r.Group != "" {
-					text += " · " + r.Group
-				}
-				return []taskprogress.Change{deliveryFact("UAT 发布", text, nonce, target.ServiceID, fmt.Sprint(r.GroupID))}
-			}
-		}
-		return nil
-	})
-}
-
-func (a *App) rememberDragon(ctx context.Context, store dragonQAStore, r dragonQARecord, approval dragon.Approval) {
-	if r.Phase != DragonQAApproved || r.ApprovalID == "" || r.ApprovalID != approval.ID || r.ApprovalURL == "" || r.TaskID != store.task.TaskID {
-		return
-	}
-	a.recordDelivery(ctx, store.task.TaskPath, store.task.TaskCreatedAt, false, func(m domain.TaskManifest) []taskprogress.Change {
-		if m.RequirementLink != r.RequirementURL {
-			return nil
-		}
-		services := make([]string, 0, len(r.Services))
-		for _, s := range r.Services {
-			services = append(services, s.Name)
-		}
-		text := "已提交 · 审批单 " + r.ApprovalID
-		if len(services) > 0 {
-			text += " · " + strings.Join(services, "、")
-		}
-		// The fixed form sends a version policy (currently “最新”), not
-		// necessarily the Tag last pushed for this task.
-		if apps, err := dragonapi.ResolveApplications(services); err == nil && len(apps) > 0 {
-			text += " · 提测版本 " + apps[0].Version
-		}
-		if approval.Status != "" {
-			text += " · " + approval.Status
-		}
-		return []taskprogress.Change{deliveryFact("青龙提测", text, approval.ID)}
 	})
 }

@@ -1,9 +1,5 @@
-# 用独立的 genbu 排障
+# 核对 Git 交付
 
-先核对环境和服务全名。名称不明确时用 `genbu service-list --keyword "<关键词>"` 核对产线与服务，避免把本地任务 ID 当作平台服务名。
+运行 `sw tag status --batch "<批次 ID>"`，核对任务、服务、模块、Tag 和提交。需要交叉验证时，在对应仓库运行 `git ls-remote --tags <remote> refs/tags/<tag> 'refs/tags/<tag>^{}'`，附注 Tag 使用解引用后的提交。
 
-1. 运行 `genbu query-service-pods --summary --traffic <uat|prod> "<服务>"`，按组核对实际 Tag、就绪数和路由权重。混跑时权重属于整个组。未关联目标、数据缺失或查询失败应明确说明。
-2. 对照预期 Tag，用 `genbu query-tag "<服务>" "<Tag>"` 核实编译和发布阶段。需要历史、构建日志或配置时分别查看 `genbu help release-history`、`genbu help tag-build-log`、`genbu help query-service-config`，按本机帮助取证。
-3. 标出查询时间、环境、服务、运行版本和待核实的差异。配置和日志只引用必要的脱敏片段。
-
-生产排障只读。其他查询和选项以 `genbu help` 为准。
+远端缺失、提交不一致或无法连接时，记录已有证据并停下。Git 记录不能证明构建、部署或实际运行版本。生产发布须由人在桌面确认。

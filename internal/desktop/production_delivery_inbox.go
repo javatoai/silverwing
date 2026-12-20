@@ -51,7 +51,7 @@ func (s *app) updateProductionDeliveryInbox(state *productionUIState, inbox *pro
 		return
 	}
 	inbox.failure, inbox.message = "", ""
-	s.runProductionBackground(state, inbox.scope.connection, &inbox.request, func(ctx context.Context, _ application.Backend) (application.ActionResult, error) {
+	s.runProductionBackground(state, context.Background(), &inbox.request, func(ctx context.Context, _ application.Backend) (application.ActionResult, error) {
 		message := ""
 		if batchID != "" {
 			status, err := backend.ReconcileProductionDelivery(ctx, inbox.scope.home, batchID)

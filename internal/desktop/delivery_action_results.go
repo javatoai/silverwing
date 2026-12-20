@@ -11,7 +11,7 @@ func (s *app) applyDeliveryActionResult(action application.Action, result applic
 	switch action.Kind {
 	case "tag.target.update":
 		s.applyTagTargetResult(action, result)
-	case "tag.status", "tag.genbu.refresh":
+	case "tag.status":
 		s.applyTagStatusResult(action, result)
 	case "tag.history.refresh":
 		if !s.tagHistoryResultRelevant(action) {
@@ -41,7 +41,7 @@ func (s *app) applyDeliveryActionResult(action application.Action, result applic
 		if s.releaseUnit.state.tagHistory != nil {
 			s.releaseUnit.state.tagHistory.Error = ""
 		}
-		*s.input(tagGenbuTaskErrorKey(action.TaskID), "") = refresh.StatusError
+		*s.input(tagRecordTaskErrorKey(action.TaskID), "") = refresh.StatusError
 	case "tag.workspace-check":
 		s.applyTagWorkspaceCheckResult(action, result)
 	case "tag.history":

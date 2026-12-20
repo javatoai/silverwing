@@ -23,6 +23,11 @@ func (s *Service) initialize(ctx context.Context, preview Preview, version strin
 			if err != nil {
 				return err
 			}
+			if merge && !p.ProductionInMain {
+				if err = s.checkFastForward(ctx, p.Target, p.MainSHA, p.ProductionSHA); err != nil {
+					return err
+				}
+			}
 			if !merge {
 				if err = validateReleaseInitialization(p, c, version, reusedBranch); err != nil {
 					return err
@@ -112,6 +117,11 @@ func (s *Service) MergeProduction(ctx context.Context, id string, preview Previe
 		if err != nil {
 			return err
 		}
+		if !p.ProductionInMain {
+			if err = s.checkFastForward(ctx, p.Target, p.MainSHA, p.ProductionSHA); err != nil {
+				return err
+			}
+		}
 		if b.InitialSHA != "" && b.ReleaseSHA != p.ReleaseSHA {
 			return errors.New("release 有批次之外的提交，请先核对并采纳远端状态")
 		}
@@ -163,6 +173,11 @@ func (s *Service) MergeMainToRelease(ctx context.Context, id string, preview Pre
 		}
 		if p.ReleaseSHA == "" || p.ReleaseSHA != b.ReleaseSHA {
 			return errors.New("release 已变化，请先核对并采纳远端状态")
+		}
+		if !p.MainInRelease {
+			if err = s.checkFastForward(ctx, p.Target, p.ReleaseSHA, p.MainSHA); err != nil {
+				return err
+			}
 		}
 		if !b.ProductionBaselineReady(p) {
 			return errors.New("生产 Tag 尚未合入主分支，请先点击合并生产 Tag")

@@ -124,7 +124,7 @@ func TestTaskProgressReaderFiltersAndRefresh(t *testing.T) {
 			add(day.Add(-26*time.Hour), taskprogress.Change{Kind: taskprogress.Log, Text: "旧记录"})
 			add(day.Add(-3*time.Hour), taskprogress.Change{Kind: taskprogress.Update, Stage: "联调", Summary: "接口改造已完成，等待回归验证", Next: "核对 UAT 流量和就绪状态"})
 			add(day.Add(-2*time.Hour), taskprogress.Change{Kind: taskprogress.Blocker, Text: "等待测试账号开通"})
-			add(day.Add(-time.Hour), taskprogress.Change{Kind: taskprogress.Delivery, Source: "UAT 发布", RequestID: "mock", Text: "pay-center · 3.11.5.beta-2 · 已提交"})
+			add(day.Add(-time.Hour), taskprogress.Change{Kind: taskprogress.Delivery, Source: "Tag 推送", RequestID: "mock", Text: "pay-center · 3.11.5.beta-2 · 已提交"})
 			add(day, taskprogress.Change{Kind: taskprogress.Discussion, Speaker: "产品", Text: "灰度期间保留原有入口。" + strings.Repeat("核对支付结果，覆盖已退款和重复通知场景。", 9) + "Alpha[测]"})
 			width := 1080
 			p := colors(theme == "dark")

@@ -13,11 +13,8 @@ import (
 func TestTagHistoryReadPortsApplyRetentionToCompleteTaskGroups(t *testing.T) {
 	for _, entry := range []struct {
 		name, kind string
-		probe      bool
 	}{
-		{"dispatch-history", "tag.history", false},
-		{"probe-history", "tag.history", true},
-		{"probe-refresh", "tag.history.refresh", true},
+		{"dispatch-history", "tag.history"}, {"dispatch-refresh", "tag.history.refresh"},
 	} {
 		t.Run(entry.name, func(t *testing.T) {
 			a, scopes, _ := tagJobManagerFixture(t, "synthetic", "other")
@@ -38,7 +35,7 @@ func TestTagHistoryReadPortsApplyRetentionToCompleteTaskGroups(t *testing.T) {
 					ServiceName: "fixture", RepositoryID: "repository", SourceBranch: "feature/fixture", Remote: "origin",
 					TagMode: domain.TagBuildCurrentBranch, State: domain.TagOperationFailed,
 					CreatedAt: "2026-10-19 12:00:00", UpdatedAt: updated, ConflictFiles: []string{},
-					GenbuStatus: domain.GenbuTagProbeStatus{Build: domain.GenbuUnknown, UAT: domain.GenbuUnknown, Production: domain.GenbuUnknown}}
+					BuildStatus: domain.BuildStatus{Build: domain.StageUnknown, Production: domain.StageUnknown}}
 				if i < 2 {
 					operation.BatchID = &batch
 				}
@@ -49,19 +46,10 @@ func TestTagHistoryReadPortsApplyRetentionToCompleteTaskGroups(t *testing.T) {
 				operation.OperationID = delivery.NewTagJobID()
 				saveTagProbeFixture(t, scopes["other"].TaskPath, operation)
 			}
-			probeCalls := 0
-			a.tagJobManager().probe = func(context.Context, domain.AppConfig, []domain.TaskManifest, bool, []string, func(string, domain.TagOperation)) (bool, error) {
-				probeCalls++
-				return false, nil
-			}
 			action := tagProbeFixtureAction(scope, entry.kind, "")
 			var result ActionResult
 			var streamed []TagRecord
-			if entry.probe {
-				result, err = a.DispatchTagProbe(context.Background(), action, func(record TagRecord) { streamed = append(streamed, record) })
-			} else {
-				result, err = a.Dispatch(context.Background(), action)
-			}
+			result, err = a.Dispatch(context.Background(), action)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -76,9 +64,6 @@ func TestTagHistoryReadPortsApplyRetentionToCompleteTaskGroups(t *testing.T) {
 				if !kept[record.ID] || record.TaskID != scope.TaskID {
 					t.Fatalf("deleted or foreign record escaped through read/stream: %+v", record)
 				}
-			}
-			if probeCalls != 0 {
-				t.Fatal("local read or unpublished history queried Genbu")
 			}
 			// A fresh service must observe the deletion on disk, not just a filtered UI.
 			service := a.delivery(config)
@@ -103,7 +88,7 @@ func TestTagHistoryRetentionDefersWhileBuildHoldsTaskLease(t *testing.T) {
 	}
 	locks := workspace.NewOperationLocks(a.Paths.Locks)
 	if err := locks.WithTask(scope.TaskPath, func() error {
-		result, err := a.DispatchTagProbe(context.Background(), tagProbeFixtureAction(scope, "tag.history", ""), nil)
+		result, err := a.Dispatch(context.Background(), tagProbeFixtureAction(scope, "tag.history", ""))
 		if err != nil {
 			return err
 		}
@@ -114,7 +99,7 @@ func TestTagHistoryRetentionDefersWhileBuildHoldsTaskLease(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	result, err := a.DispatchTagProbe(context.Background(), tagProbeFixtureAction(scope, "tag.history", ""), nil)
+	result, err := a.Dispatch(context.Background(), tagProbeFixtureAction(scope, "tag.history", ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +134,7 @@ func TestTagHistoryRetentionRejectsCanceledOrRecreatedTaskRequest(t *testing.T) 
 					t.Fatal(err)
 				}
 			}
-			if _, err := a.DispatchTagProbe(ctx, tagProbeFixtureAction(scope, "tag.history", ""), nil); err == nil {
+			if _, err := a.Dispatch(ctx, tagProbeFixtureAction(scope, "tag.history", "")); err == nil {
 				t.Fatal("stale request accepted")
 			}
 			items, err := a.delivery(config).History(context.Background(), scope.TaskID)

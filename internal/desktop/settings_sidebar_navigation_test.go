@@ -31,7 +31,6 @@ func TestSettingsSidebarSectionsAndVisualGroups(t *testing.T) {
 		{"commands", "编辑器与 IDE", 1, []string{"dev-tools"}},
 		{"cli-tools", "命令行与账号", 1, []string{"cli-tools"}},
 		{"sw-install", "Silverwing CLI", 1, []string{"sw-install"}},
-		{"connections", "Genbu设置", 1, []string{platformConnectionsPage}},
 		{"proxy", "网络代理", 1, []string{"proxy"}},
 		{"system", "数据与备份", 2, []string{"config-backup", "app-data"}},
 		{"diagnostics", "日志与诊断", 2, []string{"logs"}},
@@ -59,7 +58,7 @@ func TestSettingsSidebarSectionsAndVisualGroups(t *testing.T) {
 			t.Fatalf("%s pages = %v, want %v", section.name, pages, expected.pages)
 		}
 	}
-	if len(seen) != 23 {
+	if len(seen) != 22 {
 		t.Fatalf("pages=%d", len(seen))
 	}
 	section, ok := settingsSectionForPage("skill-local")
@@ -68,7 +67,7 @@ func TestSettingsSidebarSectionsAndVisualGroups(t *testing.T) {
 		section.pages[1] != (settingsPage{"skill-sources", "Skill 来源与安装"}) {
 		t.Fatalf("unexpected Skill settings pages: %v", section.pages)
 	}
-	for _, old := range []string{"basic", "tool-visibility", "paths", "materials-sync", "project-instructions", "config-backup", "dev-tools", "task-creation", "task-area", "git", "branch-naming", "tag", "agents", "skill-local", "skill-sources", "cli-meegle", "cli-genbu", "cli-dragon", platformConnectionsPage, "proxy", "diagnostics", "logs", "about", "updates", "app-data"} {
+	for _, old := range []string{"basic", "tool-visibility", "paths", "materials-sync", "project-instructions", "config-backup", "dev-tools", "task-creation", "task-area", "git", "branch-naming", "tag", "agents", "skill-local", "skill-sources", "cli-meegle", "proxy", "diagnostics", "logs", "about", "updates", "app-data"} {
 		if _, ok := settingsSectionForPage(old); !ok {
 			t.Fatalf("lost existing route %s", old)
 		}
@@ -182,8 +181,6 @@ func TestSettingsPreferenceAliasesAndRestore(t *testing.T) {
 		{"lark", "命令行与账号", "cli-tools"},
 		{"feishu", "命令行与账号", "cli-tools"},
 		{"sw-install", "Silverwing CLI", "sw-install"},
-		{"connections", "Genbu设置", platformConnectionsPage},
-		{"genbu", "Genbu设置", platformConnectionsPage},
 		{"network-proxy", "网络代理", "proxy"},
 		{"proxy", "网络代理", "proxy"},
 		{"system", "数据与备份", "config-backup"},
@@ -215,12 +212,6 @@ func TestSettingsPreferenceAliasesAndRestore(t *testing.T) {
 }
 
 func TestSettingsSearchAliasesAndTargetNavigation(t *testing.T) {
-	for _, query := range []string{"Genbu设置", "平台连接", "平台链接"} {
-		matches := settingsSearch(query)
-		if len(matches) == 0 || matches[0].page != platformConnectionsPage {
-			t.Fatalf("%s=%v", query, matches)
-		}
-	}
 	for query, page := range map[string]string{"资料同步": "paths", "AGENTS": "agents", "Meego": "cli-meegle", "配置源码": "config-backup", "端口占用": "tool-visibility", "分支名": "task-creation", "本机 Skill": "skill-local", "Skill 来源": "skill-sources", "任务角色名": "paths", "任务资料子目录": "paths", "关于": "about", "日志与诊断": "logs", "诊断": "logs"} {
 		matches := settingsSearch(query)
 		if len(matches) == 0 || matches[0].page != page {
@@ -263,12 +254,12 @@ func TestSettingsCommandToolsAndExpandedProxy(t *testing.T) {
 	s.navigateSettingsPage("cli-tools", "")
 	s.settingsUnit.state.settingsCLIErrors = map[string]string{"codex": "synthetic-codex-error"}
 	v := ui.NewTester(func() { s.settingsScreen(setTheme(false)) }, 1100, 1300)
-	if !v.HasText("Git 状态") || v.HasText("Codex CLI 状态") || v.HasText("Meegle CLI 状态") || v.HasText("Genbu CLI 状态") || v.HasText("synthetic-codex-error") {
+	if !v.HasText("Git 状态") || v.HasText("Codex CLI 状态") || v.HasText("Meegle CLI 状态") || v.HasText("synthetic-codex-error") {
 		t.Fatal("default Git tab leaked another command")
 	}
 	s.navigateSettingsPage("cli-codex", "")
 	v.Frame()
-	if !v.HasText("Codex CLI 状态") || v.HasText("Git 状态") || v.HasText("Meegle CLI 状态") || v.HasText("Genbu CLI 状态") {
+	if !v.HasText("Codex CLI 状态") || v.HasText("Git 状态") || v.HasText("Meegle CLI 状态") {
 		t.Fatal("selected Codex tab did not isolate its command")
 	}
 	errors := 0

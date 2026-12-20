@@ -111,7 +111,6 @@ func (s *app) retireOptionalCLI(tool string) {
 		delete(s.settingsUnit.state.settingsCLIStatus, tool)
 		delete(s.settingsUnit.state.settingsCLIErrors, tool)
 		delete(s.settingsUnit.state.settingsCLISessions, tool)
-		s.retireIntegrationViews(tool)
 	}
 }
 

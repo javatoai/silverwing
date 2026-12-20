@@ -28,8 +28,8 @@ func (s *app) queueTagAction(action application.Action) bool {
 	return s.queueTagActionWindow(action, s.tagJobWindow())
 }
 
-func (s *app) tagJobWindow() tagGenbuAutoProbeWindow {
-	var win tagGenbuAutoProbeWindow
+func (s *app) tagJobWindow() tagJobWindow {
+	var win tagJobWindow
 	if s.win != nil {
 		win = s.win
 	}
@@ -39,15 +39,11 @@ func (s *app) tagJobWindow() tagGenbuAutoProbeWindow {
 	return win
 }
 
-func (s *app) queueTagActionWindow(action application.Action, win tagGenbuAutoProbeWindow) bool {
+func (s *app) queueTagActionWindow(action application.Action, win tagJobWindow) bool {
 	defer s.refreshDesktop()
 	backend, ok := s.backend.(application.TagJobBackend)
 	if !tagJobAction(action.Kind) || !ok || win == nil || win.IsDestroyed() {
 		s.lastError = "Tag 执行后端或窗口不可用。"
-		return false
-	}
-	if action.Kind == "tag.retry" && s.tagRetryRequiresGenbu(action) {
-		s.lastError = "重新打 Tag 需要先在「" + platformSettingsSection + "」中启用 Genbu 并保存账号。"
 		return false
 	}
 	scope := s.tagJobScope()
@@ -96,33 +92,8 @@ func (s *app) queueTagActionWindow(action application.Action, win tagGenbuAutoPr
 	return true
 }
 
-func (s *app) tagRetryRequiresGenbu(action application.Action) bool {
-	if s.integrationReady("genbu") {
-		return false
-	}
-	operationID := payloadString(action.Payload, "operationId")
-	if operationID == "" {
-		return false
-	}
-	for _, record := range s.snapshot.TagHistory {
-		if record.ID == operationID && record.TaskID == action.TaskID {
-			return record.RetryKind == "RETAG"
-		}
-	}
-	return false
-}
-
-func (s *app) startNextTagJobCommand(scope application.TagJobScope, view *tagDesktopJobView, backend application.TagJobBackend, win tagGenbuAutoProbeWindow) {
+func (s *app) startNextTagJobCommand(scope application.TagJobScope, view *tagDesktopJobView, backend application.TagJobBackend, win tagJobWindow) {
 	if view.commandRunning || len(view.commands) == 0 {
-		return
-	}
-	for len(view.commands) > 0 && view.commands[0].action.Kind == "tag.retry" && s.tagRetryRequiresGenbu(view.commands[0].action) {
-		view.commands = view.commands[1:]
-		if s.tagJobScope() == scope {
-			s.ensureTagHistoryView().Error = "重新打Tag 需要先在「" + platformSettingsSection + "」中启用 Genbu 并保存账号。"
-		}
-	}
-	if len(view.commands) == 0 {
 		return
 	}
 	worker := s.newTagDesktopWorker()
@@ -209,4 +180,9 @@ func (s *app) finishTagDesktopWorker(worker *tagDesktopJobWorker) {
 	delete(state.workers, worker)
 	close(worker.done)
 	state.mu.Unlock()
+}
+
+type tagJobWindow interface {
+	Update(func())
+	IsDestroyed() bool
 }

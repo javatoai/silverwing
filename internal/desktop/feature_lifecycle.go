@@ -65,7 +65,6 @@ func (s *app) stopDesktopFeatures() {
 	s.stopTaskTerminals()
 	s.closeMarkdownLinkFile()
 	s.taskFilesUnit.stopTaskFiles()
-	s.stopTaskServices()
 	s.stopArchiveBatchDelete()
 	s.taskUnit.stopFeature()
 	s.requirementUnit.stopBatchJobs()
@@ -100,9 +99,6 @@ func (s *app) closeDesktopFeatures(runErr error) error {
 		func() error { return s.projectInstructions.drain() },
 		func() error {
 			return runFeatureCleanup(featureCleanupStep{"退出前任务终端清理未完成", 10 * time.Second, s.closeTaskTerminals})
-		},
-		func() error {
-			return runFeatureCleanup(featureCleanupStep{"退出前服务信息读取清理未完成", 10 * time.Second, s.closeTaskServices})
 		},
 		func() error {
 			return runFeatureCleanup(featureCleanupStep{"退出前任务文件读取清理未完成", 10 * time.Second, s.taskFilesUnit.closeTaskFiles})

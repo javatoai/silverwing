@@ -61,27 +61,11 @@ func (s *app) renderServiceCatalog(p palette, shell *desktopShell) {
 		_ = shell.changes.Get()
 		return len(s.serviceCatalog().ordered) != 0
 	}
-	runtimeVisible := func() bool {
-		return hasServices() && s.integrationReady("genbu") && !s.workspaceUnit.state.serviceReorderMode
-	}
 	catalog := ui.Column().Key("service-catalog").Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Gap(10))
-	size := catalog.Size()
 	catalog.Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.TextInput(query).Placeholder("按仓库名称或本地路径筛选").Key(searchKey).
 				Style(style.Grow(1), style.MinWidth(0), style.Height(36))
-			ui.Show(runtimeVisible, func() {
-				label("运行环境", 12, p.muted).Style(style.NoWrap(true))
-				ui.DynamicOn(func() string {
-					_ = shell.changes.Get()
-					return s.catalogRuntimeEnvironment()
-				}, func(environment string) {
-					renderServiceEnvironmentTabs(p, "catalog-runtime-environments", "运行环境", environment, func(value string) {
-						s.selectCatalogRuntimeEnvironment(value)
-						s.refreshDesktop()
-					})
-				})
-			})
 			action("repository-add", "plus", "添加仓库", p, true).OnClick(s.serviceAction(s.openRepositoryBatchDialog))
 			ui.Show(func() bool {
 				_ = shell.changes.Get()
@@ -107,7 +91,7 @@ func (s *app) renderServiceCatalog(p palette, shell *desktopShell) {
 		ui.Column().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 			ui.Show(func() bool { return len(items.Get()) != 0 }, func() {
 				browsing.list = ui.List(items, func(id string) string { return id }, func(id string, row ui.ListRow) {
-					s.renderServiceCatalogRow(p, shell, id, runtimeVisible, func() bool { return size.Get().Width < serviceCatalogDirectActionsMinWidth })
+					s.renderServiceCatalogRow(p, shell, id)
 					ui.Show(func() bool { return row.Index() < len(items.Get())-1 }, func() { ui.Divider() })
 				}).Style(style.Grow(1), style.MinHeight(0))
 				browsing.list.Key("service-list").TrackScroll(browsing.scroll)
@@ -129,7 +113,7 @@ func (s *app) serviceAction(run func()) func() {
 	}
 }
 
-func (s *app) renderServiceCatalogRow(p palette, shell *desktopShell, id string, runtimeVisible, compact func() bool) {
+func (s *app) renderServiceCatalogRow(p palette, shell *desktopShell, id string) {
 	current := func() application.Service {
 		_ = shell.changes.Get()
 		service, _ := s.serviceCatalog().service(id)
@@ -154,20 +138,7 @@ func (s *app) renderServiceCatalogRow(p palette, shell *desktopShell, id string,
 		}, func() {
 			s.renderServiceReorderActions(p, shell, id)
 		}, func() {
-			type actionState struct {
-				name, environment, reason       string
-				runtime, compact, busy, uatBusy bool
-			}
-			ui.DynamicOn(func() actionState {
-				service := current()
-				config := s.readServiceConfig(id)
-				return actionState{service.Name, s.catalogRuntimeEnvironment(), catalogRuntimeDisabledReason(config),
-					runtimeVisible() && mapBool(config, "genbuProbeEnabled", false), compact(),
-					s.busy, s.taskServicesUnit.uatWriteRunning()}
-			}, func(view actionState) {
-				s.renderServiceCatalogActions(p, id, view.name, view.environment, view.reason,
-					view.runtime, view.compact, view.busy, view.uatBusy)
-			})
+			s.renderServiceCatalogActions(p, id, current().Name, s.busy)
 		})
 	})
 }
@@ -259,10 +230,8 @@ func serviceAddFields() []formField {
 		{key: "repositoryId", label: "仓库", value: ""},
 		{key: "masterBranch", label: "主分支", value: "origin/master"},
 		{key: "enabled", label: "服务状态", value: "true", options: []string{"true", "false"}},
-		{key: "genbuServiceName", label: "Genbu 服务名"},
-		{key: "genbuProbeEnabled", label: "Genbu 探测", value: "false", options: []string{"false", "true"}},
 		{key: "developmentTool", label: "默认开发工具", value: "INTELLIJ_IDEA", options: developmentToolOptions()},
-		{key: "testTagBaselineRef", label: "测试 Tag 基线", value: "origin/release/test"},
+		{key: "testTagBaselineRef", label: "测试 Tag 基线", value: "origin/main"},
 		{key: "strategy", label: "默认模块工作区策略", value: "STANDARD_WORKTREE", options: []string{"STANDARD_WORKTREE", "INDEPENDENT_CLONE"}},
 		{key: "commitMessageTemplate", label: "提交说明模板", multiline: true},
 		{key: "bootstrapCopyRules", label: "初始化复制规则（JSON 数组）", multiline: true, value: "[]"},
@@ -279,8 +248,6 @@ func (s *app) serviceEditorFields(serviceID string, service application.Service)
 		{key: "name", label: "服务名称", value: service.Name},
 		{key: "repositoryId", label: "仓库", value: service.RepositoryID},
 		{key: "enabled", label: "服务状态", value: "true", options: []string{"true", "false"}},
-		{key: "genbuServiceName", label: "Genbu 服务名"},
-		{key: "genbuProbeEnabled", label: "Genbu 探测", value: "false", options: []string{"false", "true"}},
 		{key: "masterBranch", label: "主分支", value: service.MasterBranch},
 		{key: "testTagBaselineRef", label: "测试 Tag 基线"},
 		{key: "developmentTool", label: "默认开发工具", value: "INTELLIJ_IDEA", options: developmentToolOptions()},
@@ -293,8 +260,6 @@ func (s *app) serviceEditorFields(serviceID string, service application.Service)
 		return fields
 	}
 	setFormValue(fields, "enabled", jsonBoolString(item["enabled"], "true"))
-	setFormValue(fields, "genbuServiceName", mapString(item, "genbuServiceName"))
-	setFormValue(fields, "genbuProbeEnabled", jsonBoolString(item["genbuProbeEnabled"], "false"))
 	setFormValue(fields, "testTagBaselineRef", mapString(item, "testTagBaselineRef"))
 	setFormValue(fields, "developmentTool", firstNonEmpty(mapString(item, "developmentTool"), "INTELLIJ_IDEA"))
 	setFormValue(fields, "commitMessageTemplate", mapString(item, "commitMessageTemplate"))

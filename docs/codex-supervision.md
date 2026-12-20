@@ -2,8 +2,6 @@
 
 [返回首页](../README.md) · [English](codex-supervision.en.md)
 
-本文对应 `master` 分支。v0.0.32 不含独立监督，可按[Windows 构建说明](RELEASE.md#build-on-windows)生成便携版。
-
 独立监督默认关闭，升级保留原有开关。未选择过审查模型时，默认使用 Codex CLI（订阅）。关闭监督后不注册钩子、启动计时器、收集送审内容、调用审查模型或回送建议。
 
 ## 开启与停用

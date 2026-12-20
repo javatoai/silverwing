@@ -175,7 +175,6 @@ func (s *app) navigateFromSidebar(page string) {
 	if s.page == "settings" && !s.leaveSettingsInstructionEditor() {
 		return
 	}
-	s.initialGenbuRoute = false
 	s.markReadingInteraction()
 	if s.page != "welcome" && page != s.page {
 		s.firstRunStep = ""

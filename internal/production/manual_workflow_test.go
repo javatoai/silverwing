@@ -15,7 +15,7 @@ func (f *fixture) advanceProduction() string {
 	sha := f.feature("production/new", "production.txt", "new production\n", f.base)
 	f.run(f.seed, "tag", "-a", "2.3.43.1", "-m", "new production", sha)
 	f.run(f.seed, "push", "origin", "refs/tags/2.3.43.1")
-	f.g.versions = []string{"2.3.43.1"}
+	f.baseline("2.3.43.1")
 	return sha
 }
 
@@ -45,7 +45,6 @@ func TestProductionManualInitializationStopsAndRestoresBeforeRelease(t *testing.
 	}
 	// Restart with the same persisted initialization record and no UI state.
 	f.s = New(f.s.Paths, f.s.Config, f.git, process.NewRunner())
-	f.s.Genbu = f.g
 	stored, err := f.s.Store.Load(b.ID)
 	if err != nil || stored.MainSHA != b.MainSHA || stored.ReleaseCreatedAt != "" {
 		t.Fatalf("unversioned initialization did not restore: %v", err)
@@ -229,34 +228,6 @@ func TestProductionLegacyPendingStagesResumeOnlyTheirCurrentOperation(t *testing
 				t.Fatal("legacy current release merge was not completed")
 			}
 		})
-	}
-}
-
-func TestProductionBuildCheckRejectsConfigChangedDuringRead(t *testing.T) {
-	f := newFixture(t)
-	b := f.create()
-	one := f.feature("feature/one", "one.txt", "one\n", f.base)
-	b = f.merge(b, "feature/one", one)
-	_, p, err := f.s.InspectBatch(context.Background(), b.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.g.onVersions = func() {
-		c, e := f.s.Config.Load()
-		if e != nil {
-			t.Fatal(e)
-		}
-		c.Services[0].GenbuServiceName = "changed-during-check"
-		if e = f.s.Config.Save(c); e != nil {
-			t.Fatal(e)
-		}
-	}
-	if _, err = f.s.CheckForTag(context.Background(), b.ID, p); err == nil {
-		t.Fatal("late build check persisted a stale confirmation")
-	}
-	stored, err := f.s.Store.Load(b.ID)
-	if err != nil || stored.TagPlan != nil {
-		t.Fatalf("stale preparation entered saved batch: %v", err)
 	}
 }
 

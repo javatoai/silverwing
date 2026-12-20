@@ -20,11 +20,13 @@ func productionAssertTextColor(t *testing.T, tester *ui.Tester, text string, wan
 		t.Fatalf("missing text %q", text)
 	}
 	frame := tester.Image()
+	absDelta := func(a, b uint8) int { return max(int(a)-int(b), int(b)-int(a)) }
 	count := 0
 	for y := int(r.Y); y < int(r.Y+r.H); y++ {
 		for x := int(r.X); x < int(r.X+r.W); x++ {
 			pixel := frame.RGBAAt(x, y)
-			if pixel.R == want.R && pixel.G == want.G && pixel.B == want.B {
+			// Small glyphs can have antialiased edges on every pixel.
+			if absDelta(pixel.R, want.R) <= 22 && absDelta(pixel.G, want.G) <= 22 && absDelta(pixel.B, want.B) <= 22 {
 				count++
 			}
 		}
@@ -143,7 +145,7 @@ func TestProductionBaselineFailureInvalidatesPreparedBuildAndKeepsRetry(t *testi
 		kind string
 		err  error
 	}{
-		{"production.prepare-tag", fmt.Errorf("%w：Genbu 发现多个线上生产版本", production.ErrProductionBaselineUnavailable)},
+		{"production.prepare-tag", fmt.Errorf("%w：请在服务 Git 设置填写生产基线 Tag", production.ErrProductionBaselineUnavailable)},
 		{"production.prepare-tag", errors.New("读取远端 Git 引用失败")},
 		{"production.prepare-tag", production.ErrProductionBaselineUnavailable},
 		{"production.sync", production.ErrProductionBaselineUnavailable},

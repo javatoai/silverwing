@@ -23,8 +23,6 @@ type Tool string
 const (
 	ToolCodex  Tool = "codex"
 	ToolGit    Tool = "git"
-	ToolGenbu  Tool = "genbu"
-	ToolDragon Tool = "dragon"
 	ToolMeegle Tool = "meegle"
 	ToolLark   Tool = "lark"
 )

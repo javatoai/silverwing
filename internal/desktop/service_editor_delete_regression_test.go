@@ -68,7 +68,7 @@ func TestServiceEditorAddSecondThenDeleteFirstPreservesModuleDraft(t *testing.T)
 	state.service = map[string]any{
 		"id": "service", "repositoryId": "repo", "displayName": "Example",
 		"masterBranch": "origin/master", "testTagBaselineRef": "origin/release/test",
-		"developmentTool": "INTELLIJ_IDEA", "enabled": true, "genbuProbeEnabled": false,
+		"developmentTool": "INTELLIJ_IDEA", "enabled": true,
 	}
 	s, tester := newServiceEditorModuleDeleteTester(state)
 	if err := tester.Click("添加克隆模块"); err != nil {

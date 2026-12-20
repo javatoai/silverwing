@@ -31,9 +31,6 @@ func (s *app) localPageReadKey() string {
 }
 
 func (s *app) observePageLocalRead() {
-	if state := s.settingsUnit.state.platformConnections; state != nil && !s.platformAccountPageActive() {
-		state.leavePlatformAccountPage()
-	}
 	if s.loading || s.backend == nil || s.win == nil || s.win.IsDestroyed() {
 		return
 	}
@@ -185,10 +182,6 @@ func (s *app) ensureSettingsPageData() {
 		s.requestSettingsCLIStatus("codex", false)
 	case "cli-tools":
 		s.requestSettingsCLIStatus(s.currentSettingsCLITool(), false)
-	case platformConnectionsPage:
-		if state := s.settingsUnit.state.platformConnections; state != nil && state.read == nil {
-			s.requestPlatformConnections(true)
-		}
 	case "sw-install":
 		s.settingsUnit.state.settingsCLIBundleStatus = nil
 		s.act("cli.bundle.status", "", "", "", "", "", map[string]any{"settingsCLIBundleHome": s.snapshot.Home})

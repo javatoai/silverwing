@@ -23,7 +23,7 @@ func productionConflictBatch(b production.Batch, stage string) production.Batch 
 		Merge: &production.Merge{ID: strings.Repeat("e", 32), TargetBranch: b.ReleaseBranch, SourceSHA: strings.Repeat("d", 40), BeforeSHA: b.ReleaseSHA,
 			Branch: "sw-production/" + b.ID + "/" + strings.Repeat("e", 32), Worktree: "C:/synthetic/app home/production-worktrees/" + b.ID + "/" + strings.Repeat("e", 32),
 			Conflicts: []string{"src/main/支付服务.java", "src/test/支付服务Test.java"}}}
-	b.Intent.Preview.ProductionStatus = domain.GenbuTagProbeStatus{Build: domain.GenbuUnknown, UAT: domain.GenbuUnknown, Production: domain.GenbuUnknown}
+	b.Intent.Preview.ProductionStatus = domain.BuildStatus{Build: domain.StageUnknown, Production: domain.StageUnknown}
 	if stage == "main" {
 		b.Intent.Kind, b.Intent.Step, b.Intent.SourceBranch = "main", "main", ""
 		b.Intent.Preview.ProductionTag = "2.3.43"

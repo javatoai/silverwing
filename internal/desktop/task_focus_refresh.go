@@ -14,7 +14,7 @@ const (
 )
 
 // Focus reads share the existing cancellable, scoped jobs. Do not force any
-// remote Genbu probes, enter a hidden tab, or replace the task/editor state.
+// remote requests, enter a hidden tab, or replace the task/editor state.
 func (s *app) refreshVisibleTaskOnFocus(now time.Time) {
 	if s.backend == nil || s.loading {
 		return
@@ -35,18 +35,6 @@ func (s *app) refreshVisibleTaskOnFocus(now time.Time) {
 		if g == nil || (g.current == nil && (g.taskKey != workspaceHealthTaskKey(t) || now.Sub(g.lastRead) >= taskFocusReadInterval)) {
 			s.requestWorkspaceGitStatus(true)
 		}
-	case taskTagTab:
-		identity := s.taskTagGenbuIdentity()
-		if identity == "" {
-			return
-		}
-		state := s.ensureTagGenbuAutoProbeState()
-		if active := state.current; active != nil && active.identity == identity &&
-			(active.request != nil || now.Sub(active.lastHistoryRead) < taskFocusReadInterval) {
-			return
-		}
-		state.refreshPending = true
-		s.observeTagGenbuAutoProbe()
 	}
 }
 

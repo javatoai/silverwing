@@ -2,6 +2,8 @@ package desktop
 
 import (
 	"context"
+	"silverwing-go/internal/asyncjob"
+	"time"
 
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/platform"
@@ -19,7 +21,7 @@ func (s *app) checkFirstRunCLI() {
 	if s.page != firstRunPage || (previous != nil && previous.installing) {
 		return
 	}
-	lease := s.beginPlatformRequest(false)
+	lease := s.beginInstallerRequest(false)
 	if lease == nil {
 		return
 	}
@@ -29,7 +31,7 @@ func (s *app) checkFirstRunCLI() {
 	}
 	s.settingsUnit.state.firstRunCLI = state
 	backend := s.backend
-	s.runPlatformRequest(lease, func(ctx context.Context) (application.ActionResult, error) {
+	s.runInstallerRequest(lease, func(ctx context.Context) (application.ActionResult, error) {
 		return backend.Dispatch(ctx, application.Action{Kind: "cli.bundle.status", Payload: map[string]any{"artifact": "cli"}})
 	}, state.finishCheck)
 }
@@ -70,7 +72,7 @@ func (s *app) installFirstRunCLI(expected string) {
 	if state == nil {
 		return
 	}
-	lease := s.beginPlatformRequest(true)
+	lease := s.beginInstallerRequest(true)
 	if lease == nil {
 		return
 	}
@@ -80,7 +82,7 @@ func (s *app) installFirstRunCLI(expected string) {
 		action.Payload["expectedReplacement"] = expected
 	}
 	backend := s.backend
-	s.runPlatformRequest(lease, func(ctx context.Context) (application.ActionResult, error) {
+	s.runInstallerRequest(lease, func(ctx context.Context) (application.ActionResult, error) {
 		return backend.Dispatch(ctx, action)
 	}, func(result application.ActionResult, err error) {
 		s.finishFirstRunCLIInstall(state, result, err)
@@ -113,4 +115,36 @@ func (s *app) finishFirstRunCLIInstall(state *firstRunCLIState, result applicati
 	if installed.Status != nil {
 		state.external = installed.Status.ExternalCLIPath
 	}
+}
+
+func (s *app) beginInstallerRequest(write bool) *asyncjob.Lease {
+	if s.backend == nil || s.win == nil || s.win.IsDestroyed() {
+		return nil
+	}
+	lease, _ := s.settingsUnit.state.installerJobs.Begin(context.Background(), asyncjob.Options{CancelOnClose: !write})
+	return lease
+}
+func (s *app) runInstallerRequest(lease *asyncjob.Lease, run func(context.Context) (application.ActionResult, error), finish func(application.ActionResult, error)) {
+	win, jobs := s.win, &s.settingsUnit.state.installerJobs
+	s.refreshDesktop()
+	go func() {
+		ctx, cancel := context.WithTimeout(lease.Context(), 30*time.Second)
+		result, err := run(ctx)
+		cancel()
+		if lease.Context().Err() == nil {
+			jobs.Post(func(callback func()) bool {
+				if win.IsDestroyed() {
+					return false
+				}
+				s.postDesktop(win, callback)
+				return true
+			}, func() {
+				if s.win == win && !win.IsDestroyed() {
+					finish(result, err)
+				}
+			})
+		}
+		lease.Cancel()
+		lease.Complete(nil)
+	}()
 }

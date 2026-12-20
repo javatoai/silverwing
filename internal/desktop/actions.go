@@ -195,7 +195,7 @@ func actionLabel(kind string) string {
 }
 
 func tagStatusAction(kind string) bool {
-	return kind == "tag.status" || kind == "tag.genbu.refresh"
+	return kind == "tag.status"
 }
 
 func resultText(result application.ActionResult) string {

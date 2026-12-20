@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"context"
 	"time"
 
 	"silverwing-go/internal/application"
@@ -18,13 +17,13 @@ func (s *app) productionWaitingToStart(v *productionView, b *production.Batch) b
 	return !v.ReleaseStarted && v.Preview == nil
 }
 
-func (s *app) productionGenbuProbeDisabled(serviceID string) bool {
+func (s *app) productionServiceDisabled(serviceID string) bool {
 	service := s.readServiceConfig(serviceID)
-	return service != nil && !mapBool(service, "genbuProbeEnabled", false)
+	return service != nil && !mapBool(service, "enabled", true)
 }
 
 func (s *app) productionServiceConfigured(v *productionView) bool {
-	if v == nil || v.Selection.ServiceID == "" || s.productionGenbuProbeDisabled(v.Selection.ServiceID) {
+	if v == nil || v.Selection.ServiceID == "" || s.productionServiceDisabled(v.Selection.ServiceID) {
 		return false
 	}
 	for _, choice := range s.ensureProduction().choices {
@@ -55,7 +54,7 @@ func (s *app) inspectProductionOnSelection(v *productionView) {
 	s.productionRequestFor(v, application.Action{Kind: "production.list"}, "enter")
 }
 
-func (s *app) finishProductionEntryRead(state *productionUIState, v *productionView, worker *productionWorker, revision uint64, report production.Report, err error, optionalCtx context.Context) {
+func (s *app) finishProductionEntryRead(state *productionUIState, v *productionView, worker *productionWorker, revision uint64, report production.Report, err error) {
 	if v.request == worker {
 		v.Busy, v.request = false, nil
 	}
@@ -66,7 +65,7 @@ func (s *app) finishProductionEntryRead(state *productionUIState, v *productionV
 	if s.page != "production" || !s.productionAvailable() {
 		return
 	}
-	if optionalCtx.Err() != nil || worker.identity.Home != s.snapshot.Home || worker.identity.ConfigScope != s.currentProductionScope() || revision != state.batchRevision {
+	if worker.identity.Home != s.snapshot.Home || worker.identity.ConfigScope != s.currentProductionScope() || revision != state.batchRevision {
 		s.inspectProductionOnSelection(s.productionView())
 		return
 	}
@@ -105,7 +104,7 @@ func (s *app) applyProductionEntry(v *productionView) {
 		v.resetProductionRelease()
 		v.BatchID = b.ID
 	}
-	if s.productionGenbuProbeDisabled(v.Selection.ServiceID) {
+	if s.productionServiceDisabled(v.Selection.ServiceID) {
 		return
 	}
 	if !s.maybePromptOldProductionRelease(v, *b) {
@@ -153,15 +152,5 @@ func (state *productionUIState) detachEndedProductionBatches() {
 			continue
 		}
 		v.resetProductionRelease()
-		state.stopProductionProbe(b.ID)
-	}
-}
-
-func (state *productionUIState) stopProductionProbe(id string) {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if timer := state.timers[id]; timer != nil {
-		timer.Stop()
-		delete(state.timers, id)
 	}
 }

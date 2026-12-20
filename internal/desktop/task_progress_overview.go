@@ -432,7 +432,6 @@ func (v *progressDashboard) openRecord(card *dashboardCard, id string) {
 	} else {
 		s.taskIndexBrowsingFor(t.archived).revealTaskKey = taskNavigationKey(t)
 	}
-	s.initialGenbuRoute = false
 	s.taskTabExplicit = true
 	s.progressBrowsing.revealScope, s.progressBrowsing.revealID = s.progressScope(), id
 	s.activateTaskContentTab(taskProgressTab)

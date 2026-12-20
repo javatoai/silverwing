@@ -75,22 +75,6 @@ sw task progress --help
 
 Silverwing 将已确认、能归属到任务的操作写入 `delivery`。工作区添加记录分支和基线，测试和生产 Tag 记录推送与提交号。在生产页可查看待补记的批次和原因。修复任务清单后，选择原批次补记进展。生产 Tag 仍须匹配实际合入且归属明确的功能分支。
 
-桌面任务内执行 UAT 发布或青龙提测时，会记录已确认的提交回执。用独立 `genbu` 或 `dragon` 操作后，可在对应任务目录执行以下命令。也可以通过 `--task` 指定任务目录名。
-
-UAT 补记前，运行 `sw tag history --task <任务目录名>`，按服务和已推送的 Tag 找到对应的「操作 ID」。不要填批次号或发布单号。
-
-```text
-sw task progress delivery uat --operation <本任务已推送的Tag操作ID> --json
-sw task progress delivery uat --operation <本任务已推送的Tag操作ID> --ready --json
-sw task progress delivery dragon --approval <青龙审批单ID> --json
-```
-
-UAT 命令以任务的 Tag 操作 ID 找到服务和精确 Tag，向 Genbu 核对版本记录及 UAT 流水线的执行状态和时间。`--ready` 还会核对目标 Group、计划副本数与实际就绪的 Pod。可用 `sw tag status --help` 核对 Git 远端查询的参数。
-
-青龙命令从 Silverwing 当前共享账号的提测列表读取审批单，核对所属需求、应用及创建时间。同一需求和应用匹配多个任务时，只有持有原提测回执的任务可以补记。首次核验后，本机保存审批归属摘要，避免同一审批被记到其他任务。连续核对相同状态只记一次，审批退回后再进入相同状态会保留新的记录。
-
-两条补记命令只读取平台并更新本机记录。状态仍未知时先查证，保存进展失败时仅重试补记。
-
 首次写入时在任务根目录创建小写的 `process.json`，与 `silverwing.json` 同级。桌面端、CLI 和自动交付记录共用这一份本机文件，不参与资料 Git 同步。「任务文件」可只读查看原文。「任务资料」不再提供进展预览。`sw task progress export` 将 Markdown 输出到终端，无需额外维护文件。
 
 升级后打开桌面端，会按记录 ID 合并本任务原有的正式资料和 `.workspace/materials/docs` 下的旧进展文件。回读核对成功后，原本机文件和确认未跟踪的旧资料文件移入本机迁移备份。已跟踪的资料文件保留原位。遇到文件损坏、归属不明或记录冲突时，保留原文件并提示。

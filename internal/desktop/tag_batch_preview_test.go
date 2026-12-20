@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"silverwing-go/internal/application"
-	"silverwing-go/internal/domain"
 )
 
 func TestTagBatchPreviewConflictRetryAndReselect(t *testing.T) {
@@ -75,21 +74,20 @@ func TestTagBatchPreviewDistinguishesDefaultModules(t *testing.T) {
 	}
 }
 
-func TestTagBatchPreviewRechecksOnlyFailedModuleWithANewPlan(t *testing.T) {
+func TestTagBatchPreviewRechecksPublishedModuleWithANewPlan(t *testing.T) {
 	s, _, _ := tagBuildSelectionFixture(t, 720, false)
 	s.releaseUnit.state.tagBuild = nil
 	config, err := json.Marshal(map[string]any{
-		"taskRoot": s.configString("taskRoot"), "tagEnabled": true, "optionalCLIs": map[string]bool{"genbu": true},
+		"taskRoot": s.configString("taskRoot"), "tagEnabled": true,
 		"services": []map[string]any{{
 			"id": "service", "displayName": "Service", "enabled": true, "repositoryId": "repo",
-			"masterBranch": "origin/main", "testTagBaselineRef": "origin/uat", "genbuProbeEnabled": true, "genbuServiceName": "alias",
+			"masterBranch": "origin/main", "testTagBaselineRef": "origin/staging",
 		}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.snapshot.ConfigJSON, s.settingsUnit.state.configJSON = string(config), string(config)
-	seedPlatformConnectionsForDesktopTest(s, true, false)
 	win := newTagDesktopTestWindow()
 	s.ensureTagDesktopJobs().window = win
 	backend := &tagPreviewTestBackend{tagLayoutCaptureBackend: &tagLayoutCaptureBackend{actions: make(chan application.Action, 1)}}
@@ -102,30 +100,15 @@ func TestTagBatchPreviewRechecksOnlyFailedModuleWithANewPlan(t *testing.T) {
 	s.backend = backend
 	history := s.ensureTagHistoryView()
 	record := application.TagRecord{TaskID: "task", ID: "original", ServiceID: "service", ModuleID: "job", State: "SUCCESS",
-		Tag: "1.2.3.beta-1", PreflightID: "consumed", GenbuStatus: domain.GenbuTagProbeStatus{ProbeService: "alias", Build: domain.GenbuFailed}}
+		Tag: "1.2.3.beta-1", PreflightID: "consumed"}
 	s.snapshot.TagHistory = []application.TagRecord{record}
-	s.snapshot.TagHistory[0].GenbuStatus.Build = domain.GenbuSuccess
-	s.recheckFailedTag(history, record)
+	s.snapshot.TagHistory[0].Tag = "changed"
+	s.recheckPublishedTag(history, record)
 	if s.releaseUnit.state.tagBuild != nil {
-		t.Fatal("stale failure opened a new plan")
+		t.Fatal("stale Tag opened a new plan")
 	}
 	s.snapshot.TagHistory[0] = record
-	for _, key := range []string{tagGenbuErrorKey(record.ID), tagGenbuTaskErrorKey(record.TaskID)} {
-		message := "timeout"
-		s.inputs[key] = &message
-		s.recheckFailedTag(history, record)
-		if s.releaseUnit.state.tagBuild != nil || s.tagFailedBuildConfirmed(record) {
-			t.Fatal("failed refresh still offered a new tag")
-		}
-		delete(s.inputs, key)
-	}
-	s.snapshot.TagHistory[0].GenbuStatus.ProbeService = "old"
-	s.recheckFailedTag(history, record)
-	if s.releaseUnit.state.tagBuild != nil {
-		t.Fatal("old service mapping authorized a new plan")
-	}
-	s.snapshot.TagHistory[0] = record
-	s.recheckFailedTag(history, record)
+	s.recheckPublishedTag(history, record)
 	state := s.releaseUnit.state.tagBuild
 	if state == nil {
 		t.Fatal("missing recheck dialog")
@@ -134,16 +117,21 @@ func TestTagBatchPreviewRechecksOnlyFailedModuleWithANewPlan(t *testing.T) {
 	if state.Preview == nil || state.Preview.ID != "approved" || !state.Preview.Ready || len(backend.actions) != 0 {
 		t.Fatalf("expected a review before pushing: %+v", state)
 	}
-	for _, status := range []domain.GenbuTagProbeStatus{
-		{ProbeService: "alias", Build: domain.GenbuSuccess},
-		{ProbeService: "alias", Build: domain.GenbuFailed, NotFound: true},
-		{ProbeService: "old", Build: domain.GenbuFailed},
-	} {
-		s.snapshot.TagHistory[0].GenbuStatus = status
+	for _, change := range []string{"tag", "state", "preflight"} {
+		current := record
+		switch change {
+		case "tag":
+			current.Tag = "changed"
+		case "state":
+			current.State = "FAILED"
+		case "preflight":
+			current.PreflightID = "another"
+		}
+		s.snapshot.TagHistory[0] = current
 		state.Error = ""
 		s.submitTagBuildBatch()
-		if state.Error != "原 Tag 的构建失败状态已变化，请核对最新结果。" || len(backend.actions) != 0 || !state.Open {
-			t.Fatalf("stale failure accepted at confirmation: %+v, %+v", status, state)
+		if state.Error != "原 Tag 的推送记录已变化，请核对最新结果。" || len(backend.actions) != 0 || !state.Open {
+			t.Fatalf("stale %s accepted: %+v", change, state)
 		}
 	}
 	tagDesktopClose(t, s, win)

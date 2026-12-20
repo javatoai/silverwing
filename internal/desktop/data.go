@@ -56,17 +56,12 @@ type app struct {
 	taskListLayout             taskListPaneLayout
 	shell                      *desktopShell
 	taskTabExplicit            bool
-	initialGenbuRoute          bool
 	mermaidInitializer         *mermaidInitializer
 	taskUnit                   taskController
 	taskFilesUnit              taskFilesController
 	progressTab                *taskProgressPage
 	progressOverview           *progressDashboard
 	progressBrowsing           progressDashboardState
-	taskServicesUnit           taskServicesController
-	genbuBuildLog              *genbuBuildLogDialogState
-	genbuApprovals             *genbuApprovalsDialogState
-	genbuReadRevision          *ui.Signal[uint64]
 	taskTerminalUnit           taskTerminalController
 	materialsUnit              materialsController
 	materialsOnly              bool
@@ -128,8 +123,8 @@ const (
 	taskProgressTab            = 9
 )
 
-// Index 3 was the task instructions tab. Keep the remaining --tab IDs stable.
-var tabs = []string{0: "任务分支", 1: "任务资料", 2: "需求详情", taskTagTab: "Tag", taskFilesTab: "任务文件", taskServicesTab: "服务信息", taskTerminalTab: "终端", taskProjectInstructionsTab: "项目资料", taskProgressTab: "任务进展"}
+// Indices 3 and 6 are retired. Keep the remaining --tab IDs stable.
+var tabs = []string{0: "任务分支", 1: "任务资料", 2: "需求详情", taskTagTab: "Tag", taskFilesTab: "任务文件", taskTerminalTab: "终端", taskProjectInstructionsTab: "项目资料", taskProgressTab: "任务进展"}
 
 func newApp(backend application.Backend, opts Options) *app {
 	s := &app{
@@ -150,7 +145,6 @@ func newApp(backend application.Backend, opts Options) *app {
 		dark:                opts.Dark,
 		tab:                 opts.Tab,
 		taskTabExplicit:     availableTaskContentTab(opts.Tab) && (opts.TabExplicit || opts.Tab != 0),
-		initialGenbuRoute:   opts.Page == "production" || opts.Tab == taskServicesTab && (opts.Page == "tasks" || opts.Page == "archive"),
 		desktopPreferences:  &desktopPreferencesState{enabled: opts.CapturePath == ""},
 		listWidth:           240,
 		inputs:              make(map[string]*string),
@@ -194,7 +188,6 @@ func (s *app) applySnapshot(snapshot application.Snapshot) {
 	}
 	s.syncSettingsConfigInputs(s.settingsUnit.state.configJSON, snapshot.ConfigJSON)
 	s.settingsUnit.state.configJSON = snapshot.ConfigJSON
-	s.syncPlatformConnections(previousConfigJSON)
 	s.observeOptionalCLIs()
 	refreshWorkspaceGit := s.reconcileWorkspaceGitDisplayCache()
 	s.observeServiceRepositoryChoiceScope()

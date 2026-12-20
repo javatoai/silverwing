@@ -11,9 +11,7 @@ import (
 
 func (a *App) delivery(config domain.AppConfig) *delivery.Service {
 	tasks := a.taskService(config)
-	service := delivery.NewServiceWithTasks(a.Paths, a.Config, a.Manifests, a.git(config), a.Runner, tasks, func(ctx context.Context) (delivery.TagGenbu, error) {
-		return a.genbuClient(ctx)
-	})
+	service := delivery.NewServiceWithTasks(a.Paths, a.Config, a.Manifests, a.git(config), a.Runner, tasks)
 	service.OnTagPushed = a.rememberTestTag
 	preparation := tasks.MaterialsPreparation
 	service.SetPreparationAPI(delivery.PreparationAPI{
@@ -42,11 +40,6 @@ func (a *App) delivery(config domain.AppConfig) *delivery.Service {
 // ExecuteDelivery preserves the source CLI's report JSON. Desktop presentation
 // adapts the same reports into compact rows after this shared operation returns.
 func (a *App) ExecuteDelivery(ctx context.Context, kind string, payload map[string]any) (any, error) {
-	if kind == "tag.status" {
-		if err := a.RequireOptionalCLI(ctx, "genbu"); err != nil {
-			return nil, err
-		}
-	}
 	config, err := a.Config.Load()
 	if err != nil {
 		return nil, err
@@ -56,13 +49,6 @@ func (a *App) ExecuteDelivery(ctx context.Context, kind string, payload map[stri
 func (a *App) deliveryAction(ctx context.Context, action Action) (ActionResult, error) {
 	if tagHistoryAction(action.Kind) {
 		return a.tagHistoryAction(ctx, action)
-	}
-	if action.Kind == "tag.genbu.refresh" {
-		force := true
-		if _, exists := action.Payload["force"]; exists {
-			force = boolPayload(action, "force")
-		}
-		return a.refreshTagGenbuForAction(ctx, force, action)
 	}
 	if _, scopedRequest := action.Payload["tagHistoryTaskPath"]; scopedRequest {
 		config, err := a.Config.Load()
@@ -101,7 +87,7 @@ func (a *App) deliveryAction(ctx context.Context, action Action) (ActionResult, 
 		if report, ok := data.(delivery.TagOperationReport); ok {
 			result.Data = tagRecord(action.TaskID, report)
 		}
-		result.Message = "Genbu 状态已读取"
+		result.Message = "Tag 记录已读取"
 	} else if action.Kind == "tag.target.update" {
 		result.Message = "测试目标分支已保存"
 	}
@@ -109,50 +95,6 @@ func (a *App) deliveryAction(ctx context.Context, action Action) (ActionResult, 
 }
 
 // Manual refresh forces a probe; the visible-page timer respects probe TTL.
-func (a *App) refreshTagGenbu(ctx context.Context, force bool) (ActionResult, error) {
-	return a.refreshTagGenbuForAction(ctx, force, Action{Kind: "tag.genbu.refresh"})
-}
-
-func (a *App) refreshTagGenbuForAction(ctx context.Context, force bool, action Action) (ActionResult, error) {
-	if err := a.RequireOptionalCLI(ctx, "genbu"); err != nil {
-		return ActionResult{}, err
-	}
-	config, err := a.Config.Load()
-	if err != nil {
-		return ActionResult{}, err
-	}
-	if config.TaskRoot == nil || *config.TaskRoot == "" {
-		return ActionResult{Message: "Genbu 状态已刷新", Data: []TagRecord{}}, nil
-	}
-	_, scopedTasks, err := a.tagHistoryActionScope(config, action)
-	if err != nil {
-		return ActionResult{}, err
-	}
-	tasks := scopedTasks
-	service := a.delivery(config)
-	if _, err := service.Probe(ctx, config, tasks, force); err != nil {
-		return ActionResult{}, err
-	}
-	probeEnabled := false
-	for _, service := range config.ServiceCatalog() {
-		probeEnabled = probeEnabled || service.GenbuProbeEnabled
-	}
-	items := make([]TagRecord, 0)
-	for _, task := range tasks {
-		taskID := task.TaskDirectoryName
-		reports, err := service.History(ctx, taskID)
-		if err != nil {
-			return ActionResult{}, err
-		}
-		items = append(items, tagRecords(taskID, reports)...)
-	}
-	message := "Genbu 状态已刷新"
-	if !probeEnabled {
-		message = "尚未启用 Genbu 状态探测"
-	}
-	return ActionResult{Message: message, Data: items}, nil
-}
-
 func tagRecords(taskID string, reports []delivery.TagOperationReport) []TagRecord {
 	items := make([]TagRecord, 0, len(reports))
 	for _, report := range reports {
@@ -170,6 +112,6 @@ func tagRecord(taskID string, report delivery.TagOperationReport) TagRecord {
 		SourceSHA: value(o.SourceSHA), TargetSHA: value(o.TargetSHA),
 		Tag: value(o.Tag), State: string(o.State), RetryKind: string(report.RetryKind), Updated: o.UpdatedAt,
 		Detail: value(o.Message), ConflictSummary: report.ConflictSummary(), ConflictFiles: append([]string{}, o.ConflictFiles...), Guidance: value(report.Guidance),
-		GenbuStatus: o.GenbuStatus, Conflict: o.Conflict, BlockedBy: o.BlockedBy, PreflightID: o.PreflightID, PreflightWorktree: o.PreflightWorktree,
+		BuildStatus: o.BuildStatus, Conflict: o.Conflict, BlockedBy: o.BlockedBy, PreflightID: o.PreflightID, PreflightWorktree: o.PreflightWorktree,
 	}
 }

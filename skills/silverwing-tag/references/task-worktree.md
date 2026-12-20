@@ -22,7 +22,7 @@ sw task progress search --id "<记录ID>" --json
 
 按 ID 查询会显示单条全文。查到 `superseded_by` 时，沿该 ID 核对最新版本。审计历史才用 `--include-superseded` 或 `sw task progress show --full --json`。引用结论前核对任务、时间、来源和用户最新确认。
 
-Silverwing 对自己确认的操作生成交付记录。独立的 `genbu` 和 `dragon` 执行结果不会自动写回本任务，核实后按需追加事实和回执链接。先查 `--type delivery`，已经记录的工作区添加、测试或生产 Tag 推送、UAT 发布提交和青龙回执无需手工重复追加。提交成功后仍要另查实际版本、就绪情况或审批结果。只读查询、预检和无法定位任务的操作不会写进展。
+用 `sw task progress search --type delivery` 查看已记录的工作区添加和 Tag 推送。已记录的事实无需重复追加。
 
 只用 CLI 维护进展。关键变化发生时更新有变化的字段，不重复记流水账。区分已核实事实与待确认判断。保留原文，按用户明确要求脱敏。群聊只记相关结论。以下命令按实际事件选用，示例不代表任务事实。
 
@@ -30,7 +30,7 @@ Silverwing 对自己确认的操作生成交付记录。独立的 `genbu` 和 `d
 
 ```powershell
 sw task progress update --if-revision "<读取到的版本>" --stage "开发" --summary "已确认参数范围" --next "补充边界测试"
-sw task progress log --text "已复现空值异常" --source "UAT 日志、时间范围和请求标识"
+sw task progress log --text "已复现空值异常" --source "服务日志、时间范围和请求标识"
 sw task progress plan add --title "补充边界测试" --text "覆盖空值和重复请求" --json
 sw task progress plan list --json
 sw task progress plan done --id "<计划ID>" --detail "已补单测"
@@ -40,7 +40,7 @@ sw task progress discussion add --speaker "<发言人>" --time "<消息时间>" 
 sw task progress blocker add --title "缺少联调数据" --text "等待可用的联调数据" --json
 sw task progress blocker list --json
 sw task progress blocker resolve --id "<卡点ID>" --detail "已收到联调样例"
-sw task progress verify add --result "通过" --detail "单元测试通过，未做 UAT 实测"
+sw task progress verify add --result "通过" --detail "单元测试通过，未做集成测试"
 sw task progress correct --id "<当前记录ID>" --text "修正后的完整口径" --source "最新确认依据"
 ```
 

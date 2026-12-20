@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 940" role="img" aria-labelledby="title desc">
   <title id="title">Silverwing Go 与 MyGO 技术架构</title>
-  <desc id="desc">MyGO 桌面界面在同一进程中通过 Snapshot 和 Dispatch 调用 application，再连接 domain 及工作区、资料、编辑器、媒体、交付和集成模块。storage 管理 home 配置和任务 manifest。executable 与 process 适配 Git、Codex、Meegle 和飞书 CLI。Genbu 和 Dragon 使用内置客户端。</desc>
+  <desc id="desc">MyGO 桌面界面在同一进程中通过 Snapshot 和 Dispatch 调用 application，再连接 domain 及工作区、资料、编辑器、媒体、交付和集成模块。storage 管理 home 配置和任务 manifest。executable 与 process 适配 Git、Codex、Meegle 和飞书 CLI。</desc>
   <defs>
     <marker id="arrow" markerWidth="12" markerHeight="12" refX="9" refY="6" orient="auto"><path d="M1 1 L10 6 L1 11 Z" fill="#547A9D"/></marker>
     <marker id="arrow-cyan" markerWidth="12" markerHeight="12" refX="9" refY="6" orient="auto"><path d="M1 1 L10 6 L1 11 Z" fill="#138A9B"/></marker>
@@ -106,5 +106,5 @@
   <text x="1075" y="790" text-anchor="middle" fill="#76561B" font-size="23" font-weight="600" font-family="Segoe UI, Microsoft YaHei, sans-serif">飞书</text>
 
   <rect x="60" y="840" width="1280" height="66" rx="18" fill="#E8EFF6"/>
-  <text x="91" y="882" fill="#405D77" font-size="23" font-weight="600" font-family="Segoe UI, Microsoft YaHei, sans-serif">主界面和业务层在同一进程中工作。Genbu 和 Dragon 由内置客户端连接。</text>
+  <text x="91" y="882" fill="#405D77" font-size="23" font-weight="600" font-family="Segoe UI, Microsoft YaHei, sans-serif">主界面和业务层在同一进程中工作。</text>
 </svg>

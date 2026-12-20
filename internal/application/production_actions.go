@@ -5,18 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 
-	"silverwing-go/internal/domain"
 	"silverwing-go/internal/production"
 	"silverwing-go/internal/productionbuild"
 	"silverwing-go/internal/workspace"
 )
-
-func (a *App) genbuClient(ctx context.Context) (production.NativeGenbu, error) {
-	check, err := a.platformAdmission(ctx, "genbu")
-	return production.NativeGenbu{Client: a.embeddedGenbu, Require: check, Identity: func(ctx context.Context, _ domain.AppConfig) (string, error) {
-		return a.embeddedAccountIdentity(ctx, "genbu")
-	}}, err
-}
 
 func (a *App) productionService() (*production.Service, error) {
 	c, err := a.Config.Load()
@@ -36,13 +28,6 @@ func (a *App) productionAction(ctx context.Context, action Action) (ActionResult
 	}
 	if action.Kind == "production.prepare-tag" || action.Kind == "production.publish" {
 		return a.productionTagAction(ctx, action)
-	}
-	client, err := a.genbuClient(ctx)
-	if err != nil {
-		return ActionResult{}, err
-	}
-	if action.Kind == "production.build-log" {
-		return a.productionBuildLogAction(ctx, action, client)
 	}
 	if action.Kind == "production.clear-history" {
 		return a.productionClearHistory(ctx, action)
@@ -76,7 +61,6 @@ func (a *App) productionAction(ctx context.Context, action Action) (ActionResult
 	if err != nil {
 		return ActionResult{}, err
 	}
-	s.Genbu = client
 	if action.Kind == "production.diff-files" || action.Kind == "production.diff-preview" {
 		// Diff reads only need the confirmed target, never build/release status.
 		// Read older preview envelopes without decoding their unrelated enums.
@@ -194,32 +178,6 @@ func (a *App) productionAction(ctx context.Context, action Action) (ActionResult
 		batch, err = s.AbortMerge(ctx, id, request.Target, request.Merge)
 	case "production.refresh-build":
 		batch, err = s.RefreshBuild(ctx, id)
-	case "production.rebuild-tag":
-		if !confirmed {
-			return ActionResult{}, errors.New("请先确认要重新构建的生产 Tag")
-		}
-		var request struct {
-			Target    production.Target `json:"target"`
-			Tag       string            `json:"tag"`
-			TagCommit string            `json:"tagCommit"`
-			TagObject string            `json:"tagObject"`
-		}
-		if err := decodePayload(action.Payload, &request); err != nil {
-			return ActionResult{}, err
-		}
-		if action.ServiceID == "" || action.ServiceID != request.Target.ServiceID {
-			return ActionResult{}, errors.New("生产服务已变化，请重新确认要构建的 Tag")
-		}
-		batch, err := s.RebuildTag(ctx, id, request.Target, request.Tag, request.TagCommit, request.TagObject)
-		if err != nil && batch.ID != "" {
-			// A failed receipt can still have a saved pending state. Reload the
-			// record so a save failure never publishes an unpersisted status.
-			batch, _ = s.Store.Load(batch.ID)
-		}
-		if batch.ID != "" && batch.Target == request.Target {
-			report.Batch = &batch
-		}
-		return ActionResult{Message: "已提交重新构建", Data: report}, err
 	case "production.reconcile-ended":
 		batch, err = s.ReconcileEnded(ctx, id)
 	case "production.open-ide":

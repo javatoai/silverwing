@@ -1,7 +1,5 @@
 package desktop
 
-import "silverwing-go/internal/application"
-
 type sidebarNavigationItem struct{ page, name, image string }
 
 func (s *app) showsTagNavigation() bool {
@@ -9,7 +7,7 @@ func (s *app) showsTagNavigation() bool {
 }
 
 func (s *app) productionAvailable() bool {
-	return s.configBool("tagEnabled", true) && application.OptionalCLIFeatureGenbu.Available(s.integrationReady)
+	return s.configBool("tagEnabled", true)
 }
 
 func (s *app) sidebarNavigationItems() []sidebarNavigationItem {
@@ -39,7 +37,7 @@ func (s *app) reconcileSidebarNavigation() {
 	if s.loading {
 		return
 	}
-	if s.page == "production" && !s.productionAvailable() && !s.initialGenbuRouteWaiting() {
+	if s.page == "production" && !s.productionAvailable() {
 		s.page = "tasks"
 	}
 	if s.page == "tags" {

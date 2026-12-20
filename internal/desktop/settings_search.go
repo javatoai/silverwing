@@ -47,9 +47,6 @@ var settingsSearchEntries = []settingsSearchEntry{
 	{"cli-lark", "Lark CLI 可执行文件", "larkExecutablePath 命令路径 飞书机器人"},
 	{"cli-lark", "Lark CLI 状态", "飞书 机器人 身份"},
 	{"cli-lark", "启用 Lark CLI", "可选 CLI 飞书 开关"},
-	{platformConnectionsPage, "共用平台账号", platformSettingsSection + " Genbu 设置 平台连接 平台链接 平台账号 密码 登录"},
-	{platformConnectionsPage, "Genbu 连接", "genbu 玄武 启用 构建 发布 登录 状态 CLI 可执行文件 命令路径 genbuExecutablePath"},
-	{platformConnectionsPage, "Dragon 连接", "dragon 青龙 启用 提测审批 登录 状态 CLI 可执行文件 命令路径 dragonExecutablePath"},
 	{"basic", "界面主题", "外观 浅色 经典白色 深色 系统 theme"}, {"basic", "折叠工作空间导航", "最左侧 图标 宽度"},
 	{"tool-visibility", "侧边栏展示", "导航 需求 生产发布 服务 Codex 代理启动 入口"},
 	{"tool-visibility", "研发工具", "快捷工具 JSON 日期时间 时间戳 文本对比 diff 杀端口 端口占用 Base64 二维码 文字计数"},
@@ -84,12 +81,8 @@ func settingsSearch(query string) []settingsSearchEntry {
 	titleQuery := strings.Join(words, " ")
 	for _, entry := range settingsSearchEntries {
 		text := entry.title + " " + entry.aliases
-		// Genbu and Dragon share a settings page. Its legacy name belongs
-		// to the common-account entry, not to each platform's CLI aliases.
-		if entry.page != platformConnectionsPage {
-			section, _ := settingsSectionForPage(entry.page)
-			text = section.name + " " + text
-		}
+		section, _ := settingsSectionForPage(entry.page)
+		text = section.name + " " + text
 		text = strings.ToLower(text)
 		compact := strings.ReplaceAll(text, " ", "")
 		matches := true

@@ -13,7 +13,6 @@ import (
 
 func TestProductionActionsRequireConfirmationAndKeepTaskTagHistorySeparate(t *testing.T) {
 	a, _, _ := tagJobManagerFixture(t, "synthetic")
-	useVerifiedGenbuFixture(t, a)
 	result, err := a.Dispatch(context.Background(), Action{Kind: "production.list"})
 	if err != nil {
 		t.Fatal(err)
@@ -22,7 +21,7 @@ func TestProductionActionsRequireConfirmationAndKeepTaskTagHistorySeparate(t *te
 	if !ok || len(report.Batches) != 0 {
 		t.Fatalf("unexpected independent history: %#v", result.Data)
 	}
-	for _, kind := range []string{"production.create", "production.reuse-release", "production.merge", "production.merge-main", "production.merge-release", "production.publish", "production.resume", "production.abort-merge", "production.end", "production.delete", "production.accept-remote", "production.rebase-pending", "production.reprepare-tag", "production.rebuild-tag"} {
+	for _, kind := range []string{"production.create", "production.reuse-release", "production.merge", "production.merge-main", "production.merge-release", "production.publish", "production.resume", "production.abort-merge", "production.end", "production.delete", "production.accept-remote", "production.rebase-pending", "production.reprepare-tag"} {
 		_, err := a.Dispatch(context.Background(), Action{Kind: kind})
 		if err == nil || !strings.Contains(err.Error(), "确认") {
 			t.Fatalf("%s bypassed confirmation: %v", kind, err)
@@ -32,7 +31,6 @@ func TestProductionActionsRequireConfirmationAndKeepTaskTagHistorySeparate(t *te
 
 func TestProductionPreparationDecodesPartialPreviewAndRejectsRemovedService(t *testing.T) {
 	a, _, _ := tagJobManagerFixture(t, "synthetic")
-	useVerifiedGenbuFixture(t, a)
 	b := production.Batch{ID: strings.Repeat("a", 32), Version: "1.0.2", ReleaseBranch: "release/1.0.2",
 		Target: production.Target{Selection: production.Selection{GroupID: "default", ServiceID: "removed-service"},
 			CommonDirectory: filepath.Join(a.Paths.Home, "synthetic.git")}}
@@ -64,7 +62,6 @@ func TestProductionPreparationDecodesPartialPreviewAndRejectsRemovedService(t *t
 
 func TestProductionTypedTagOperationsHonorAdmissionAndConfirmation(t *testing.T) {
 	a, _, _ := tagJobManagerFixture(t, "synthetic")
-	useVerifiedGenbuFixture(t, a)
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := a.PrepareProductionTag(canceled, productionbuild.PrepareRequest{}); err != context.Canceled {

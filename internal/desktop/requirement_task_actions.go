@@ -154,7 +154,6 @@ func (s *app) openRequirementTask(index int) {
 	if target.archived {
 		s.page = "archive"
 	}
-	s.initialGenbuRoute = false
 	s.revealTaskInIndex(target)
 	s.refreshRequirementDesktop()
 }

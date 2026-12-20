@@ -36,6 +36,7 @@ func (s *app) confirmProduction(v *productionView, target production.Target, con
 		dialog.Summary = append(dialog.Summary, confirmationDialogField{Label: "目标", Value: content.Destination})
 	}
 	dialog.Summary = append(dialog.Summary, confirmationDialogField{Label: "仓库", Value: target.Repository}, confirmationDialogField{Label: "远端", Value: target.Remote})
+	dialog.Summary = append(dialog.Summary, confirmationDialogField{Label: "功能分支合并", Value: firstNonEmpty(target.MergeMode, "merge")})
 	dialog.Notices = append([]string(nil), content.Notices...)
 	dialog.FoldDetail = true
 	current := s.productionConfirmationCurrent(v)
@@ -45,7 +46,7 @@ func (s *app) confirmProduction(v *productionView, target production.Target, con
 }
 
 func (s *app) productionConfirmationCurrent(v *productionView) func() bool {
-	optionalCtx := s.integrationContext("genbu")
+
 	home, batch, selection, state := s.snapshot.Home, v.BatchID, v.Selection, s.releaseUnit.state.production
 	generation := v.Generation
 	baselineKnown := v.Preview != nil && v.Preview.ProductionSHA != ""
@@ -60,7 +61,7 @@ func (s *app) productionConfirmationCurrent(v *productionView) func() bool {
 		if baselineKnown && (v.Preview == nil || v.Preview.ProductionSHA == "") {
 			return false
 		}
-		return optionalCtx.Err() == nil && s.productionAvailable() && s.releaseUnit.state.production == state && s.page == "production" && state.views[state.selected] == v &&
+		return s.productionAvailable() && s.releaseUnit.state.production == state && s.page == "production" && state.views[state.selected] == v &&
 			s.snapshot.Home == home && v.BatchID == batch && v.Selection == selection && v.Generation == generation && configCurrent
 	}
 }

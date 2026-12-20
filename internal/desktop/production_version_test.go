@@ -16,7 +16,7 @@ func TestProductionCreateVersionContextAndVisibleErrors(t *testing.T) {
 		{version: "2.4.38"},
 		{version: "3.0.0"},
 		{version: "2.5.0"},
-		{version: "2.3.99", wantError: []string{"线上生产 Tag 2.4.36", "release/2.4.38"}},
+		{version: "2.3.99", wantError: []string{"生产基线 Tag 2.4.36", "release/2.4.38"}},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			s, v, _ := productionFixture(t)

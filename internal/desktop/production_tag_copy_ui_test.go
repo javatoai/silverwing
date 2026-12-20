@@ -114,7 +114,7 @@ func TestProductionTagCopyDuringPush(t *testing.T) {
 				}
 			}
 
-			batch.Tags = []production.Tag{{Name: name, Commit: batch.ReleaseSHA, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuInitial}}}
+			batch.Tags = []production.Tag{{Name: name, Commit: batch.ReleaseSHA, Status: domain.BuildStatus{Build: domain.StageInitial}}}
 			batch.TagPlan, batch.Intent, batch.Phase = nil, nil, "READY"
 			backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{Batch: &batch}}}
 			productionTestUpdate(t, window)
@@ -129,8 +129,8 @@ func TestProductionTagCopyDuringPush(t *testing.T) {
 				}
 				return
 			}
-			if !tester.HasText("已推送") || !tester.HasText("等待构建") {
-				t.Fatal("a saved push awaiting a build must report both states")
+			if !tester.HasText("已推送") || tester.HasText("等待构建") {
+				t.Fatal("a saved push should report Git status")
 			}
 			copies := 0
 			for _, text := range tester.Texts() {

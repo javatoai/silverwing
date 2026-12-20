@@ -98,7 +98,6 @@ func (s *app) forgetProductionBatches(state *productionUIState, ids ...string) {
 	}
 	for _, id := range ids {
 		state.deletedBatches[id] = true
-		state.stopProductionProbe(id)
 	}
 	records := state.batches
 	state.replaceBatches(records)

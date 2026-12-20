@@ -154,7 +154,7 @@ func (s *app) openWorktreeNotice(owner application.WorktreeOwner, items []applic
 	if s.workspaceUnit.state.workspaceHistory != nil {
 		s.dismissWorkspaceHistory()
 	}
-	s.page, s.initialGenbuRoute, s.taskTabExplicit = "tasks", false, true
+	s.page, s.taskTabExplicit = "tasks", true
 	if list := s.taskIndexBrowsingFor(false); list.search != "" && !slices.Contains(s.taskIndexRows(false), idx) {
 		s.clearTaskIndexSearch(list)
 	}

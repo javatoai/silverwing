@@ -109,7 +109,7 @@ func SuggestedVersion(p Preview) (string, error) {
 	}
 	v, ok := parseVersion(p.ProductionTag)
 	if !ok {
-		return "", errors.New("线上生产 Tag 不是三／四段正式数字，无法自动建议版本，请手工填写三段基础版本")
+		return "", errors.New("生产基线 Tag 不是三／四段正式数字，无法自动建议版本，请手工填写三段基础版本")
 	}
 	return nextSeriesVersion(v, versionReferences(p, ""))
 }
@@ -147,7 +147,7 @@ func validateVersion(name string, p Preview, reusedBranch string) error {
 		return versionPolicyError(fmt.Sprintf("基础版本 %s 已被远端引用占用：%s", name, strings.Join(occupied, "、")), v, p, refs)
 	}
 	if current, ok := parseVersion(p.ProductionTag); ok && compareVersion(v, current) <= 0 {
-		return versionPolicyError(fmt.Sprintf("基础版本 %s 必须大于线上生产 Tag %s", name, p.ProductionTag), v, p, refs)
+		return versionPolicyError(fmt.Sprintf("基础版本 %s 必须大于生产基线 Tag %s", name, p.ProductionTag), v, p, refs)
 	}
 	var latest versionReference
 	found := false

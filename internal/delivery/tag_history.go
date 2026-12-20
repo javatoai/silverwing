@@ -298,8 +298,8 @@ func historyContext(ctx context.Context) context.Context {
 	return ctx
 }
 
-// FormatTagAnnouncement produces copyable text from the supplied Git and Genbu evidence.
-func FormatTagAnnouncement(requirementTitle string, operations []domain.TagOperation, probeService func(serviceID string) string) string {
+// FormatTagAnnouncement produces copyable text from the saved Git push records.
+func FormatTagAnnouncement(requirementTitle string, operations []domain.TagOperation) string {
 	title := ""
 	if name := strings.TrimSpace(requirementTitle); name != "" {
 		title = "需求：" + name + "\n"
@@ -310,7 +310,7 @@ func FormatTagAnnouncement(requirementTitle string, operations []domain.TagOpera
 
 	tags := make([]string, 0, len(operations))
 	statuses := make([]string, 0, len(operations))
-	allPushed, allBuilt, anyProbe := true, true, false
+	allPushed := true
 	for _, operation := range operations {
 		service := strings.TrimSpace(operation.ServiceName)
 		if service == "" {
@@ -322,28 +322,19 @@ func FormatTagAnnouncement(requirementTitle string, operations []domain.TagOpera
 			line += " · " + tag
 		}
 
-		pushed := domain.TagGenbuProbeEligible(operation.State, tag)
-		alias := probeService(operation.GroupServiceID)
-		probed := alias != ""
-		operation.GenbuStatus = operation.GenbuStatus.ForProbeService(alias)
-		build := operation.GenbuStatus.BuildEvidence()
+		pushed := domain.PublishedTag(operation.State, tag)
 		allPushed = allPushed && pushed
-		allBuilt = allBuilt && pushed && probed && build == domain.GenbuSuccess
-		anyProbe = anyProbe || probed
 		tags = append(tags, line)
-		statuses = append(statuses, line+" · "+tagAnnouncementStatus(operation, pushed, probed, build))
+		statuses = append(statuses, line+" · "+tagAnnouncementStatus(operation, pushed))
 	}
-	switch {
-	case allBuilt:
-		return title + "测试Tag已构建完毕，辛苦发版：\n\n" + strings.Join(tags, "\n")
-	case allPushed && !anyProbe:
+	if allPushed {
 		return title + "测试Tag已推送：\n\n" + strings.Join(tags, "\n")
-	default:
+	} else {
 		return title + "测试Tag状态：\n\n" + strings.Join(statuses, "\n")
 	}
 }
 
-func tagAnnouncementStatus(operation domain.TagOperation, pushed, probeEnabled bool, build domain.GenbuStageStatus) string {
+func tagAnnouncementStatus(operation domain.TagOperation, pushed bool) string {
 	if !pushed {
 		status := "Tag 推送状态待核实"
 		if label := stateLabel(operation.State); label != "" &&
@@ -355,22 +346,5 @@ func tagAnnouncementStatus(operation domain.TagOperation, pushed, probeEnabled b
 		}
 		return status
 	}
-	if !probeEnabled {
-		return "Tag 已推送"
-	}
-	switch build {
-	case domain.GenbuSuccess:
-		return "构建成功"
-	case domain.GenbuFailed:
-		return "构建失败"
-	case domain.GenbuBuilding:
-		return "构建中"
-	case domain.GenbuInitial:
-		return "Tag 已推送，构建未开始"
-	default:
-		if operation.GenbuStatus.NotFound {
-			return "Tag 已推送，构建状态待核实（Genbu 未找到该 Tag）"
-		}
-		return "Tag 已推送，构建状态待核实"
-	}
+	return "Tag 已推送"
 }

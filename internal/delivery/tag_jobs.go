@@ -98,7 +98,7 @@ func (t *TagTask) Plan(ctx context.Context, selection, operationID, batchID stri
 			Remote: w.PushRemote, TagMode: w.TagMode, TargetBranch: w.TagTargetRef,
 			GroupServiceID: w.GroupServiceID, ModuleID: w.ModuleID, BatchID: nonEmptyPointer(batchID),
 			State: domain.TagOperationCreated, CreatedAt: now, UpdatedAt: now,
-			ConflictFiles: []string{}, GenbuStatus: initialGenbuStatus()}
+			ConflictFiles: []string{}, BuildStatus: initialBuildStatus()}
 		if target, err := domain.ResolveEffectiveTagTarget(t.task.config, t.task.manifest, selection); err == nil {
 			operation.Remote, operation.TagMode, operation.TargetBranch = target.Remote, target.Mode, target.TargetBranch
 		}

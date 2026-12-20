@@ -3,7 +3,6 @@ package desktop
 import (
 	"strings"
 
-	"silverwing-go/internal/domain"
 	"silverwing-go/internal/production"
 
 	"github.com/egoist/mygo/style"
@@ -94,8 +93,6 @@ func (s *app) productionCardActivity(v *productionView, b *production.Batch, ste
 				}
 			case "production.refresh-build":
 				text = "刷新中…"
-			case productionRebuildTagAction:
-				text = "提交重建中…"
 			case "production.abort-merge":
 				text = "撤回中…"
 			}
@@ -209,21 +206,7 @@ func (s *app) productionBuildStatus(v *productionView, b *production.Batch, m pr
 		return productionCardStatus{Text: "准备就绪", State: "prepared"}
 	}
 	if len(b.Tags) != 0 && b.ReleaseSHA != "" && b.Tags[len(b.Tags)-1].Commit == b.ReleaseSHA {
-		if s.productionGenbuProbeDisabled(b.Target.ServiceID) {
-			return productionCardStatus{Text: "已推送", State: "complete"}
-		}
-		switch b.Tags[len(b.Tags)-1].Status.Build {
-		case "", domain.GenbuInitial:
-			return productionCardStatus{Text: "已推送 · 等待构建", State: "prepared"}
-		case domain.GenbuBuilding:
-			return productionCardStatus{Text: "构建中", State: "running"}
-		case domain.GenbuSuccess:
-			return productionCardStatus{Text: "构建成功", State: "complete"}
-		case domain.GenbuFailed:
-			return productionCardStatus{Text: "构建失败", State: "failed"}
-		default:
-			return productionCardStatus{Text: "已推送 · 构建待确认", State: "warning"}
-		}
+		return productionCardStatus{Text: "已推送", State: "complete"}
 	}
 	return productionCardStatus{Text: "可构建", State: "ready"}
 }

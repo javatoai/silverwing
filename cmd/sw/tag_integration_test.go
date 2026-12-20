@@ -106,7 +106,7 @@ func newTagCLIStatusFixture(t *testing.T) (cliFixture, string) {
 	config.TagEnabled = true
 	config.CommandProxyURL, config.CommandProxyTargets = nil, nil
 	config.Repositories = []domain.RepositoryConfig{{ID: "svc", Name: "svc", RootPath: repository, GitCommonDirectory: filepath.Join(repository, ".git")}}
-	config.Services = []domain.ServiceConfig{{ID: "svc", DisplayName: "svc", RepositoryID: "svc", Enabled: true, GenbuServiceName: "svc-genbu", GenbuProbeEnabled: true, MasterBranch: "origin/uat", TestTagBaselineRef: "origin/uat", DevelopmentTool: domain.DevelopmentToolVisualStudioCode, Modules: []domain.ServiceModuleConfig{{ID: "primary", Name: "primary", Strategy: domain.WorkspaceStandardWorktree, TagMode: domain.TagBuildCurrentBranch, TagEnabled: true}}}}
+	config.Services = []domain.ServiceConfig{{ID: "svc", DisplayName: "svc", RepositoryID: "svc", Enabled: true, MasterBranch: "origin/staging", TestTagBaselineRef: "origin/staging", DevelopmentTool: domain.DevelopmentToolVisualStudioCode, Modules: []domain.ServiceModuleConfig{{ID: "primary", Name: "primary", Strategy: domain.WorkspaceStandardWorktree, TagMode: domain.TagBuildCurrentBranch, TagEnabled: true}}}}
 	manifest := domain.DefaultTaskManifest()
 	manifest.FolderName, manifest.TaskDirectoryName, manifest.FeatureBranch = "status-task", "status-task", "feature/primary"
 	manifest.CreatedAt, manifest.UpdatedAt = "2026-11-10 01:02:03", "2026-11-10 01:02:03"
@@ -120,7 +120,7 @@ func newTagCLIStatusFixture(t *testing.T) (cliFixture, string) {
 	}
 	batch, tag, sha := "status-batch", "1.2.3.beta-1", strings.Repeat("a", 40)
 	now := domain.FormatSilverWingTime(time.Now())
-	op := domain.TagOperation{OperationID: delivery.NewTagJobID(), BatchID: &batch, FolderName: "status-task", ServiceName: "svc", RepositoryID: "svc", SourceBranch: "feature/primary", Remote: "origin", TagMode: domain.TagBuildCurrentBranch, State: domain.TagOperationSuccess, CreatedAt: now, UpdatedAt: now, SourceSHA: &sha, Tag: &tag, GroupServiceID: "svc", ModuleID: "primary", ConflictFiles: []string{}, GenbuStatus: domain.GenbuTagProbeStatus{Build: domain.GenbuFailed, UAT: domain.GenbuInitial, Production: domain.GenbuInitial, CheckedAt: &now}}
+	op := domain.TagOperation{OperationID: delivery.NewTagJobID(), BatchID: &batch, FolderName: "status-task", ServiceName: "svc", RepositoryID: "svc", SourceBranch: "feature/primary", Remote: "origin", TagMode: domain.TagBuildCurrentBranch, State: domain.TagOperationSuccess, CreatedAt: now, UpdatedAt: now, SourceSHA: &sha, Tag: &tag, GroupServiceID: "svc", ModuleID: "primary", ConflictFiles: []string{}, BuildStatus: domain.BuildStatus{Build: domain.StageFailed, Production: domain.StageInitial, CheckedAt: &now}}
 	data, err := json.Marshal(op)
 	if err != nil || os.WriteFile(filepath.Join(f.taskDir, "tag-operations", op.OperationID+".json"), data, 0600) != nil {
 		t.Fatal("cannot save isolated Tag batch", err)
@@ -152,7 +152,7 @@ func TestTagCLIHistoryFindsOnlyLocalPushReceipts(t *testing.T) {
 	}
 	rows, reply := callTag[[]application.CLITagReceipt](t, f, 0, "history", "--task", "status-task")
 	if len(rows) != 1 || rows[0].OperationID != pushedID || rows[0].Tag != "1.2.3.beta-1" ||
-		rows[0].Service != "svc" || bytes.Contains(bytes.ToLower(reply.Data), []byte("genbu")) {
+		rows[0].Service != "svc" || bytes.Contains(bytes.ToLower(reply.Data), []byte("buildstatus")) {
 		t.Fatalf("unexpected receipts: %s", reply.Data)
 	}
 	var text bytes.Buffer
@@ -164,7 +164,7 @@ func TestTagCLIHistoryFindsOnlyLocalPushReceipts(t *testing.T) {
 	callTag[[]application.CLITagReceipt](t, f, exitUsage, "history")
 }
 
-func TestTagCLIStatusUsesGitWithoutGenbu(t *testing.T) {
+func TestTagCLIStatusUsesGitFromRecords(t *testing.T) {
 	f, batch := newTagCLIStatusFixture(t)
 	before, err := os.ReadDir(filepath.Join(f.taskDir, "tag-operations"))
 	if err != nil || len(before) != 1 {
@@ -176,15 +176,11 @@ func TestTagCLIStatusUsesGitWithoutGenbu(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, reply := callTag[[]delivery.TagObservation](t, f, 0, "status", "--batch", batch)
-	if len(rows) != 1 || rows[0].Git.State != "PUSHED" || rows[0].Git.SHA != strings.Repeat("a", 40) || bytes.Contains(bytes.ToLower(reply.Data), []byte("genbu")) || bytes.Contains(reply.Data, []byte(`"runtime"`)) {
+	if len(rows) != 1 || rows[0].Git.State != "PUSHED" || rows[0].Git.SHA != strings.Repeat("a", 40) || bytes.Contains(bytes.ToLower(reply.Data), []byte("buildstatus")) || bytes.Contains(reply.Data, []byte(`"runtime"`)) {
 		t.Fatalf("expected just Git evidence: %s", reply.Data)
 	}
-	if rows[0].RetryKind == delivery.TagRetryRetag {
-		t.Fatal("Git status offered to re-tag a platform failure")
-	}
-	_, retry := callTag[application.CLITagJobResult](t, f, exitError, "retry", "--operation", rows[0].Operation.OperationID)
-	if !strings.Contains(retry.Error, "已完成") {
-		t.Fatal(retry.Error)
+	if rows[0].RetryKind != delivery.TagRetryRetag {
+		t.Fatal("published Git tag should support RETAG")
 	}
 	if after, err := os.ReadFile(file); err != nil || !bytes.Equal(after, stored) {
 		t.Fatalf("desktop history was changed: %v", err)
@@ -257,7 +253,7 @@ func newCLIFixture(t *testing.T, moreServices bool) cliFixture {
 	manifest.CreatedAt, manifest.UpdatedAt = "2026-11-06 10:00:00", "2026-11-06 10:00:00"
 	addRepo := func(id string, modules []string, conflict bool) (repo, remote string) {
 		repo, remote = filepath.Join(root, id), filepath.Join(root, id+"-remote.git")
-		f.gitRun(t, root, "init", "-b", "uat", repo)
+		f.gitRun(t, root, "init", "-b", "staging", repo)
 		f.gitRun(t, root, "init", "--bare", remote)
 		f.gitRun(t, repo, "config", "user.email", "test@example.invalid")
 		f.gitRun(t, repo, "config", "user.name", "Tag fixture")
@@ -269,14 +265,14 @@ func newCLIFixture(t *testing.T, moreServices bool) cliFixture {
 		f.gitRun(t, repo, "commit", "-m", "base")
 		f.gitRun(t, repo, "tag", "-a", "1.2.3.beta-1", "-m", "seed")
 		f.gitRun(t, repo, "remote", "add", "origin", remote)
-		f.gitRun(t, repo, "push", "--tags", "origin", "uat")
+		f.gitRun(t, repo, "push", "--tags", "origin", "staging")
 		cfg.Repositories = append(cfg.Repositories, domain.RepositoryConfig{ID: id, Name: id, RootPath: repo, GitCommonDirectory: filepath.Join(repo, ".git")})
 		service := domain.ServiceConfig{ID: id, DisplayName: id, RepositoryID: id, Enabled: true,
-			GenbuServiceName: id + "-genbu", GenbuProbeEnabled: true, MasterBranch: "origin/uat",
-			TestTagBaselineRef: "origin/uat", DevelopmentTool: domain.DevelopmentToolVisualStudioCode}
+			MasterBranch:       "origin/staging",
+			TestTagBaselineRef: "origin/staging", DevelopmentTool: domain.DevelopmentToolVisualStudioCode}
 		for i, module := range modules {
 			dir, branch := filepath.Join(f.taskDir, id+"-"+module), "feature/"+module
-			f.gitRun(t, repo, "worktree", "add", "-b", branch, dir, "uat")
+			f.gitRun(t, repo, "worktree", "add", "-b", branch, dir, "staging")
 			file := module + ".txt"
 			if conflict && i == 0 {
 				file = "base.txt"
@@ -286,7 +282,7 @@ func newCLIFixture(t *testing.T, moreServices bool) cliFixture {
 			f.gitRun(t, dir, "commit", "-m", "source "+module)
 			mode, ref := domain.TagBuildCurrentBranch, (*string)(nil)
 			if conflict {
-				target := "origin/uat"
+				target := "origin/staging"
 				mode, ref = domain.TagBuildMergeToTargetBranch, &target
 			}
 			service.Modules = append(service.Modules, domain.ServiceModuleConfig{ID: module, Name: module,
@@ -302,7 +298,7 @@ func newCLIFixture(t *testing.T, moreServices bool) cliFixture {
 			writeFixtureFile(t, filepath.Join(repo, "base.txt"), "target\n")
 			f.gitRun(t, repo, "add", "base.txt")
 			f.gitRun(t, repo, "commit", "-m", "target")
-			f.gitRun(t, repo, "push", "origin", "uat")
+			f.gitRun(t, repo, "push", "origin", "staging")
 			writeFixtureFile(t, filepath.Join(repo, "local-only.txt"), "keep checked-out target files\n")
 		}
 		return repo, remote
@@ -312,7 +308,7 @@ func newCLIFixture(t *testing.T, moreServices bool) cliFixture {
 		modules = append(modules, "extra")
 	}
 	f.repository, f.remote = addRepo("svc", modules, true)
-	f.base = f.gitRun(t, f.repository, "rev-parse", "uat")
+	f.base = f.gitRun(t, f.repository, "rev-parse", "staging")
 	f.source = f.gitRun(t, f.repository, "rev-parse", "feature/primary")
 	if moreServices {
 		addRepo("independent", []string{"module"}, false)
@@ -383,7 +379,7 @@ func TestTagCLIRecoversConflictAndReadsPersistedBatch(t *testing.T) {
 	f := newCLIFixture(t, true)
 	task := filepath.Base(f.taskDir)
 	rows, _ := callTag[[]application.CLITagTarget](t, f, 0, "list", "--task", task)
-	if len(rows) != 3 || !rows[0].Selectable || rows[0].SelectionKey != "svc:primary" || rows[0].TargetBranch != "uat" {
+	if len(rows) != 3 || !rows[0].Selectable || rows[0].SelectionKey != "svc:primary" || rows[0].TargetBranch != "staging" {
 		t.Fatal(rows)
 	}
 	preflightArgs := []string{"build", "--task", task, "--all-services"}
@@ -393,7 +389,7 @@ func TestTagCLIRecoversConflictAndReadsPersistedBatch(t *testing.T) {
 		preview[1].BlockedBy != preview[0].OperationID || preview[2].Error != "" {
 		t.Fatal(preview)
 	}
-	if len(reply.Warnings) != 0 || bytes.Contains(reply.Data, []byte("genbu")) {
+	if len(reply.Warnings) != 0 || bytes.Contains(reply.Data, []byte("buildstatus")) {
 		t.Fatalf("platform fields in Git preflight: %s", reply.Data)
 	}
 	readMemory := func() application.TaskProgressResult {
@@ -408,7 +404,7 @@ func TestTagCLIRecoversConflictAndReadsPersistedBatch(t *testing.T) {
 	if entries := readMemory().History; len(entries) != 0 {
 		t.Fatalf("dry run wrote memory: %+v", entries)
 	}
-	if f.gitRun(t, f.remote, "rev-parse", "uat") != f.base || strings.Count(f.gitRun(t, f.remote, "tag", "--list"), "\n") != 0 {
+	if f.gitRun(t, f.remote, "rev-parse", "staging") != f.base || strings.Count(f.gitRun(t, f.remote, "tag", "--list"), "\n") != 0 {
 		t.Fatal("preflight wrote to the isolated remote")
 	}
 	callTag[application.CLITagJobResult](t, f, exitUsage, preflightArgs...)
@@ -416,7 +412,7 @@ func TestTagCLIRecoversConflictAndReadsPersistedBatch(t *testing.T) {
 	callTag[application.CLITagJobResult](t, f, exitError, applyArgs...)
 	conflict := preview[0]
 	worktree := conflict.Worktree
-	if !strings.Contains(conflict.Error, "禁止将 origin/uat 分支合并到 feature/primary 分支") ||
+	if !strings.Contains(conflict.Error, "禁止将 origin/staging 分支合并到 feature/primary 分支") ||
 		conflict.Preview.SourceSHA != f.source || *conflict.Preview.TargetSHA != f.base ||
 		f.gitRun(t, worktree, "branch", "--show-current") != "" || f.gitRun(t, worktree, "rev-parse", "MERGE_HEAD") != f.source {
 		t.Fatal("detached merge did not retain its original direction", conflict)
@@ -428,7 +424,7 @@ func TestTagCLIRecoversConflictAndReadsPersistedBatch(t *testing.T) {
 	passed, rechecked := callTag[[]application.CLITagPreflightItem](t, f, 0, append(slices.Clone(applyArgs), "--dry-run")...)
 	plannedMerge := f.gitRun(t, worktree, "rev-parse", "HEAD")
 	if rechecked.PreflightID != id || passed[0].OperationID != conflict.OperationID || *passed[1].Preview.TargetSHA != plannedMerge ||
-		f.gitRun(t, f.remote, "rev-parse", "uat") != f.base {
+		f.gitRun(t, f.remote, "rev-parse", "staging") != f.base {
 		t.Fatal("recheck failed to retain the original resolution and simulate the next target", passed)
 	}
 	callTag[application.CLITagJobResult](t, f, exitError, "build", "--task", task, "--service", "svc", "--preflight", id)
@@ -436,7 +432,7 @@ func TestTagCLIRecoversConflictAndReadsPersistedBatch(t *testing.T) {
 	hook := filepath.Join(f.remote, "hooks", "pre-receive")
 	writeFixtureFile(t, hook, "#!/bin/sh\nwhile read old new ref; do\n case \"$ref\" in refs/heads/feature/primary) exit 1;; esac\ndone\n")
 	batch, partialReply := callTag[application.CLITagJobResult](t, f, exitError, applyArgs...)
-	if bytes.Contains(bytes.ToLower(partialReply.Data), []byte("genbu")) {
+	if bytes.Contains(bytes.ToLower(partialReply.Data), []byte("buildstatus")) {
 		t.Fatal("stale build status in CLI", string(partialReply.Data))
 	}
 	if batch.BatchID != id || len(batch.Items) != 3 || batch.Items[0].Record.State != string(domain.TagOperationPreflightPassed) ||
@@ -457,7 +453,7 @@ func TestTagCLIRecoversConflictAndReadsPersistedBatch(t *testing.T) {
 	if saved.State != string(domain.TagOperationPartial) {
 		t.Fatal("Tag failure did not persist a partial push", saved)
 	}
-	merge := f.gitRun(t, f.remote, "rev-parse", "uat")
+	merge := f.gitRun(t, f.remote, "rev-parse", "staging")
 	if merge != plannedMerge || saved.Tag == "" ||
 		f.gitRun(t, f.repository, "rev-list", "--parents", "-n", "1", merge) != merge+" "+f.base+" "+f.source {
 		t.Fatal("resolved merge was not journaled at the original target", saved)
@@ -481,7 +477,7 @@ func TestTagCLIRecoversConflictAndReadsPersistedBatch(t *testing.T) {
 		t.Fatal("concurrent retries did not share the lease", codes)
 	}
 	if f.gitRun(t, f.remote, "rev-parse", "refs/tags/"+saved.Tag+"^{commit}") != merge ||
-		f.gitRun(t, f.repository, "rev-parse", "uat") != f.base || !strings.Contains(f.gitRun(t, f.repository, "status", "--porcelain"), "?? local-only.txt") {
+		f.gitRun(t, f.repository, "rev-parse", "staging") != f.base || !strings.Contains(f.gitRun(t, f.repository, "status", "--porcelain"), "?? local-only.txt") {
 		t.Fatal("retry altered the checked-out target or allocated a different Tag")
 	}
 	if data, err := os.ReadFile(testOutput); err != nil || string(data) != "keep test evidence\n" {
@@ -524,8 +520,8 @@ func TestTagCLIRejectsDriftForEntireApprovedBatchBeforePush(t *testing.T) {
 	callTag[[]application.CLITagPreflightItem](t, f, 0, append(slices.Clone(args), "--dry-run")...)
 	approved := f.gitRun(t, item.Worktree, "rev-parse", "HEAD")
 	f.gitRun(t, f.repository, "commit", "--allow-empty", "-m", "remote target advanced")
-	f.gitRun(t, f.repository, "push", "origin", "uat")
-	moved := f.gitRun(t, f.remote, "rev-parse", "uat")
+	f.gitRun(t, f.repository, "push", "origin", "staging")
+	moved := f.gitRun(t, f.remote, "rev-parse", "staging")
 	job, denied := callTag[application.CLITagJobResult](t, f, exitError, args...)
 	if len(job.Items) != 0 || !strings.Contains(denied.Error, moved) || !strings.Contains(denied.Error, f.base) {
 		t.Fatal("build did not report both baselines before starting", denied.Error)
@@ -533,11 +529,11 @@ func TestTagCLIRejectsDriftForEntireApprovedBatchBeforePush(t *testing.T) {
 	if data, err := os.ReadFile(resolved); err != nil || string(data) != "resolved\n" {
 		t.Fatal("staged conflict resolution lost", err)
 	}
-	if f.gitRun(t, item.Worktree, "rev-parse", "HEAD") != approved || f.gitRun(t, f.remote, "rev-parse", "uat") != moved {
+	if f.gitRun(t, item.Worktree, "rev-parse", "HEAD") != approved || f.gitRun(t, f.remote, "rev-parse", "staging") != moved {
 		t.Fatal("stale approval changed either baseline")
 	}
 	independent := filepath.Join(filepath.Dir(f.remote), "independent-remote.git")
-	if got := f.gitRun(t, independent, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags"); got != "refs/heads/uat\nrefs/tags/1.2.3.beta-1" && got != "refs/heads/uat\r\nrefs/tags/1.2.3.beta-1" {
+	if got := f.gitRun(t, independent, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/tags"); got != "refs/heads/staging\nrefs/tags/1.2.3.beta-1" && got != "refs/heads/staging\r\nrefs/tags/1.2.3.beta-1" {
 		t.Fatal("the earlier independent item was pushed before whole-batch validation", got)
 	}
 }

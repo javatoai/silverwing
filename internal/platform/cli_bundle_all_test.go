@@ -62,10 +62,10 @@ func TestCLIBundleAllLifecycle(t *testing.T) {
 			result, err := service.installFullCLIBundle(ctx, loc, entry, "", register)
 			if err != nil || result.Replacement != "" || result.PATHMessage != "PATH ready" ||
 				result.Status == nil || result.Status.CLIPath != loc.installed ||
-				result.Status.SkillPath != entry || len(result.Status.UninstallTargets) != 7 {
+				result.Status.SkillPath != entry || len(result.Status.UninstallTargets) != 5 {
 				t.Fatalf("combined install %d: %+v, %v", i, result, err)
 			}
-			for _, resource := range []string{"SKILL.md", "references/dragon.md", "references/read-only.md", "references/tag-build.md", "references/task-worktree.md", "references/uat.md"} {
+			for _, resource := range []string{"SKILL.md", "references/read-only.md", "references/tag-build.md", "references/task-worktree.md"} {
 				contents, err := skills.SilverwingTag.ReadFile("silverwing-tag/" + resource)
 				if err != nil {
 					t.Fatal(err)

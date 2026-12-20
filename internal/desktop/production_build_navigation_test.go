@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"github.com/egoist/mygo"
 	"strings"
 	"testing"
 	"time"
@@ -158,8 +159,17 @@ func (h *productionBuildNavigationHarness) setPlan(token string) {
 func (h *productionBuildNavigationHarness) dispatchPublish(t *testing.T, token string) {
 	t.Helper()
 	h.setPlan(token)
+	h.s.win = &mygo.Window{}
 	h.backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{Batch: &h.batch, Preview: &h.preview}}}
 	productionTestUpdate(t, h.window)
+	if h.s.confirmationDialog == nil {
+		t.Fatal("missing confirmation")
+	}
+	if h.s.confirmationDialog.Title != "确认推送生产 Tag？" || !h.s.confirmationDialog.Current() {
+		t.Fatalf("unexpected dialog: %q, page %s", h.s.confirmationDialog.Title, h.s.page)
+	}
+	h.s.win = nil
+	h.s.finishConfirmationDialog(h.s.confirmationDialog, 0)
 	call := productionTestCall(t, h.backend)
 	if call.Kind != "production.publish" || call.Payload["batchId"] != h.batch.ID || call.Payload["token"] != token || call.Payload["confirmed"] != true || h.s.confirmationDialog != nil {
 		t.Fatalf("fresh preparation did not publish exactly its own token: %+v", call)
@@ -169,7 +179,7 @@ func (h *productionBuildNavigationHarness) dispatchPublish(t *testing.T, token s
 func (h *productionBuildNavigationHarness) finishPublish(t *testing.T) {
 	t.Helper()
 	plan := *h.batch.TagPlan
-	h.batch.Tags = append(h.batch.Tags, production.Tag{Name: plan.Tag, Commit: plan.Commit, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess}})
+	h.batch.Tags = append(h.batch.Tags, production.Tag{Name: plan.Tag, Commit: plan.Commit, Status: domain.BuildStatus{Build: domain.StageSuccess}})
 	h.batch.TagPlan = nil
 	h.batch.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	h.backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{Batch: &h.batch, Preview: &h.preview}}}
@@ -218,7 +228,7 @@ func TestProductionBuildNavigationPermanentlyRevokesContinuation(t *testing.T) {
 				if h.v.Busy || h.v.request != nil || h.v.Generation != generation || !h.v.PreparationInvalid || len(h.backend.calls) != 0 || h.s.confirmationDialog != nil {
 					t.Fatal("navigation left a busy request or continued an old build without a new click")
 				}
-				if message := productionBuildNavigationText(h.v, h.batch); !strings.Contains(message, "已停止自动推送") {
+				if message := productionBuildNavigationText(h.v, h.batch); !strings.Contains(message, "已停止本次发版") {
 					t.Fatalf("missing restart feedback: %q", message)
 				}
 				if navigation != "away" {

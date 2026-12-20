@@ -160,7 +160,7 @@ func (t *TagTask) approvedTagOperation(plan TagBatchPreflight, item TagBatchPref
 		GroupServiceID: w.GroupServiceID, ModuleID: w.ModuleID, BatchID: &plan.ID, PreflightID: plan.ID,
 		PreflightWorktree: item.Worktree,
 		State:             domain.TagOperationCreated, SourceSHA: &item.Pins.Source, TargetSHA: nonEmptyPointer(item.BeforeTarget),
-		CreatedAt: now, UpdatedAt: now, ConflictFiles: []string{}, GenbuStatus: initialGenbuStatus()}
+		CreatedAt: now, UpdatedAt: now, ConflictFiles: []string{}, BuildStatus: initialBuildStatus()}
 	return op, nil
 }
 

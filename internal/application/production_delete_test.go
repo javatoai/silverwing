@@ -19,7 +19,6 @@ func TestProductionDeleteActionOnlyRemovesConfirmedLocalHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			useVerifiedGenbuFixture(t, a)
 			s := production.New(a.Paths, nil, nil, nil)
 			b := production.Batch{ID: strings.Repeat("a", 32), Ended: true, Version: "1.0.2", ReleaseBranch: "release/1.0.2", CreatedAt: "created", Phase: "ENDED",
 				Target: production.Target{Selection: production.Selection{GroupID: "removed-group", ServiceID: "removed-service"}, CommonDirectory: filepath.Join(a.Paths.Home, "missing-repo", ".git")}}
@@ -84,7 +83,6 @@ func TestProductionClearOldActionBindsConfirmationToHomeAndService(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	useVerifiedGenbuFixture(t, app)
 	service := production.New(app.Paths, nil, nil, nil)
 	batch := production.Batch{ID: strings.Repeat("a", 32), Version: "1.0.2", ReleaseBranch: "release/1.0.2", InitialSHA: "ready",
 		ReleaseCreatedAt: time.Now().UTC().Add(-13 * time.Hour).Format(time.RFC3339Nano),

@@ -167,7 +167,7 @@ func taskIndexStatusGroup(status string) taskIndexGroup {
 		return taskIndexGroupDesign
 	case "待排期", "待开发", "待办", "TO DO", "开发中", "进行中", "IN PROGRESS":
 		return taskIndexGroupDevelopment
-	case "待提测", "待测试", "测试中", "TESTING":
+	case "待测试", "测试中", "TESTING":
 		return taskIndexGroupTesting
 	case "待验收":
 		return taskIndexGroupAcceptance

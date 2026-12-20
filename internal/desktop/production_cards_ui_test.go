@@ -50,7 +50,7 @@ func TestProductionCardsGroupStatusesAndRightAlignedActions(t *testing.T) {
 		for _, dark := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d-dark-%t", width, dark), func(t *testing.T) {
 				s, _, b := productionFixture(t)
-				b.Tags = []production.Tag{{Name: "2.3.44", PushedAt: "2026-10-23T00:00:00Z", Status: domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding}}}
+				b.Tags = []production.Tag{{Name: "2.3.44", PushedAt: "2026-10-23T00:00:00Z", Status: domain.BuildStatus{Build: domain.StageBuilding}}}
 				b.RetainedWorktrees = []string{"C:/synthetic/retained"}
 				s.releaseUnit.state.production.batches[0] = b
 				tester := productionCardsTester(s, width, dark)
@@ -196,12 +196,11 @@ func TestProductionUninitializedCardsRemainVisibleAndDisabled(t *testing.T) {
 
 func TestProductionTagRecordsCopyAndHistoryRemainScoped(t *testing.T) {
 	s, v, b := productionFixture(t)
-	b.Target.GenbuService = "active-build-service"
 	v.Preview.Target = b.Target
 	failureReason := "synthetic compilation failed"
 	b.Tags = []production.Tag{
-		{Name: "2.3.44", Commit: strings.Repeat("a", 40), Status: domain.GenbuTagProbeStatus{Build: domain.GenbuFailed, FailureReason: &failureReason}},
-		{Name: "2.3.44.1", Commit: strings.Repeat("a", 40), Status: domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding}},
+		{Name: "2.3.44", Commit: strings.Repeat("a", 40), Status: domain.BuildStatus{Build: domain.StageFailed, FailureReason: &failureReason}},
+		{Name: "2.3.44.1", Commit: strings.Repeat("a", 40), Status: domain.BuildStatus{Build: domain.StageBuilding}},
 	}
 	s.releaseUnit.state.production.batches[0] = b
 	tester := productionCardsTester(s, 960, false)
@@ -224,7 +223,7 @@ func TestProductionTagRecordsCopyAndHistoryRemainScoped(t *testing.T) {
 	if err := tester.Click("复制 Tag 记录 2.3.44.1"); err != nil || tester.Clipboard() != "示例服务：2.3.44.1" || s.lastMessage != "Tag 记录已复制" {
 		t.Fatalf("copy must remain available during refresh: %v %q", err, tester.Clipboard())
 	}
-	if !tester.HasText("构建失败") || !tester.HasText("构建中") {
+	if !tester.HasText("Tag 待核对") || !tester.HasText("未确认推送") {
 		t.Fatal("individual Tag statuses were mixed")
 	}
 	captureProductionSummary(t, tester, "tag-record-history")
@@ -232,14 +231,14 @@ func TestProductionTagRecordsCopyAndHistoryRemainScoped(t *testing.T) {
 		t.Fatalf("wrong historical copy: %v %q", err, tester.Clipboard())
 	}
 	v.Busy = false
-	newestTag := production.Tag{Name: "2.3.44.2", Commit: b.Tags[0].Commit}
+	newestTag := production.Tag{Name: "2.3.44.2", PushedAt: b.CreatedAt, Commit: b.Tags[0].Commit}
 	b.Tags = append(b.Tags, newestTag)
 	savedTags := slices.Clone(b.Tags)
 	s.releaseUnit.state.production.batches[0] = b
 	s.publishProductionPresentation()
 	tester.Frame()
-	if !tester.HasText("示例服务：2.3.44.2") || !tester.HasText("构建状态待查询") {
-		t.Fatal("saved push was hidden until a platform build result")
+	if !tester.HasText("示例服务：2.3.44.2") || !tester.HasText("已推送") {
+		t.Fatal("saved push was hidden")
 	}
 	newest := productionAlignmentRect(t, tester, "Tag 服务与版本 "+newestTag.Name)
 	latest = productionAlignmentRect(t, tester, "Tag 服务与版本 2.3.44.1")
@@ -250,13 +249,6 @@ func TestProductionTagRecordsCopyAndHistoryRemainScoped(t *testing.T) {
 	if !slices.Equal(s.productionBatch(v).Tags, savedTags) {
 		t.Fatal("rendering changed the saved Tag order")
 	}
-	calls := genbuPendingReads(t, s)
-	clickProductionTagBuildLog(t, tester, newestTag.Name)
-	call := genbuAwaitRead(t, calls)
-	if call.action.Kind != "production.build-log" || call.action.Payload["batchId"] != b.ID || call.action.Payload["tag"] != newestTag.Name {
-		t.Fatalf("the first row did not open the latest Tag log: %+v", call.action)
-	}
-	s.closeGenbuReadDialogs()
 	v.BatchID = "different-batch"
 	if s.productionDisplayedBatchCurrent(v, b) {
 		t.Fatal("old copy context survived a batch switch")
@@ -318,7 +310,7 @@ func TestProductionNavigationStaysInBottomGroup(t *testing.T) {
 		for _, enabled := range []bool{false, true} {
 			for _, compact := range []bool{false, true} {
 				s, _, _ := productionFixture(t)
-				s.settingsUnit.state.configJSON = fmt.Sprintf(`{"tagEnabled":%t,"optionalCLIs":{"genbu":true},"toolVisibility":{"json":%t,"dateTime":%t,"textDiff":%t,"killPort":false,"base64":false,"qrCode":false,"textCount":false}}`, enabled, tools, tools, tools)
+				s.settingsUnit.state.configJSON = fmt.Sprintf(`{"tagEnabled":%t,"toolVisibility":{"json":%t,"dateTime":%t,"textDiff":%t,"killPort":false,"base64":false,"qrCode":false,"textCount":false}}`, enabled, tools, tools, tools)
 				tester := ui.NewTesterWith(func() {
 					ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() { s.sidebar(setTheme(false), compact) })
 				}, float32(240), float32(900), ui.TesterOptions{Now: time.Now()})
@@ -391,11 +383,11 @@ func TestProductionRecordRefreshKeepsExactBatchAndNoWrite(t *testing.T) {
 			if call := productionTestCall(t, backend); call.Kind != "production.refresh-build" || call.Payload["batchId"] != b.ID {
 				t.Fatalf("record action dispatched wrong request: %+v", call)
 			}
-			b.Tags = []production.Tag{{Name: b.Tags[0].Name, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess}}}
+			b.Tags = []production.Tag{{Name: b.Tags[0].Name, Status: domain.BuildStatus{Build: domain.StageSuccess}}}
 			backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{Batch: &b}}}
 			productionTestUpdate(t, window)
 			tester.Frame()
-			if !tester.HasText("构建成功") || v.BatchID != activeID || s.confirmationDialog != nil || len(backend.calls) != 0 {
+			if !tester.HasText("未确认推送") || v.BatchID != activeID || s.confirmationDialog != nil || len(backend.calls) != 0 {
 				t.Fatal("refresh failed to update the record or started an extra operation")
 			}
 			captureProductionSummary(t, tester, "refresh-footer-"+state)

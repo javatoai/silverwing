@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
+
 	"sync/atomic"
 	"time"
 
@@ -145,15 +145,10 @@ type productionUIState struct {
 	loadedHome           string
 	configScope          string
 	window               productionWindow
-	mu                   sync.Mutex
 	jobs                 asyncjob.Group
-	timers               map[string]*time.Timer
 	diffDialog           *productionDiffDialog
 	worktreesDialog      *productionWorktreesDialog
 	historyDialog        *productionHistoryDialog
-	tagRuntime           *productionTagRuntime
-	podOverview          *productionPodOverview
-	runtimeObservations  map[string]productionRuntimeObservation
 	activeStatusRead     *productionWorker
 	activeStatusMessage  string
 	batchSelection       *productionBatchSelection
@@ -188,7 +183,7 @@ func productionConfigScope(configJSON string) string {
 
 func (s *app) ensureProduction() *productionUIState {
 	if s.releaseUnit.state.production == nil {
-		s.releaseUnit.state.production = &productionUIState{views: map[string]*productionView{}, timers: map[string]*time.Timer{}}
+		s.releaseUnit.state.production = &productionUIState{views: map[string]*productionView{}}
 	}
 	return s.releaseUnit.state.production
 }
@@ -217,8 +212,6 @@ func (s *app) observeProductionBuildNavigation() {
 		changed = true
 	}
 
-	s.observeProductionTagRuntimeNavigation(state)
-	s.observeProductionPodOverviewNavigation(state)
 	s.observeProductionDeliveryNavigation(state)
 	if s.page != "production" {
 		state.cancelActiveProductionStatusRead()
@@ -245,14 +238,8 @@ func (s *app) enterProductionPage() {
 	state := s.ensureProduction()
 	if state.loadedHome != "" && state.loadedHome != s.snapshot.Home {
 		state.jobs.CancelAll()
-		state.mu.Lock()
-		for _, timer := range state.timers {
-			timer.Stop()
-		}
-		state.mu.Unlock()
 		state.views, state.batches, state.selected = map[string]*productionView{}, nil, ""
 		state.deletedBatches = nil
-		state.runtimeObservations = nil
 		state.activeStatusRead, state.activeStatusMessage = nil, ""
 		state.batchSelection = nil
 		state.closeProductionDeliveryInbox()
@@ -267,14 +254,9 @@ func (s *app) enterProductionPage() {
 			view.BuildChecked = false
 			if worker := view.request; worker != nil {
 				worker.build.Revoke()
-				if worker.cancelOnDisable && s.productionGenbuProbeDisabled(view.Selection.ServiceID) {
+				if worker.cancelOnDisable && s.productionServiceDisabled(view.Selection.ServiceID) {
 					worker.cancel()
 				}
-			}
-		}
-		for _, batch := range state.batches {
-			if s.productionGenbuProbeDisabled(batch.Target.ServiceID) {
-				state.stopProductionProbe(batch.ID)
 			}
 		}
 	}
@@ -284,7 +266,7 @@ func (s *app) enterProductionPage() {
 	state.choices = nil
 	enabled := map[string]bool{}
 	for _, service := range c.ServiceCatalog() {
-		enabled[service.ID] = service.Enabled && service.GenbuProbeEnabled
+		enabled[service.ID] = service.Enabled
 	}
 	for _, service := range s.snapshot.Services {
 		selection := production.Selection{ServiceID: service.ID}
@@ -393,7 +375,7 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 	if !s.productionAvailable() || v == nil || v.Busy || s.backend == nil {
 		return
 	}
-	if action.Kind != "production.list" && s.productionGenbuProbeDisabled(v.Selection.ServiceID) {
+	if action.Kind != "production.list" && s.productionServiceDisabled(v.Selection.ServiceID) {
 		return
 	}
 	state := s.ensureProduction()
@@ -443,7 +425,6 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 	if entry {
 		state.entryRead, state.entryError = worker, ""
 	}
-	optionalCtx := s.integrationContext("genbu")
 	v.Busy = true
 	if history == nil && !entry {
 		v.Generation++
@@ -511,7 +492,7 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 			return
 		}
 		window.Update(func() {
-			if optionalCtx.Err() != nil || v.Steps == nil || !s.productionProgressCurrent(state, v, worker) || progress.Selection != selection {
+			if v.Steps == nil || !s.productionProgressCurrent(state, v, worker) || progress.Selection != selection {
 				return
 			}
 			if progress.BatchID != "" && action.Kind != "production.create" && action.Kind != "production.reuse-release" &&
@@ -561,11 +542,11 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 				if err == nil && result.Data == nil {
 					err = fmt.Errorf("未读取到批次列表")
 				}
-				s.finishProductionEntryRead(state, v, worker, entryRevision, report, err, optionalCtx)
+				s.finishProductionEntryRead(state, v, worker, entryRevision, report, err)
 				window.Invalidate()
 				return
 			}
-			if optionalCtx.Err() != nil || !s.productionAvailable() {
+			if !s.productionAvailable() {
 				if v.request == worker {
 					v.Busy, v.request = false, nil
 					if s.productionAvailable() && s.page == "production" && s.productionView() == v {
@@ -637,7 +618,6 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 				}
 				if err == nil {
 					state.mergeBatch(*report.Batch)
-					state.stopProductionProbe(id)
 					stillSelectedBatch := v.BatchID == id && v.Selection == selection
 					if stillSelectedBatch {
 						v.resetProductionRelease()
@@ -734,9 +714,6 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 				}
 			} else {
 				v.Message = result.Message
-				if action.Kind == productionRebuildTagAction {
-					s.lastMessage = result.Message
-				}
 				if report.Batch != nil && report.Batch.Intent == nil {
 					applyProductionWritePreview(v, *report.Batch, completedAction)
 				}
@@ -798,9 +775,6 @@ func (s *app) productionRequestViewFromHistory(v *productionView, action applica
 					(action.Kind == "production.sync" || action.Kind == "production.resume" || action.Kind == "production.rebase-pending") {
 					v.PreparationInvalid = false
 				}
-				if err == nil || action.Kind == productionRebuildTagAction {
-					s.scheduleProductionProbe(v, *b, window)
-				}
 			}
 			if err == nil && (follow == "sync-preview" || follow == "check-preview") && report.Preview != nil {
 				s.productionRequestFor(v, application.Action{Kind: "production.sync", Payload: map[string]any{"batchId": v.BatchID, "preview": *report.Preview}}, "")
@@ -835,78 +809,17 @@ func (s *app) productionRequestFor(v *productionView, action application.Action,
 	s.productionRequestView(v, action, follow)
 }
 
-func (s *app) scheduleProductionProbe(v *productionView, b production.Batch, window productionWindow) {
-	if !s.productionAvailable() || s.productionGenbuProbeDisabled(b.Target.ServiceID) || b.Ended || len(b.Tags) == 0 {
-		return
-	}
-	pending := make([]production.Tag, 0, len(b.Tags))
-	for _, tag := range b.Tags {
-		if tag.Status.Build != domain.GenbuSuccess && tag.Status.Build != domain.GenbuFailed {
-			pending = append(pending, tag)
-		}
-	}
-	if len(pending) == 0 {
-		return
-	}
-	state := s.ensureProduction()
-	optionalCtx := s.integrationContext("genbu")
-	home, scope := s.snapshot.Home, s.currentProductionScope()
-	delay := 5 * time.Second
-	for _, tag := range pending {
-		pushed, _ := time.Parse(time.RFC3339Nano, tag.PushedAt)
-		if time.Since(pushed) > 2*time.Minute || tag.Status.FailureReason != nil {
-			delay = 30 * time.Second
-		}
-	}
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	if state.jobs.Closed() {
-		return
-	}
-	if old := state.timers[b.ID]; old != nil {
-		old.Stop()
-	}
-	state.timers[b.ID] = time.AfterFunc(delay, func() {
-		if optionalCtx.Err() != nil || window.IsDestroyed() {
-			return
-		}
-		s.postDesktop(window, func() {
-			defer s.publishProductionPresentation()
-			closed := state.jobs.Closed()
-			if closed || optionalCtx.Err() != nil || !s.productionAvailable() || s.snapshot.Home != home || s.snapshot.Home != state.loadedHome || s.currentProductionScope() != scope || v.BatchID != b.ID || v.Selection != b.Target.Selection {
-				return
-			}
-			if v.Busy || s.confirmationDialog != nil && s.confirmationDialog.Open {
-				// A probe must not take the request gate while the user reads a
-				// write confirmation; otherwise Continue could silently lose it.
-				s.scheduleProductionProbe(v, b, window)
-				return
-			}
-			s.productionRequestFor(v, application.Action{Kind: "production.refresh-build", Payload: map[string]any{"batchId": b.ID}}, "background-probe")
-		})
-	})
-}
-
 func (s *app) suspendProductionUI() {
 	state := s.releaseUnit.state.production
 	if state == nil {
 		return
 	}
 	s.closeProductionDiff()
-	state.clearProductionTagRuntime()
-	state.closeProductionPodOverview()
 	state.closeProductionDeliveryReview()
 	state.closeProductionDeliveryInbox()
-	state.runtimeObservations = nil
 	state.cancelActiveProductionStatusRead()
 	state.batchSelection = nil
 	state.worktreesDialog, state.historyDialog = nil, nil
-	state.mu.Lock()
-	for id, timer := range state.timers {
-		timer.Stop()
-		delete(state.timers, id)
-	}
-	state.mu.Unlock()
 	for _, view := range state.views {
 		view.Preview, view.Steps = nil, nil
 		view.PreparationInvalid, view.BuildChecked = true, false
@@ -925,11 +838,6 @@ func (s *releaseController) stopProductionJobs() {
 		return
 	}
 	state.jobs.Close()
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	for _, timer := range state.timers {
-		timer.Stop()
-	}
 }
 
 func (s *releaseController) closeProductionJobs(ctx context.Context) error {

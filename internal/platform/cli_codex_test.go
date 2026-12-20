@@ -48,8 +48,8 @@ func TestCodexCLIStatusRecoversConfiguredPath(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			oldSetting, otherPath := " "+old+" ", "keep-dragon"
-			cfg.CodexExecutablePath, cfg.DragonExecutablePath = &oldSetting, &otherPath
+			oldSetting, otherPath := " "+old+" ", "keep-lark"
+			cfg.CodexExecutablePath, cfg.LarkExecutablePath = &oldSetting, &otherPath
 			if err := store.Save(cfg); err != nil {
 				t.Fatal(err)
 			}
@@ -82,8 +82,8 @@ func TestCodexCLIStatusRecoversConfiguredPath(t *testing.T) {
 			if wantInstalled && (cfg.CodexExecutablePath == nil || strings.TrimSpace(*cfg.CodexExecutablePath) != wantCommand) || !wantInstalled && cfg.CodexExecutablePath != nil {
 				t.Errorf("unexpected saved Codex path: %v", cfg.CodexExecutablePath)
 			}
-			if cfg.DragonExecutablePath == nil || *cfg.DragonExecutablePath != otherPath {
-				t.Errorf("recovery changed an unrelated path: %v", cfg.DragonExecutablePath)
+			if cfg.LarkExecutablePath == nil || *cfg.LarkExecutablePath != otherPath {
+				t.Errorf("recovery changed an unrelated path: %v", cfg.LarkExecutablePath)
 			}
 			log, err := os.ReadFile(probeLog)
 			if err != nil || strings.Join(strings.Fields(string(log)), " ") != tc.wantProbes {

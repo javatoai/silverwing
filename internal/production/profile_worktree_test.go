@@ -18,7 +18,7 @@ func TestProfileProductionMove(t *testing.T) {
 	fix := f.feature("hotfix/online", "base.txt", "online change\n", f.base)
 	f.run(f.seed, "tag", "2.3.43.1", fix)
 	f.run(f.seed, "push", "origin", "2.3.43.1")
-	f.g.versions = []string{"2.3.43.1"}
+	f.baseline("2.3.43.1")
 	preview, err := f.s.Inspect(ctx, f.selection)
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +66,6 @@ func TestProfileProductionMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved := New(paths, storage.NewConfigStore(paths), f.git, process.NewRunner())
-	moved.Genbu = f.g
 	conflictPath, _, err := moved.ConflictWorkspace(ctx, b.ID)
 	if err != nil || conflictPath != wantPath {
 		t.Fatalf("conflict recovery after relocation: %q, %v", conflictPath, err)

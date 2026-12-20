@@ -2,8 +2,6 @@
 
 [Back to the README](../README.en.md) · [简体中文](codex-supervision.md)
 
-This guide covers `master`. Version v0.0.32 predates supervision. Follow the [Windows build instructions](RELEASE.md#build-on-windows) to create a portable build.
-
 Supervision is off by default. Upgrades keep your preference. If you have never selected a reviewer, Silverwing uses Codex CLI with your subscription. With supervision off, Silverwing registers no supervision hooks, starts no review timers, collects no review input, makes no reviewer calls and sends no suggestions.
 
 ## Turn supervision on or off

@@ -388,7 +388,6 @@ func (s *app) workspaceActions(p palette, t task, w application.Workspace, name,
 	if showAddModule && !t.archived && taskServiceFailed(t, w.ServiceID) {
 		iconGroup(p, func() {
 			iconButtonDisabled(key+"-retry-service", "refresh", "重试此服务", p, s.busy).OnClick(func() {
-				s.retryFailedTaskServices(t, []string{w.ServiceID})
 			})
 		})
 	}

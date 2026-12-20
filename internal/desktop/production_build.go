@@ -45,7 +45,7 @@ func (s *app) publishProductionTag(v *productionView, b production.Batch) {
 }
 
 func (s *app) startProductionBuild(v *productionView, auto bool, publish *productionbuild.PublishRequest) {
-	if v == nil || v.Busy || s.backend == nil || !s.productionAvailable() || s.productionGenbuProbeDisabled(v.Selection.ServiceID) {
+	if v == nil || v.Busy || s.backend == nil || !s.productionAvailable() || s.productionServiceDisabled(v.Selection.ServiceID) {
 		return
 	}
 	batch := s.productionBatch(v)
@@ -88,10 +88,10 @@ func (s *app) startProductionBuild(v *productionView, auto bool, publish *produc
 		v.ActiveAction = "production.publish"
 	}
 	v.Steps[6] = productionStepView{State: "running", Identity: &worker.identity}
-	optionalCtx := s.integrationContext("genbu")
+
 	ctx := production.WithProgress(worker.lease.Context(), func(progress production.Progress) {
 		state.postBuild(window, func() {
-			if optionalCtx.Err() != nil || v.request != worker || worker.canceled.Load() || s.releaseUnit.state.production != state {
+			if v.request != worker || worker.canceled.Load() || s.releaseUnit.state.production != state {
 				return
 			}
 			// The selected batch may have changed before the retained card
@@ -134,10 +134,7 @@ func (s *app) startProductionBuild(v *productionView, auto bool, publish *produc
 				return
 			}
 			visible := s.page == "production" && s.productionView() == v
-			if optionalCtx.Err() != nil || !s.productionAvailable() {
-				if visible && s.productionAvailable() {
-					s.productionRequestFor(v, application.Action{Kind: "production.list"}, "enter")
-				}
+			if !s.productionAvailable() {
 				return
 			}
 			now := s.productionBuildScope(v)
@@ -170,10 +167,10 @@ func productionBuildNavigationText(v *productionView, b production.Batch) string
 	}
 	if v.buildContinuationRevoked == b.ID && v.Error == "" {
 		if v.Busy && v.ActiveAction == "production.prepare-tag" {
-			return "已停止自动推送，正在完成本次检查。"
+			return "已停止本次发版，正在完成本次检查。"
 		}
 		if !v.Busy {
-			return "切换页面或服务已停止自动推送。请重新点击「构建 Tag」。"
+			return "切换页面或服务已停止本次发版。请重新点击「构建 Tag」。"
 		}
 	}
 	return ""
@@ -204,11 +201,16 @@ func (s *app) applyProductionBuild(v *productionView, worker *productionWorker, 
 	} else if out.Batch != nil && out.Batch.Intent == nil {
 		applyProductionWritePreview(v, *out.Batch, "production.publish")
 	}
-	if out.Batch != nil {
-		s.scheduleProductionProbe(v, *out.Batch, window)
-	}
-	if out.Continue {
-		s.publishProductionTag(v, *out.Batch)
+	if out.Continue && out.Batch != nil && out.Batch.TagPlan != nil {
+		b := *out.Batch
+		if productionbuild.Publication(v.Preview, b, s.productionBatch(v)) == nil {
+			return
+		}
+		// A same-target click queued while preparing must not start a
+		// background read that would invalidate the confirmation dialog.
+		s.ensureProduction().entryPending = false
+		plan := *b.TagPlan
+		s.confirmProduction(v, b.Target, productionConfirmationContent{Title: "确认推送生产 Tag？", Source: b.ReleaseBranch, Destination: plan.Tag, Detail: plan.Commit + "\n" + plan.Commits + "\n" + plan.Diff, ConfirmLabel: "确认推送", Current: func() bool { return productionbuild.Publication(v.Preview, b, s.productionBatch(v)) != nil }}, func() { s.publishProductionTag(v, b) })
 	}
 }
 

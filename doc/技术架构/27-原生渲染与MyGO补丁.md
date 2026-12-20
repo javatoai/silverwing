@@ -2,7 +2,7 @@
 
 [← 知识库目录](../Index.md)
 
-Silverwing 使用 Go 与 MyGO 原生桌面组件显示任务资料、源码、图片、PDF 和图表。本文聚焦组件职责和资源生命周期；核对日期：2026-10-19。
+Silverwing 使用 Go 与 MyGO 原生桌面组件显示任务资料、源码、图片、PDF 和图表。本文聚焦组件职责和资源生命周期。
 
 ![原生控件、文档读取和媒体资源生命周期示意](../assets/native-rendering.png)
 

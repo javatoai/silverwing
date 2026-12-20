@@ -70,9 +70,9 @@ func (v *TagOperationState) UnmarshalJSON(data []byte) error {
 	*v = TagOperationState(x)
 	return e
 }
-func (v *GenbuStageStatus) UnmarshalJSON(data []byte) error {
+func (v *StageStatus) UnmarshalJSON(data []byte) error {
 	x, e := decodeEnum(data, "INITIAL", "BUILDING", "SUCCESS", "FAILED", "UNKNOWN")
-	*v = GenbuStageStatus(x)
+	*v = StageStatus(x)
 	return e
 }
 
@@ -151,13 +151,6 @@ func (v *ServiceConfig) UnmarshalJSON(data []byte) error {
 	x, e := decodeWithDefaults(data, plain{Enabled: true, DevelopmentTool: DevelopmentToolIntelliJIdea, Modules: []ServiceModuleConfig{{ID: "default", Name: "default", Strategy: WorkspaceStandardWorktree, TagEnabled: true, TagMode: TagBuildMergeToTargetBranch, TagMessagePrefix: "Tag", CustomCommands: []WorkspaceCommandConfig{}}}, Bootstrap: BootstrapConfig{CopyRules: []BootstrapCopyRule{}, Commands: []BootstrapCommand{}}, CommitMessageTemplate: ""}, "id", "repositoryId", "displayName", "masterBranch", "testTagBaselineRef")
 	if e != nil {
 		return e
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	if _, ok := raw["genbuServiceName"]; !ok {
-		x.GenbuServiceName = x.DisplayName
 	}
 	*v = ServiceConfig(x)
 	return nil
@@ -245,7 +238,7 @@ func (v *WorkspaceToolLaunch) UnmarshalJSON(data []byte) error {
 }
 func (v *TagOperation) UnmarshalJSON(data []byte) error {
 	type plain TagOperation
-	x, e := decodeWithDefaults(data, plain{TagMode: TagBuildMergeToTargetBranch, ConflictFiles: []string{}, ModuleID: "default", GenbuStatus: GenbuTagProbeStatus{Build: GenbuUnknown, UAT: GenbuUnknown, Production: GenbuUnknown}}, "operationId", "folderName", "serviceName", "repositoryId", "sourceBranch", "remote", "state", "createdAt", "updatedAt")
+	x, e := decodeWithDefaults(data, plain{TagMode: TagBuildMergeToTargetBranch, ConflictFiles: []string{}, ModuleID: "default", BuildStatus: BuildStatus{Build: StageUnknown, Production: StageUnknown}}, "operationId", "folderName", "serviceName", "repositoryId", "sourceBranch", "remote", "state", "createdAt", "updatedAt")
 	if e != nil {
 		return e
 	}
@@ -265,10 +258,10 @@ func (v *TagOperation) UnmarshalJSON(data []byte) error {
 	*v = TagOperation(x)
 	return nil
 }
-func (v *GenbuTagProbeStatus) UnmarshalJSON(data []byte) error {
-	type plain GenbuTagProbeStatus
-	x, e := decodeWithDefaults(data, plain{Build: GenbuUnknown, UAT: GenbuUnknown, Production: GenbuUnknown})
-	*v = GenbuTagProbeStatus(x)
+func (v *BuildStatus) UnmarshalJSON(data []byte) error {
+	type plain BuildStatus
+	x, e := decodeWithDefaults(data, plain{Build: StageUnknown, Production: StageUnknown})
+	*v = BuildStatus(x)
 	return e
 }
 func (v *TagBuildHistoryEntry) UnmarshalJSON(data []byte) error {

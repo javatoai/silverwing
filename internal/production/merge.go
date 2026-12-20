@@ -116,16 +116,31 @@ func (s *Service) mergeAndPush(ctx context.Context, b *Batch, recovering bool) (
 		if needsMerge {
 			// Trust Git's successful merge in an app-owned worktree. Recovery
 			// and manually resolved commits take the identity/parent checks.
-			mode := "--ff"
-			if m.NoFF {
-				mode = "--no-ff"
+			mode := "--no-ff"
+			if t.MergeMode == "ff-only" {
+				mode = "--ff-only"
 			}
 			args := []string{"merge", mode, "--no-edit", "--no-autostash", "--no-squash", "--commit"}
-			if b.Intent.Step == "feature" && b.Intent.SourceBranch != "" {
+			// Baseline synchronization must retain ancestry for subsequent checks.
+			squash := t.MergeMode == "squash" && b.Intent.Step == "feature"
+			if squash {
+				args = []string{"merge", "--squash", "--no-autostash", "--no-commit"}
+			} else if b.Intent.Step == "feature" && b.Intent.SourceBranch != "" {
 				subject := fmt.Sprintf("Merge branch '%s' into '%s'", b.Intent.SourceBranch, m.TargetBranch)
 				args = append(args, "-m", subject)
 			}
 			_, mergeErr := s.run(ctx, m.Worktree, append(args, m.SourceSHA)...)
+			if squash {
+				if mergeErr != nil {
+					if files, e := s.run(ctx, m.Worktree, "diff", "--name-only", "--diff-filter=U"); e == nil && files != "" {
+						return "", s.conflict(ctx, b, m, "压缩合并冲突，请人工解决并提交后再继续")
+					}
+					return "", mergeErr
+				}
+				if _, err = s.run(ctx, m.Worktree, "commit", "-m", fmt.Sprintf("Squash %s (%s)", b.Intent.SourceBranch, m.SourceSHA)); err != nil {
+					return "", err
+				}
+			}
 			if mergeErr != nil {
 				check, checkErr := s.Git.RunContext(ctx, m.Worktree, time.Minute, false, true, "rev-parse", "--verify", "MERGE_HEAD")
 				if checkErr == nil && check.ExitCode == 0 {
@@ -224,6 +239,16 @@ func (s *Service) resolvedWorktree(ctx context.Context, t Target, m *Merge) (str
 	if err != nil {
 		return "", err
 	}
+	if t.MergeMode == "ff-only" && head != m.SourceSHA {
+		return "", errors.New("仅允许快进到确认的源提交")
+	}
+	if t.MergeMode == "squash" && m.NoFF {
+		parents, e := s.run(ctx, m.Worktree, "show", "-s", "--format=%P", head)
+		if e != nil || parents != m.BeforeSHA || len(m.Conflicts) == 0 {
+			return "", errors.New("请核对压缩合并的冲突记录和父提交")
+		}
+		return head, nil
+	}
 	for _, parent := range []string{m.BeforeSHA, m.SourceSHA} {
 		ok, err := s.ancestor(ctx, t, parent, head)
 		if err != nil {
@@ -263,4 +288,18 @@ func (s *Service) cleanupWorktree(ctx context.Context, b *Batch, m *Merge) {
 	if err != nil || status != "" {
 		b.RetainedWorktrees = append(b.RetainedWorktrees, m.Worktree)
 	}
+}
+
+func (s *Service) checkFastForward(ctx context.Context, t Target, before, source string) error {
+	if t.MergeMode != "ff-only" {
+		return nil
+	}
+	ok, err := s.ancestor(ctx, t, before, source)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("目标分支不能快进到源提交，请人工核对分叉历史")
+	}
+	return nil
 }

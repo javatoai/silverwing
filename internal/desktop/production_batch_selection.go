@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -155,7 +156,7 @@ func (s *app) renderProductionBatchSelection(p palette, state *productionUIState
 							})
 							more := row.batch.ReleaseBranch
 							if row.tag.Name != "" {
-								more = strings.TrimSpace(more + "  " + row.tag.Name + " · " + productionTagBuildLabel(row.tag.Status.Build))
+								more = strings.TrimSpace(more + "  " + row.tag.Name + " · " + productionPushLabel(row.tag))
 							}
 							if more != "" {
 								label(more, 12, p.muted).Style(style.Wrap(true))
@@ -278,11 +279,11 @@ func (s *app) endProductionBatchSelection(state *productionUIState, d *productio
 	action := application.Action{Kind: "production.end-selected", Payload: map[string]any{
 		"selection": selected, "confirmed": true, "expectedHome": d.scope.home,
 	}}
-	s.dispatchProductionBackground(state, d.scope.connection, &d.request, action, func(reply application.ActionResult, err error) {
+	s.dispatchProductionBackground(state, context.Background(), &d.request, action, func(reply application.ActionResult, err error) {
 		if !d.scope.current(s, state) {
 			return
 		}
-		read, err := genbuReadData[[]production.BatchEndResult](reply, err)
+		read, err := readResultData[[]production.BatchEndResult](reply, err)
 		if err != nil {
 			d.message = err.Error()
 			return
@@ -304,7 +305,6 @@ func (s *app) endProductionBatchSelection(state *productionUIState, d *productio
 				}
 				if b := result.Batch; b != nil && b.ID == expected.BatchID && b.Target == row.batch.Target && b.Ended {
 					state.mergeBatch(*b)
-					state.stopProductionProbe(b.ID)
 					row.blocker, row.result = "批次已结束", "批次已结束"
 					row.selected.Set(false)
 					ended++

@@ -104,8 +104,6 @@ func settingsPreferenceName(key string) string {
 		return ideSettingsSection
 	case "feishu", "lark", "cli":
 		return cliSettingsSection
-	case "genbu":
-		return platformSettingsSection
 	case "network-proxy":
 		return proxySettingsSection
 	default:

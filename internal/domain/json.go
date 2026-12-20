@@ -25,6 +25,22 @@ func DecodeStrict(data []byte, target any, required ...string) error {
 	if err != nil {
 		return err
 	}
+	if t.Elem().ConvertibleTo(reflect.TypeOf(TagOperation{})) && bytes.Contains(data, []byte(`"genbuStatus"`)) {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return err
+		}
+		if legacy, ok := fields["genbuStatus"]; ok {
+			if _, exists := fields["buildStatus"]; !exists {
+				fields["buildStatus"] = legacy
+			}
+			delete(fields, "genbuStatus")
+			data, err = json.Marshal(fields)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	if err := validateJSONShape(data, t.Elem()); err != nil {
 		return err
 	}

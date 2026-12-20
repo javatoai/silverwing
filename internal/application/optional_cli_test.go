@@ -65,6 +65,7 @@ func main() {
 	}
 	cfg := domain.DefaultAppConfig()
 	cfg.LarkExecutablePath = &path
+	cfg.LarkNotice = &domain.LarkNoticeConfig{Profile: "fixture", AppID: "cli_fixture", Contacts: []domain.LarkNoticeContact{}}
 	t.Setenv("SW_LARK_PROBE_APP", cfg.EffectiveLarkNotice().AppID)
 	t.Setenv("SW_LARK_PROBE_LOG", marker)
 	if err := a.Config.Save(cfg); err != nil {

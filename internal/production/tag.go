@@ -105,8 +105,12 @@ func (s *Service) Publish(ctx context.Context, id, token string) (Batch, error) 
 		if b.Intent != nil || p == nil || p.Token != token || token == "" {
 			return errors.New("构建确认已失效，请重新检查生产基线")
 		}
-		if !p.Preview.hasProductionBaseline() {
-			return fmt.Errorf("%w：本次构建缺少线上生产版本的核验结果，请重新检查生产基线", ErrProductionBaselineUnavailable)
+		svc, err := c.Service(b.Target.ServiceID)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(svc.ProductionBaseline) != p.Preview.ProductionTag || !p.Preview.hasProductionBaseline() {
+			return fmt.Errorf("%w：本次构建缺少生产基线的核验结果，请重新检查生产基线", ErrProductionBaselineUnavailable)
 		}
 		if p.Preview.Target != b.Target || p.Commit == "" || p.Commit != b.ReleaseSHA || p.MainSHA != b.MainSHA ||
 			p.Preview.ReleaseSHA != p.Commit || p.Preview.MainSHA != p.MainSHA {
@@ -211,53 +215,23 @@ func (s *Service) finishTagPush(ctx context.Context, b *Batch) error {
 	return nil
 }
 
-func (s *Service) readTagStatus(ctx context.Context, cfg domain.AppConfig, service, tag string) (domain.GenbuTagProbeStatus, error) {
-	status, err := s.Genbu.Status(ctx, cfg, service, tag)
-	if err == nil && status.NotFound {
-		err = errors.New("Genbu 未找到服务或 Tag")
-	}
-	return status, err
-}
-
-// RefreshBuild preserves the last known result on a failed probe. It remains
-// useful for display, but cannot authorize ending or clearing an active batch.
-func (tag Tag) confirmedBuildResult() bool {
-	status := tag.Status
-	return tag.Rebuild == nil && !status.NotFound &&
-		(status.FailureReason == nil || *status.FailureReason == "") &&
-		(status.Build == domain.GenbuSuccess || status.Build == domain.GenbuFailed)
-}
-
 func (s *Service) RefreshBuild(ctx context.Context, id string) (Batch, error) {
 	return s.withRecord(ctx, id, true, func(b *Batch, c domain.AppConfig) error {
-		if len(b.Tags) == 0 {
-			return nil
+		refs, err := s.remoteRefs(ctx, b.Target)
+		if err != nil {
+			return err
 		}
-		// Keep the result detached until its configuration is revalidated. A
-		// pending merge may be checkpointed on error, but must not save a late
-		// build result together with that checkpoint.
-		tags := append([]Tag(nil), b.Tags...)
-		for n := range tags {
-			// Continue following older pending builds after another Tag is
-			// pushed. Failed builds are also refreshable after platform rebuilds.
-			if n != len(tags)-1 && tags[n].Status.Build == domain.GenbuSuccess && tags[n].confirmedBuildResult() {
-				continue
-			}
-			status, probeErr := s.readTagStatus(ctx, c, b.Target.GenbuService, tags[n].Name)
-			if _, err := s.validate(ctx, b.Target); err != nil {
-				return err
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if probeErr != nil {
-				message := commandruntime.Redact(c, probeErr.Error())
-				tags[n].Status.FailureReason = &message
-			} else {
-				tags[n].observeBuild(status)
+		if _, err = s.validate(ctx, b.Target); err != nil {
+			return err
+		}
+		for i := range b.Tags {
+			tag := &b.Tags[i]
+			tag.Status = unknownStatus()
+			if tag.Object == "" || refs["refs/tags/"+tag.Name] != tag.Object {
+				message := "远端 Tag 不存在或已变化"
+				tag.Status.FailureReason = &message
 			}
 		}
-		b.Tags = tags
 		return s.save(b)
 	})
 }

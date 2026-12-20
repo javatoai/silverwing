@@ -10,13 +10,13 @@ import (
 )
 
 func TestProductionOldBatchProtectsLastBuildAfterProbeFailure(t *testing.T) {
-	for _, build := range []domain.GenbuStageStatus{domain.GenbuSuccess, domain.GenbuFailed} {
+	for _, build := range []domain.StageStatus{domain.StageSuccess, domain.StageFailed} {
 		t.Run(string(build), func(t *testing.T) {
 			s, b, _ := oldReleaseDeleteFixture(t)
 			b.Intent, b.Phase = nil, "READY"
 			reason := "读取失败"
 			b.Tags = []Tag{{Name: "1.0.2", PushedAt: timestamp(),
-				Status: domain.GenbuTagProbeStatus{Build: build, FailureReason: &reason}}}
+				Status: domain.BuildStatus{Build: build, FailureReason: &reason}}}
 			if err := s.Store.Save(&b); err != nil {
 				t.Fatal(err)
 			}
@@ -42,7 +42,7 @@ func TestProductionOldBatchProtectsLastBuildAfterProbeFailure(t *testing.T) {
 			if BatchEndBlocker(kept) == "" {
 				t.Fatal("accepted a missing Tag")
 			}
-			kept.Tags[0].observeBuild(domain.GenbuTagProbeStatus{Build: build})
+			kept.Tags[0].Status = domain.BuildStatus{Build: build}
 			if reason := BatchEndBlocker(kept); reason != "" {
 				t.Fatalf("blocked after verified terminal result: %s", reason)
 			}
@@ -54,7 +54,7 @@ func TestProductionEndSelectedPreservesHistoryAndReportsConflicts(t *testing.T) 
 	s, ready, _ := localDeleteFixture(t)
 	ready.Ended, ready.Phase, ready.InitialSHA = false, "READY", "created"
 	ready.Tags = []Tag{{Name: "1.0.2", Commit: "saved", PushedAt: timestamp(),
-		Status: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess}}}
+		Status: domain.BuildStatus{Build: domain.StageSuccess}}}
 	ready.RetainedWorktrees = []string{t.TempDir()}
 	retained := filepath.Join(ready.RetainedWorktrees[0], "retain.txt")
 	if err := os.WriteFile(retained, []byte("user draft"), 0o600); err != nil {
@@ -65,8 +65,8 @@ func TestProductionEndSelectedPreservesHistoryAndReportsConflicts(t *testing.T) 
 	conflict.Intent = &Intent{Kind: "feature", Step: "merge"}
 	stale.ID, stale.Target.ServiceID = newID(), "stale"
 	busy.ID, busy.Target.ServiceID = newID(), "building"
-	busy.Tags = []Tag{{Name: "1.0.2", Commit: "saved", PushedAt: timestamp(),
-		Status: domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding}}}
+	busy.Tags = []Tag{{Name: "1.0.2", Commit: "saved",
+		Status: domain.BuildStatus{Build: domain.StageBuilding}}}
 	var selected []BatchEndSelection
 	for _, b := range []Batch{conflict, stale, ready, busy} {
 		if err := s.Store.Save(&b); err != nil {

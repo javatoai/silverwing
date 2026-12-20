@@ -106,11 +106,11 @@ func sampleTabHistory(t *testing.T) *taskprogress.View {
 	}
 	add(27*time.Hour, taskprogress.Change{Kind: taskprogress.Log, Text: "已整理接口清单"})
 	add(25*time.Hour, taskprogress.Change{Kind: taskprogress.Decision, Text: "保留原有支付入口"})
-	add(3*time.Hour, taskprogress.Change{Kind: taskprogress.Delivery, Source: "UAT 发布", RequestID: "mock", Text: "pay-center · 2.15.88.beta-2"})
+	add(3*time.Hour, taskprogress.Change{Kind: taskprogress.Delivery, Source: "Tag 推送", RequestID: "mock", Text: "pay-center · 2.15.88.beta-2"})
 	add(2*time.Hour, taskprogress.Change{Kind: taskprogress.Verify, Result: "通过", Text: "签约、解约和重复通知三条路径回归通过。"})
 	add(45*time.Minute, taskprogress.Change{Kind: taskprogress.Blocker, Text: "等待测试环境的签约回调。"})
 	add(21*time.Minute, taskprogress.Change{Kind: taskprogress.Discussion, Speaker: "产品", Text: "主协议解约后，免验服务会自动关闭，客户端无需再次发起请求。"})
-	add(0, taskprogress.Change{Kind: taskprogress.Update, Stage: "联调完成，等待回归验证", Summary: "签约链路已经完成联调，原有支付入口保持不变。\n重复通知不再发起二次请求。已覆盖存量用户、新开卡和余额不足后再次支付的场景。客户端回调异常时，会保留最近一次签约状态，并在下次进入页面时主动查询。测试环境的灰度开关已打开，正在核对新旧版本兼容性以及异常重试后的账单和签约展示。还需补充网络超时后重复点击、从后台返回和切换账号的回归用例，并确认旧客户端仍能正常展示当前签约状态。", Next: "核对回调结果，补充回归记录后提测。"})
+	add(0, taskprogress.Change{Kind: taskprogress.Update, Stage: "联调完成，等待回归验证", Summary: "签约链路已经完成联调，原有支付入口保持不变。\n重复通知不再发起二次请求。已覆盖存量用户、新开卡和余额不足后再次支付的场景。客户端回调异常时，会保留最近一次签约状态，并在下次进入页面时主动查询。测试环境的灰度开关已打开，正在核对新旧版本兼容性以及异常重试后的账单和签约展示。还需补充网络超时后重复点击、从后台返回和切换账号的回归用例，并确认旧客户端仍能正常展示当前签约状态。", Next: "核对回调结果，补充回归记录后送测。"})
 	result := journal.Snapshot(true)
 	return &result
 }

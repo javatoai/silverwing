@@ -116,8 +116,6 @@ func mergeConfigurationFields(current domain.AppConfig, update ConfigFieldsUpdat
 		switch key {
 		case "schemaVersion":
 			return current, fmt.Errorf("此设置字段不能直接更新：%s", key)
-		case "genbuExecutablePath", "genbuExecutableAutoDetected", "dragonExecutablePath", "dragonExecutableAutoDetected":
-			return current, fmt.Errorf("此命令行设置已停用：%s", key)
 		case "toolVisibility", "sidebarVisibility":
 			return current, errors.New("显示设置需要按具体开关更新")
 		case "optionalCLIs":

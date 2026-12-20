@@ -24,7 +24,7 @@ func TestProfileTagMove(t *testing.T) {
 	config.Groups = nil
 	config.Repositories = []domain.RepositoryConfig{{ID: "repo", Name: "Project", RootPath: repository, GitCommonDirectory: filepath.Join(repository, ".git")}}
 	module := domain.ServiceModuleConfig{ID: "default", Name: "default", Strategy: domain.WorkspaceStandardWorktree, TagEnabled: true, TagMode: domain.TagBuildMergeToTargetBranch}
-	config.Services = []domain.ServiceConfig{{ID: "service", RepositoryID: "repo", DisplayName: "Project", MasterBranch: "origin/main", TestTagBaselineRef: "origin/uat", Enabled: true, DevelopmentTool: domain.DevelopmentToolIntelliJIdea, Modules: []domain.ServiceModuleConfig{module}}}
+	config.Services = []domain.ServiceConfig{{ID: "service", RepositoryID: "repo", DisplayName: "Project", MasterBranch: "origin/main", TestTagBaselineRef: "origin/staging", Enabled: true, DevelopmentTool: domain.DevelopmentToolIntelliJIdea, Modules: []domain.ServiceModuleConfig{module}}}
 	store := storage.NewConfigStore(paths)
 	if err := store.Save(config); err != nil {
 		t.Fatal(err)
@@ -46,11 +46,11 @@ func TestProfileTagMove(t *testing.T) {
 	run(repository, "add", "base.txt")
 	run(repository, "commit", "-m", "base")
 	base := run(repository, "rev-parse", "HEAD")
-	run(repository, "tag", "-a", "1.2.3.beta-1", "-m", "seed UAT version")
-	write(repository, "uat.txt", "uat\n")
-	run(repository, "add", "uat.txt")
-	run(repository, "commit", "-m", "UAT baseline")
-	run(repository, "push", "origin", "HEAD:refs/heads/uat", "refs/tags/1.2.3.beta-1")
+	run(repository, "tag", "-a", "1.2.3.beta-1", "-m", "seed staging version")
+	write(repository, "staging.txt", "staging\n")
+	run(repository, "add", "staging.txt")
+	run(repository, "commit", "-m", "staging baseline")
+	run(repository, "push", "origin", "HEAD:refs/heads/staging", "refs/tags/1.2.3.beta-1")
 
 	const folder = "task"
 	taskDirectory := filepath.Join(taskRoot, folder)
@@ -67,7 +67,7 @@ func TestProfileTagMove(t *testing.T) {
 	manifest.Services = []domain.ServiceWorkspace{{RepositoryID: "repo", RepositoryPath: repository, ServiceName: "Project", WorktreePath: worktree,
 		GroupServiceID: "service", ModuleID: module.ID, ModuleName: module.Name, Strategy: module.Strategy, ModuleSource: domain.TaskModuleConfigured,
 		DevelopmentTool: domain.DevelopmentToolIntelliJIdea, Health: domain.WorkspaceReady, Branch: "feature/task", PushRemote: "origin",
-		TagEnabled: true, TagMode: module.TagMode, TagTargetRef: stringPointer("origin/uat"), TagMessagePrefix: "test"}}
+		TagEnabled: true, TagMode: module.TagMode, TagTargetRef: stringPointer("origin/staging"), TagMessagePrefix: "test"}}
 	manifests := storage.NewProfileManifestStore(paths)
 	if err := manifests.Save(taskDirectory, manifest); err != nil {
 		t.Fatal(err)

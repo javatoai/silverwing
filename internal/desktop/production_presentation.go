@@ -124,7 +124,7 @@ func (s *app) productionReleaseModel(v *productionView, b *production.Batch) pro
 	// an unfinished prerequisite, return to building only after resolving it.
 	m.CanBuild = b.InitialSHA != "" && !b.Ended && b.Intent == nil && !v.Busy && !m.ShowSync && !m.NeedsAdoption
 	if !m.Ready {
-		m.BuildReason = "构建时自动检查线上版本和提交，通过后推送 Tag。"
+		m.BuildReason = "核对基线和提交，人工确认后推送 Tag。"
 		if v.Busy && v.ActiveAction == "production.abort-merge" {
 			m.BuildReason = "请等待当前合并撤回完成。"
 		} else if b.Phase == "ABORTING" && b.Intent != nil {
@@ -172,9 +172,7 @@ func productionActivity(kind string) string {
 	case "production.prepare-tag":
 		return "正在读取远端版本并准备生产 Tag…"
 	case "production.refresh-build":
-		return "正在读取 Tag 构建状态…"
-	case productionRebuildTagAction:
-		return "正在请求重新构建 Tag…"
+		return "正在核对远端 Tag…"
 	case "production.list":
 		return "正在读取发布批次…"
 	case "production.end":
@@ -192,7 +190,7 @@ func productionActivity(kind string) string {
 	case "production.resume", "production.rebase-pending":
 		return "正在校验并继续当前操作…"
 	default:
-		return "正在检查线上版本及远端提交…"
+		return "正在检查基线 Tag及远端提交…"
 	}
 }
 

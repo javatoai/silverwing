@@ -18,7 +18,7 @@ func TestProductionTagInCurrentReleaseBatchDoesNotRequireMainMerge(t *testing.T)
 	}
 	b = f.publish(b)
 	live := b.Tags[0]
-	f.g.versions = []string{live.Name}
+	f.baseline(live.Name)
 	b = f.merge(b, "feature/second", f.feature("feature/second", "second.txt", "second\n", f.base))
 	if b.ReleaseSHA == live.Commit {
 		t.Fatal("second feature must advance the release branch beyond the online Tag")

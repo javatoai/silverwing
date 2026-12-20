@@ -76,7 +76,7 @@ func (a *App) cliTaskConfig(ctx context.Context) (domain.AppConfig, error) {
 // CLI Tag operations are local Git workflows. Never attach the desktop's
 // platform client, even when the profile contains valid credentials.
 func (a *App) gitTagService(config domain.AppConfig) *delivery.Service {
-	service := delivery.NewServiceWithTasks(a.Paths, a.Config, a.Manifests, a.git(config), a.Runner, a.taskService(config), nil)
+	service := delivery.NewServiceWithTasks(a.Paths, a.Config, a.Manifests, a.git(config), a.Runner, a.taskService(config))
 	service.OnTagPushed = a.rememberTestTag
 	return service
 }
@@ -384,10 +384,25 @@ func (a *App) CLITagStatus(ctx context.Context, query CLITagHistoryQuery) ([]del
 		observation, err := task.ObserveGit(ctx, row.Operation.OperationID)
 		if err != nil {
 			queryErr = errors.Join(queryErr, err)
-			row.Operation.GenbuStatus = domain.GenbuTagProbeStatus{}
+			row.Operation.BuildStatus = domain.BuildStatus{}
 			observation = delivery.TagObservation{TagOperationReport: delivery.DescribeTagOperation(row.Operation, folder), Git: delivery.TagPushStatus{State: "UNKNOWN", Error: err.Error()}}
 		}
 		out = append(out, observation)
 	}
 	return out, errors.Join(queryErr, ctx.Err())
+}
+
+func deliveryTimeAtOrAfter(raw, boundary string) (time.Time, error) {
+	at, err := domain.ParseSilverWingTime(raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	since, err := domain.ParseSilverWingTime(boundary)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if at.Before(since) {
+		return time.Time{}, errors.New("记录时间早于归属范围")
+	}
+	return at, nil
 }

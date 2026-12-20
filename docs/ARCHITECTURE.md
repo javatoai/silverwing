@@ -10,7 +10,7 @@ Silverwing 是基于 Go 与 MyGO 的原生桌面工作台。桌面在进程内�
 | `internal/desktop` | MyGO 视图与输入、功能 controller/state、窗口适配和异步结果回写 |
 | `internal/application` | 进程内操作边界、typed 请求与结果、Snapshot、服务组装和兼容 Action 路由 |
 | `internal/domain` | 持久模型、枚举和业务规则；依赖纯文本/值模块，不依赖编辑器、界面或基础设施 |
-| `internal/workspace` / `internal/delivery` | Git 仓库、隔离工作区、任务生命周期、Tag 交付与可选 Genbu 状态 |
+| `internal/workspace` / `internal/delivery` | Git 仓库、隔离工作区、任务生命周期、Tag 交付与生产批次 |
 | `internal/documents` | 资料目录与权限、文件操作、准备计划、读写及草稿；消费需求来源接口 |
 | `internal/requirementprovider` | `Meegle` 适配器；执行远端 CLI、解码响应并实现 `documents.RequirementProvider` |
 | `internal/editor` | 编辑器运行时 part ID、查找/撤销、Mermaid 和自动保存状态；保留纯 Markdown API 的兼容包装 |
@@ -102,10 +102,8 @@ MyGO 固定为 v0.10.0，使用 `third_party/mygo` 的本地源码。输入法�
 ## 桌面与 sw 入口
 
 - 桌面通过 `application.OpenDesktop` 加载或创建用户配置，启动时核对任务说明中的目录。命令行完成参数校验后，由 `cmd/sw/profile.go` 解析数据目录并调用 `application.OpenCommands`。两者共用实例身份、存储和服务装配。命令行需要已有的实例标识，打开时不遍历任务或改写 `AGENTS.md`。
-- `Commands` 按 Tag、服务、UAT 和 Dragon 暴露使用方需要的接口。命令行负责参数、输出格式和退出码。桌面保留窗口状态、任务归属和确认交互。旧宿主可经 `Dispatch` 调用同一套操作。
-- Pod、配置和远端 Tag 查询复用服务解析与并发限制。等待前、取得名额后和返回前核对服务、仓库和配置，平台连接校验账号。桌面配置原文只供本地查看，命令行始终走脱敏读取。
-- UAT 预检与提交分开调用。批量发布按任务身份、批次和有序成员核对预检凭据。命令行的批次凭据编解码和桌面的回执展示各自在入口处理。
-- 测试 Tag 的桌面批量入口和命令行共用 `delivery.TagTask` 的批次计划。确认后在任务锁内复核整批提交和远端，登记全部操作后才开始推送。桌面队列按分支前后依赖和仓库资源调度。单工作区构建仍直接执行。青龙保留原提测回执，按服务 ID 对照提交时清单与当前清单，展示增减、改名和原先未勾选的服务。旧回执缺少提交时清单时仅展示可核实的差异。
+- `Commands` 按 Tag 和服务 暴露使用方需要的接口。命令行负责参数、输出格式和退出码。桌面保留窗口状态、任务归属和确认交互。旧宿主可经 `Dispatch` 调用同一套操作。
+- 测试 Tag 的桌面批量入口和命令行共用 `delivery.TagTask` 的批次计划。确认后在任务锁内复核整批提交和远端，登记全部操作后才开始推送。桌面队列按分支前后依赖和仓库资源调度。单工作区构建仍直接执行。
 
 ## 任务菜单和前台操作
 
@@ -128,7 +126,7 @@ MyGO 固定为 v0.10.0，使用 `third_party/mygo` 的本地源码。输入法�
 
 控制器测试见 `internal/productionbuild/controller_test.go`。运行 `go test ./internal/desktop -run '^TestProductionTagProgressRefresh$' -count=3 -v` 可核对每 1,000 条模拟推送进度触发的页面刷新次数和回调耗时。计时不包含 Git、网络或窗口绘制。
 
-2026-12-14 在同一 Windows 工作区测量，三次耗时取中位数。测试断言刷新范围，耗时只用于观察。
+在同一 Windows 工作区测量，三次耗时取中位数。测试断言刷新范围，耗时只用于观察。
 
 | 1,000 条进度 | 桌面全局刷新 | 生产页更新 | 回调总耗时中位数 |
 | --- | ---: | ---: | ---: |

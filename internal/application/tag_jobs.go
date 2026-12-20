@@ -75,12 +75,6 @@ type TagJobBackend interface {
 
 type TagJobCloser interface{ CloseTagJobs(context.Context) error }
 
-// A probe emits each accepted persisted record immediately. Scheduling cadence
-// belongs to the caller; the backend coalesces overlapping repository probes.
-type TagProbeBackend interface {
-	DispatchTagProbe(context.Context, Action, func(TagRecord)) (ActionResult, error)
-}
-
 // TagJobConfigIdentity compares equivalent JSON independently of indentation or
 // property order. The digest never exposes account or integration settings.
 func TagJobConfigIdentity(source string) string {

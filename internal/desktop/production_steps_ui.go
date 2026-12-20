@@ -76,7 +76,7 @@ func productionActionStep(kind, follow string, b *production.Batch) int {
 		return 5
 	case "production.publish":
 		return 6
-	case "production.refresh-build", "production.reconcile-ended", productionRebuildTagAction:
+	case "production.refresh-build", "production.reconcile-ended":
 		return 6
 	case "production.accept-remote":
 		return 4
@@ -191,7 +191,7 @@ func (s *app) renderProductionInitialization(p palette, v *productionView, initi
 			if v.Preview != nil {
 				s.renderProductionBaselineSummary(p, v, nil)
 			} else {
-				label("检查线上运行版本及远端 Git Tag，再核对与主分支的差异。", 12, p.muted).Style(style.Wrap(true))
+				label("检查手工基线及远端 Git Tag，再核对与主分支的差异。", 12, p.muted).Style(style.Wrap(true))
 			}
 			pending := productionIntentStep(b)
 			feedbackStep := 1

@@ -10,12 +10,12 @@ import (
 // field only at the CLI boundary so it cannot leak stale status into Git output.
 type gitOperation struct {
 	domain.TagOperation
-	GenbuStatus *struct{} `json:"genbuStatus,omitempty"`
+	BuildStatus *struct{} `json:"buildStatus,omitempty"`
 }
 
 type gitRecord struct {
 	application.TagRecord
-	GenbuStatus *struct{} `json:"genbuStatus,omitempty"`
+	BuildStatus *struct{} `json:"buildStatus,omitempty"`
 }
 
 func gitCommandData(data any) any {

@@ -339,7 +339,7 @@ func TestMarkdownLivePreviewAcceptancePreservesSourceAndConflict(t *testing.T) {
 
 func TestMarkdownLivePreviewAcceptanceOtherReadersRemainReadonly(t *testing.T) {
 	const body = "# 只读入口\n\n正文 **保留** 中文😀。\n"
-	const skillDescription = "用 sw 构建测试 Tag、处理冲突、批量发布或重启 UAT Pod。也用于查询构建日志、配置审批及差异，或基于 Silverwing 任务提交提测。"
+	const skillDescription = "用 sw 构建测试 Tag、处理冲突、核对 Git 推送。也用于查询本地 Tag 记录、核对提交差异和任务进展。"
 	for _, route := range []string{"generic", "requirement-body", "requirement-comment", "skill-preview"} {
 		t.Run(route, func(t *testing.T) {
 			source := body

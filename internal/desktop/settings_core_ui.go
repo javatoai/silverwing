@@ -21,9 +21,6 @@ func (s *app) settingsNavigation(p palette) {
 			{"progress", "进展总览"}, {"requirements", "需求"}, {"tools", "研发工具"}, {"production", "生产发布"}, {"services", "服务"},
 			{"codexDesktop", "Codex 代理启动"},
 		} {
-			if item.key == "production" && !s.integrationReady("genbu") {
-				continue
-			}
 			if index > 0 {
 				settingsAppearanceDivider()
 			}

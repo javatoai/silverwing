@@ -145,7 +145,7 @@ func (b *tagDesktopTestBackend) CloseTagJobs(context.Context) error {
 func tagDesktopTestApp() (*app, *tagDesktopTestBackend, *tagDesktopTestWindow) {
 	b := newTagDesktopTestBackend()
 	w := newTagDesktopTestWindow()
-	config := `{"taskRoot":"C:/fixture/tasks","tagEnabled":true,"optionalCLIs":{"genbu":true,"lark":true}}`
+	config := `{"taskRoot":"C:/fixture/tasks","tagEnabled":true,"optionalCLIs":{"lark":true}}`
 	s := &app{
 		taskUnit:     taskController{state: taskState{tasks: []task{{id: "task-a", path: "C:/fixture/tasks/task-a", createdAt: "2026-10-15T10:00:00Z"}, {id: "task-b", path: "C:/fixture/tasks/task-b", createdAt: "2026-10-15T10:01:00Z"}}}},
 		settingsUnit: settingsController{state: settingsState{configJSON: config}},
@@ -155,7 +155,6 @@ func tagDesktopTestApp() (*app, *tagDesktopTestBackend, *tagDesktopTestWindow) {
 		inputs:       map[string]*string{},
 		snapshot:     application.Snapshot{Home: "C:/fixture/home", ConfigJSON: config},
 	}
-	seedPlatformConnectionsForDesktopTest(s, true, false)
 	s.ensureTagDesktopJobs().window = w
 	return s, b, w
 }
@@ -211,14 +210,14 @@ func TestTagDesktopJobStartIndependentAllPlaceholders(t *testing.T) {
 		t.Fatal("partial update changed stable item identity")
 	}
 	checked := "2026-10-15T10:03:00Z"
-	s.snapshot.TagHistory[0].GenbuStatus = domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding, CheckedAt: &checked}
+	s.snapshot.TagHistory[0].BuildStatus = domain.BuildStatus{Build: domain.StageBuilding, CheckedAt: &checked}
 	newer := next
 	newer.Sequence = 3
 	newer.Items = append([]application.TagJobItem(nil), next.Items...)
 	go watch.emit(newer)
 	w.until(t, func() bool { return s.currentTagJobView().snapshot.Sequence == 3 })
-	if s.snapshot.TagHistory[0].GenbuStatus.Build != domain.GenbuBuilding {
-		t.Fatal("local phase overwrote Genbu state")
+	if s.snapshot.TagHistory[0].BuildStatus.Build != domain.StageBuilding {
+		t.Fatal("local phase overwrote saved state")
 	}
 	stale := next
 	stale.Sequence = 1

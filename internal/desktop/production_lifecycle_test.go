@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -23,10 +22,9 @@ func TestProductionEndReturnsToIdleAndStartsWithFreshBaseline(t *testing.T) {
 			v.ReleaseStarted, v.BuildChecked = true, true
 			v.BranchQuery, v.SuggestedBranch = "synthetic", b.ReleaseBranch
 			v.Steps = map[int]productionStepView{6: {State: "prepared"}}
-			b.Tags = []production.Tag{{Name: "2.3.44", PushedAt: time.Now().UTC().Format(time.RFC3339Nano), Status: domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding}}}
+			b.Tags = []production.Tag{{Name: "2.3.44", PushedAt: time.Now().UTC().Format(time.RFC3339Nano), Status: domain.BuildStatus{Build: domain.StageBuilding}}}
 			b.RetainedWorktrees = []string{"C:/synthetic/retained-worktree"}
 			state.batches[0] = b
-			s.scheduleProductionProbe(v, b, window)
 
 			s.win = &mygo.Window{}
 			s.confirmProductionEnd(v, b)
@@ -46,7 +44,7 @@ func TestProductionEndReturnsToIdleAndStartsWithFreshBaseline(t *testing.T) {
 				v.Version != "" || v.SuggestedBranch != "" || v.Branch != "" || v.BranchQuery != "" || len(v.Steps) != 0 || !v.PreparationInvalid {
 				t.Fatalf("ended release still populates the main workspace: %+v", v)
 			}
-			if len(state.batches) != 1 || !state.batches[0].Ended || len(state.batches[0].Tags) != 1 || len(state.batches[0].RetainedWorktrees) != 1 || len(state.timers) != 0 {
+			if len(state.batches) != 1 || !state.batches[0].Ended || len(state.batches[0].Tags) != 1 || len(state.batches[0].RetainedWorktrees) != 1 {
 				t.Fatalf("ended release was not retained solely as history: %+v", state.batches)
 			}
 			s.inspectProductionOnSelection(v)
@@ -240,74 +238,6 @@ func TestProductionActiveBranchRefreshKeepsCompletedBaselineAndShowsRemoteDrift(
 	}
 	if !productionExactText(tester, "origin/master") {
 		t.Fatal("refresh kept showing a short branch after sole-remote evidence was lost")
-	}
-}
-
-func TestProductionDisabledGenbuProbeKeepsOnlyLocalHistory(t *testing.T) {
-	s, v, b, backend, window := productionRequestFixture(t)
-	state := s.ensureProduction()
-	b.Target.GenbuService = "fixture-service"
-	b.ReleaseCreatedAt = time.Now().Add(-13 * time.Hour).UTC().Format(time.RFC3339Nano)
-	b.Tags = []production.Tag{{Name: "2.3.44", PushedAt: time.Now().UTC().Format(time.RFC3339Nano), Status: domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding}}}
-	ended := productionHistoryRecord(b, strings.Repeat("a", 32), "release/2.3.42", time.Now().Add(-24*time.Hour))
-	state.batches = []production.Batch{b, ended}
-	s.scheduleProductionProbe(v, b, window)
-	if state.timers[b.ID] == nil {
-		t.Fatal("enabled service did not schedule an active build probe")
-	}
-
-	var cfg domain.AppConfig
-	if err := json.Unmarshal([]byte(s.settingsUnit.state.configJSON), &cfg); err != nil {
-		t.Fatal(err)
-	}
-	cfg.Services[0].GenbuProbeEnabled = false
-	data, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.settingsUnit.state.configJSON = string(data)
-	s.enterProductionPage()
-	if call := productionTestCall(t, backend); call.Kind != "production.list" {
-		t.Fatalf("disabled service requested a remote operation: %+v", call)
-	}
-	backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{Batches: []production.Batch{b, ended}}}}
-	productionTestUpdate(t, window)
-	if len(state.choices) != 1 || !state.choices[0].Historical || v.Busy || s.confirmationDialog != nil || len(state.timers) != 0 {
-		t.Fatal("disabled service retained active publishing, an old-release prompt, or a build probe")
-	}
-	s.productionInspect("")
-	s.scheduleProductionProbe(v, b, window)
-	if v.Busy || len(backend.calls) != 0 || len(state.timers) != 0 {
-		t.Fatal("disabled service accepted an inspection or scheduled another probe")
-	}
-
-	tester := productionIterationTester(s, 960, false)
-	if !tester.HasText("示例服务（历史）") || tester.HasText("开始新发布") || tester.HasText("构建生产 Tag") || tester.HasText("合并分支") {
-		t.Fatal("the main page did not switch to history-only access")
-	}
-	if _, found := tester.Find("结束批次"); found {
-		t.Fatal("active production actions remained accessible")
-	}
-
-	d := openProductionHistoryTest(t, s, v, backend, window)
-	if len(s.productionHistoryRecords(d)) != 2 {
-		t.Fatal("read-only history should retain both active and ended batches")
-	}
-	s.publishProductionPresentation()
-	tester.Frame()
-	if _, found := tester.Find("更多批次操作 · " + ended.ReleaseBranch); found {
-		t.Fatal("read-only history still exposes changes")
-	}
-	s.viewProductionHistory(d, ended)
-	s.publishProductionPresentation()
-	tester.Frame()
-	if !tester.HasText("生产 Tag 记录") || !tester.HasText(ended.Tags[0].Name) ||
-		tester.HasText("构建成功") || tester.HasText("构建日志") || tester.HasText("刷新状态") {
-		t.Fatal("local Tag details or Genbu visibility were incorrect")
-	}
-	s.requestProductionHistoryDetail(d, ended, "production.refresh-build")
-	if v.Busy || len(backend.calls) != 0 {
-		t.Fatal("read-only history accepted a remote refresh")
 	}
 }
 

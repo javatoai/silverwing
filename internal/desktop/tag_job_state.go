@@ -2,8 +2,10 @@ package desktop
 
 import (
 	"context"
+	"silverwing-go/internal/domain"
 	"slices"
 	"sync"
+	"time"
 
 	"silverwing-go/internal/application"
 )
@@ -11,7 +13,7 @@ import (
 // Views and subscriptions belong to the window thread. Only the worker set is
 // shared with background requests, so closing never races the presentation map.
 type tagDesktopJobs struct {
-	window         tagGenbuAutoProbeWindow
+	window         tagJobWindow
 	views          map[application.TagJobScope]*tagDesktopJobView
 	current        *tagDesktopJobSubscription
 	mu             sync.Mutex
@@ -85,7 +87,7 @@ func (s *app) currentTagJobView() *tagDesktopJobView {
 	return s.releaseUnit.state.tagJobs.views[s.tagJobScope()]
 }
 
-// Job records own local execution state. Preserve independently newer Genbu
+// Job records own local execution state. Preserve independently newer saved
 // results when a phase event carries an earlier copy of the same Tag version.
 func (s *app) upsertTagJobRecords(snapshot application.TagJobSnapshot) {
 	for _, item := range snapshot.Items {
@@ -112,8 +114,8 @@ func (s *app) upsertTagJobRecords(snapshot application.TagJobSnapshot) {
 				found = true
 				break
 			}
-			if existing.Tag == incoming.Tag && !tagGenbuStatusNewer(incoming, existing) {
-				incoming.GenbuStatus = existing.GenbuStatus
+			if existing.Tag == incoming.Tag && !tagBuildStatusNewer(incoming, existing) {
+				incoming.BuildStatus = existing.BuildStatus
 			}
 			s.snapshot.TagHistory[i] = incoming
 			found = true
@@ -125,14 +127,14 @@ func (s *app) upsertTagJobRecords(snapshot application.TagJobSnapshot) {
 	}
 }
 
-func tagGenbuStatusNewer(incoming, existing application.TagRecord) bool {
-	if incoming.GenbuStatus.CheckedAt == nil {
+func tagBuildStatusNewer(incoming, existing application.TagRecord) bool {
+	if incoming.BuildStatus.CheckedAt == nil {
 		return false
 	}
-	if existing.GenbuStatus.CheckedAt == nil {
+	if existing.BuildStatus.CheckedAt == nil {
 		return true
 	}
-	return tagRecordTime(*incoming.GenbuStatus.CheckedAt).After(tagRecordTime(*existing.GenbuStatus.CheckedAt))
+	return tagRecordTime(*incoming.BuildStatus.CheckedAt).After(tagRecordTime(*existing.BuildStatus.CheckedAt))
 }
 
 func (s *app) restoreActiveTagJobRecords() {
@@ -174,7 +176,6 @@ func (s *app) acceptTagJobSnapshot(view *tagDesktopJobView, scope application.Ta
 		if completed {
 			// The task lease has been released. Read history again so a newly
 			// completed batch also observes the configured retention allowance.
-			s.ensureTagGenbuAutoProbeState().refreshPending = true
 		}
 		for _, item := range snapshot.Items {
 			if item.Kind != "tag.workspace-check" || !item.Done {
@@ -363,4 +364,9 @@ func (s *app) consumeTagBatchFocus(batchID string) bool {
 	}
 	view.focusBatch = ""
 	return true
+}
+
+func tagRecordTime(value string) time.Time {
+	parsed, _ := domain.ParseSilverWingTime(value)
+	return parsed
 }

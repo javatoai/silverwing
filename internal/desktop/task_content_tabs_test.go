@@ -12,7 +12,6 @@ func TestTaskContentTabsOnActiveAndArchivedTasks(t *testing.T) {
 	for _, page := range []string{"tasks", "archive"} {
 		t.Run(page, func(t *testing.T) {
 			s := newApp(nil, Options{Page: page, CapturePath: "task-content-tabs"})
-			seedPlatformConnectionsForDesktopTest(s, true, false)
 			s.taskUnit.state.tasks = []task{{id: "task-a", title: "示例任务", archived: page == "archive"}}
 			tester := ui.NewTester(func() { s.taskWorkspaceDetail(setTheme(false)) }, 1100, 600)
 			row, ok := tester.Find("任务内容页签")
@@ -23,7 +22,7 @@ func TestTaskContentTabsOnActiveAndArchivedTasks(t *testing.T) {
 				t.Fatal("removed task notes tab is still visible")
 			}
 			lastX := row.X - 1
-			for _, name := range []string{"任务分支", "任务资料", "任务进展", "需求详情", "Tag", "任务文件", "服务信息", "终端"} {
+			for _, name := range []string{"任务分支", "任务资料", "任务进展", "需求详情", "Tag", "任务文件", "终端"} {
 				bounds, found := tester.Find(name)
 				if !found || bounds.X <= lastX || bounds.Y < row.Y || bounds.Y+bounds.H > row.Y+row.H {
 					t.Fatalf("%q is missing or out of order in the task tabs row: %+v", name, bounds)

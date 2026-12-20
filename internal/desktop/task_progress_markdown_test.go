@@ -86,7 +86,7 @@ func TestTaskProgressMarkdownVerifyRecord(t *testing.T) {
 }
 
 func TestTaskProgressMarkdownPlainLogs(t *testing.T) {
-	for _, text := range []string{"UAT pay-center 1.2.3 已发布，订单 a_b_c", "https://example.org/path?a=b#link", "code=200 | OK\nstatus: success"} {
+	for _, text := range []string{"pay-center 1.2.3 已推送，订单 a_b_c", "https://example.org/path?a=b#link", "code=200 | OK\nstatus: success"} {
 		if _, ok := progressMarkdownPreview(taskprogress.TimelineRow{Body: text, Text: text}, ""); ok {
 			t.Errorf("misclassified log %q as Markdown", text)
 		}

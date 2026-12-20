@@ -16,20 +16,20 @@ func TestTagTextListGroupsSelectableAndUnavailableServices(t *testing.T) {
 	var out bytes.Buffer
 	o := options{command: "list"}
 	o.outputResult(&out, io.Discard, []application.CLITagTarget{
-		{Service: "支付", Module: "api", SelectionKey: "payment:api", Selectable: true, SourceBranch: "feature/x", Remote: "origin", TargetBranch: "uat"},
-		{Service: "支付", Module: "worker", SelectionKey: "payment:worker", SourceBranch: "feature/x", Remote: "origin", TargetBranch: "origin/uat", Error: "模块未启用 Tag"},
+		{Service: "支付", Module: "api", SelectionKey: "payment:api", Selectable: true, SourceBranch: "feature/x", Remote: "origin", TargetBranch: "staging"},
+		{Service: "支付", Module: "worker", SelectionKey: "payment:worker", SourceBranch: "feature/x", Remote: "origin", TargetBranch: "origin/staging", Error: "模块未启用 Tag"},
 	}, 0, nil)
 	want := `服务列表: 2 项（1 项可选）
 
 支付 / api: 可选
   服务选择值: payment:api
   源分支: feature/x
-  目标分支: origin/uat
+  目标分支: origin/staging
 
 支付 / worker: 不可选
   服务选择值: payment:worker
   源分支: feature/x
-  目标分支: origin/uat
+  目标分支: origin/staging
   原因: 模块未启用 Tag
 `
 	if got := out.String(); got != want {
@@ -38,7 +38,7 @@ func TestTagTextListGroupsSelectableAndUnavailableServices(t *testing.T) {
 }
 
 func TestTagTextPreflightShowsDecisionAndBranches(t *testing.T) {
-	target, version := "uat", "1.2.3.beta-1"
+	target, version := "staging", "1.2.3.beta-1"
 	item := application.CLITagPreflightItem{
 		Target: application.CLITagTarget{Service: "支付", Module: "api", SelectionKey: "payment:api"},
 		Preview: delivery.TagPreflight{
@@ -49,7 +49,7 @@ func TestTagTextPreflightShowsDecisionAndBranches(t *testing.T) {
 	o := options{command: "build", dryRun: true}
 	o.outputResult(&out, io.Discard, application.CLITagPreflightResult{ID: "preview-1", Items: []application.CLITagPreflightItem{item}}, 0, nil)
 	checkTagText(t, out.String(), "预检编号: preview-1\n预检结果: 预检全部通过（1 项）\n\n支付 / api: 预检通过",
-		"  服务选择值: payment:api", "  源分支: feature/x", "  目标分支: origin/uat", "  预估 Tag: "+version)
+		"  服务选择值: payment:api", "  源分支: feature/x", "  目标分支: origin/staging", "  预估 Tag: "+version)
 
 	out.Reset()
 	item.Preview.ConflictFiles = []string{"dir/测试.txt"}
@@ -70,13 +70,13 @@ func TestTagTextStatusReportsOnlyGitEvidence(t *testing.T) {
 	row := delivery.TagObservation{
 		TagOperationReport: delivery.TagOperationReport{Operation: domain.TagOperation{
 			OperationID: "op-a", ServiceName: "支付", Tag: &tag, State: domain.TagOperationSuccess,
-			GenbuStatus: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess, UAT: domain.GenbuSuccess},
+			BuildStatus: domain.BuildStatus{Build: domain.StageSuccess},
 		}},
 		Git: delivery.TagPushStatus{State: "PUSHED", SHA: "deadbeef"},
 	}
 	o.outputResult(&out, io.Discard, []delivery.TagObservation{row}, 0, nil)
 	checkTagText(t, out.String(), "批次 ID: batch-a\n\n服务: 支付\n  操作 ID: op-a", "  Tag: "+tag, "远端提交: deadbeef", "整批 Tag 已推送且提交一致")
-	if strings.Contains(out.String(), "Genbu") || strings.Contains(out.String(), "UAT") {
+	if strings.Contains(out.String(), "buildStatus") {
 		t.Fatal(out.String())
 	}
 	out.Reset()

@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"context"
+	"github.com/egoist/mygo"
 	"testing"
 	"time"
 
@@ -81,7 +82,13 @@ func TestProductionBuildPrefersTypedBackend(t *testing.T) {
 	if err := tester.Click("构建 Tag"); err != nil {
 		t.Fatal(err)
 	}
+	s.win = &mygo.Window{}
 	productionTestUpdate(t, window)
+	if s.confirmationDialog == nil || len(typed.publish) != 0 {
+		t.Fatal("expected a confirmation before publishing")
+	}
+	s.win = nil
+	s.finishConfirmationDialog(s.confirmationDialog, 0)
 	productionTestUpdate(t, window)
 	tester.Frame()
 	if len(base.calls) != 0 || len(typed.prepare) != 1 || len(typed.publish) != 1 {

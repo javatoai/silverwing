@@ -18,7 +18,6 @@ func TestProductionClearHistoryRequiresSeparateOldReleaseScopeAndRechecksOperati
 	if err != nil {
 		t.Fatal(err)
 	}
-	useVerifiedGenbuFixture(t, a)
 	service := production.New(a.Paths, nil, nil, nil)
 	tokens, old := map[string]string{}, map[string]string{}
 	for i, kind := range []string{"expired", "ended", "fresh", "wrong-service", "not-explicit", "building", "conflict", "changed"} {
@@ -39,7 +38,7 @@ func TestProductionClearHistoryRequiresSeparateOldReleaseScopeAndRechecksOperati
 		case "not-explicit":
 			delete(old, b.ID)
 		case "building":
-			b.Tags = []production.Tag{{Name: "1.2.3", PushedAt: b.ReleaseCreatedAt, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding}}}
+			b.Tags = []production.Tag{{Name: "1.2.3", PushedAt: b.ReleaseCreatedAt, Status: domain.BuildStatus{Build: domain.StageBuilding}}}
 		case "conflict":
 			b.Phase = "CONFLICT"
 		}
@@ -63,11 +62,11 @@ func TestProductionClearHistoryRequiresSeparateOldReleaseScopeAndRechecksOperati
 		t.Fatal(err)
 	}
 	report := result.Data.(ProductionHistoryClearResult)
-	if !slices.Equal(report.Cleared, []string{strings.Repeat("1", 32), strings.Repeat("2", 32)}) || len(report.Failures) != 6 {
+	if !slices.Equal(report.Cleared, []string{strings.Repeat("1", 32), strings.Repeat("2", 32), strings.Repeat("6", 32)}) || len(report.Failures) != 5 {
 		t.Fatalf("unexpected clearing result: %+v", report)
 	}
 	remaining, err := service.Store.List()
-	if err != nil || len(remaining) != 6 {
+	if err != nil || len(remaining) != 5 {
 		t.Fatal("wrong remaining set", len(remaining), err)
 	}
 	for _, b := range remaining {
@@ -82,7 +81,6 @@ func TestProductionClearHistoryUsesConfirmedLocalRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	useVerifiedGenbuFixture(t, app)
 	service := production.New(app.Paths, nil, nil, nil)
 	worktree := t.TempDir()
 	marker := filepath.Join(worktree, "unfinished.go")

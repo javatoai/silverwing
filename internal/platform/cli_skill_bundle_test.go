@@ -46,7 +46,7 @@ func TestCLISkillBundleInstallsEmbeddedReferencesAndRepairsMissingFile(t *testin
 	}
 	requireCLIBundleFixture(t, entry, entryContents)
 	references, err := fs.ReadDir(embedded, "references")
-	if err != nil || len(references) != 5 {
+	if err != nil || len(references) != 3 {
 		t.Fatalf("embedded references = %v, err = %v", references, err)
 	}
 	for _, ref := range references {
@@ -114,7 +114,7 @@ func TestCLISkillBundleConfirmsLegacyAndRejectsStaleReference(t *testing.T) {
 	}
 	requireCLIBundleFixture(t, entry, oldContents)
 	requireCLIBundleFixture(t, existing, userRef)
-	if _, err := os.Stat(filepath.Join(refDir, "dragon.md")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(refDir, "tag-build.md")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stale confirmation wrote another reference: %v", err)
 	}
 	current, err := install("")
@@ -180,7 +180,7 @@ func TestCLISkillRoutesPlatformActionsToNativeCommands(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for _, removed := range []string{"sw service ", "sw uat ", "sw dragon ", "sw tag remote-list", "sw tag query", "sw tag logs", "--namespace"} {
+		for _, removed := range []string{"sw service ", "sw tag remote-list", "sw tag query", "sw tag logs", "--namespace"} {
 			if strings.Contains(string(content), removed) {
 				t.Errorf("%s recommends removed command %q", name, removed)
 			}
@@ -191,7 +191,7 @@ func TestCLISkillRoutesPlatformActionsToNativeCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"sw worktree request", "--wait --json", "sw tag status", "genbu query-service-pods", "genbu query-tag", "genbu help release-pods", "dragon test-approval", "dragon-cli"} {
+	for _, want := range []string{"sw worktree request", "--wait --json", "sw tag status"} {
 		if !strings.Contains(documents.String(), want) {
 			t.Errorf("missing guidance for %q", want)
 		}

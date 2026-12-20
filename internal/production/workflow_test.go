@@ -16,31 +16,16 @@ import (
 	"silverwing-go/internal/workspace"
 )
 
-type fakeGenbu struct {
-	versions    []string
-	versionErr  error
-	calls       int
-	status      domain.GenbuStageStatus
-	statusCalls int
-	onStatus    func()
-	onVersions  func()
-}
-
-func (g *fakeGenbu) Versions(context.Context, domain.AppConfig, string) ([]string, error) {
-	g.calls++
-	if g.onVersions != nil {
-		g.onVersions()
+func (f *fixture) baseline(tag string) {
+	f.t.Helper()
+	_, err := f.s.Config.Update(func(c domain.AppConfig) (domain.AppConfig, error) {
+		c.Services[0].ProductionBaseline = tag
+		return c, nil
+	})
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	return append([]string{}, g.versions...), g.versionErr
 }
-func (g *fakeGenbu) Status(context.Context, domain.AppConfig, string, string) (domain.GenbuTagProbeStatus, error) {
-	g.statusCalls++
-	if g.onStatus != nil {
-		g.onStatus()
-	}
-	return domain.GenbuTagProbeStatus{Build: g.status, Production: domain.GenbuSuccess}, nil
-}
-
 func TestProductionConfigChangesRejectBeforeBatchMutation(t *testing.T) {
 	f := newFixture(t)
 	b := f.create()
@@ -56,7 +41,7 @@ func TestProductionConfigChangesRejectBeforeBatchMutation(t *testing.T) {
 		change    func(*domain.AppConfig)
 		operation func() error
 	}{
-		{"merge-service-change", func(c *domain.AppConfig) { c.Services[0].GenbuServiceName = "changed" }, func() error {
+		{"merge-service-change", func(c *domain.AppConfig) { c.Services[0].ProductionMergeMode = "ff-only" }, func() error {
 			_, e := f.s.MergeFeature(context.Background(), b.ID, "feature/one", sha, b.ReleaseSHA)
 			return e
 		}},
@@ -99,80 +84,6 @@ func TestProductionConfigChangesRejectBeforeBatchMutation(t *testing.T) {
 	}
 }
 
-func TestProductionBuildProbeRejectsLateConfigChange(t *testing.T) {
-	f := newFixture(t)
-	b := f.create()
-	b.Tags = []Tag{{Name: "2.3.44", Commit: b.ReleaseSHA, Status: unknownStatus()}}
-	original, err := f.s.Config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.g.onStatus = func() {
-		c, err := f.s.Config.Load()
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.Services[0].GenbuServiceName = "changed-during-probe"
-		if err := f.s.Config.Save(c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, pending := range []bool{false, true} {
-		t.Run(fmt.Sprintf("pending-%t", pending), func(t *testing.T) {
-			if err := f.s.Config.Save(original); err != nil {
-				t.Fatal(err)
-			}
-			b.Intent, b.Phase = nil, "READY"
-			if pending {
-				b.Intent, b.Phase = &Intent{Kind: "sync", Step: "main"}, "SYNC_MAIN"
-			}
-			if err := f.s.Store.Save(&b); err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(f.s.Store.Directory, b.ID+".json")
-			before, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.s.RefreshBuild(context.Background(), b.ID); err == nil {
-				t.Error("late status accepted after config change")
-			}
-			after, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !pending && string(before) != string(after) {
-				t.Error("late status changed saved batch")
-			}
-			stored, err := f.s.Store.Load(b.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if digest(stored.Tags) != digest(b.Tags) {
-				t.Error("late status was saved with pending operation")
-			}
-		})
-	}
-}
-
-func TestProductionMixedRuntimeInvalidatesBuildConfirmation(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
-	b := f.sync(f.create())
-	git := &observedGit{Git: f.git}
-	f.s.Git = git
-	f.g.versions = []string{"2.3.43", "2.3.40"}
-	if _, _, err := f.s.InspectBatch(ctx, b.ID); !errors.Is(err, ErrProductionBaselineUnavailable) {
-		t.Fatalf("inspection reused the stored baseline: %v", err)
-	}
-	if _, _, err := f.s.PrepareTag(ctx, b.ID, b.TagPlan.Preview); !errors.Is(err, ErrProductionBaselineUnavailable) {
-		t.Fatalf("preparation reused the stored baseline: %v", err)
-	}
-	if _, err := f.s.Publish(ctx, b.ID, b.TagPlan.Token); err == nil || git.pushes != 0 {
-		t.Fatalf("failed preparation left the previous confirmation usable: pushes=%d, err=%v", git.pushes, err)
-	}
-}
-
 func TestProductionPublishRejectsUnverifiedBaselinePlan(t *testing.T) {
 	f := newFixture(t)
 	b := f.sync(f.create())
@@ -193,7 +104,6 @@ type fixture struct {
 	t                              *testing.T
 	root, remote, repo, seed, base string
 	s                              *Service
-	g                              *fakeGenbu
 	git                            *workspace.GitClient
 	selection                      Selection
 }
@@ -236,7 +146,7 @@ func newProductionFixture(t *testing.T, managed bool) *fixture {
 	tasks := filepath.Join(root, "tasks")
 	c.TaskRoot = &tasks
 	c.Repositories = []domain.RepositoryConfig{{ID: "repo", Name: "synthetic", RootPath: f.repo, GitCommonDirectory: filepath.Join(f.repo, ".git")}}
-	c.Services = []domain.GroupServiceConfig{{ID: "service", RepositoryID: "repo", DisplayName: "synthetic-service", Enabled: true, MasterBranch: "origin/master", TestTagBaselineRef: "origin/release/test", GenbuProbeEnabled: true, GenbuServiceName: "synthetic", DevelopmentTool: domain.DevelopmentToolVisualStudioCode,
+	c.Services = []domain.GroupServiceConfig{{ID: "service", RepositoryID: "repo", DisplayName: "synthetic-service", Enabled: true, MasterBranch: "origin/master", TestTagBaselineRef: "origin/release/test", ProductionBaseline: "2.3.43", DevelopmentTool: domain.DevelopmentToolVisualStudioCode,
 		Modules: []domain.ServiceModuleConfig{{ID: "default", Name: "default", Strategy: domain.WorkspaceStandardWorktree, TagMode: domain.TagBuildMergeToTargetBranch}}}}
 	if managed {
 		f.selection = Selection{ServiceID: "service"}
@@ -245,8 +155,6 @@ func newProductionFixture(t *testing.T, managed bool) *fixture {
 		t.Fatal(err)
 	}
 	f.s = New(paths, store, f.git, process.NewRunner())
-	f.g = &fakeGenbu{versions: []string{"2.3.43"}, status: domain.GenbuBuilding}
-	f.s.Genbu = f.g
 	return f
 }
 
@@ -364,14 +272,11 @@ func TestProductionEveryTagRefreshesAndMergesRuntimeBaseline(t *testing.T) {
 	fix := f.feature("hotfix/online", "online-fix.txt", "fix\n", f.base)
 	f.run(f.seed, "tag", "-a", "2.3.43.1", fix, "-m", "online fix")
 	f.run(f.seed, "push", "origin", "2.3.43.1")
-	f.g.versions = []string{"2.3.43.1"}
+	f.baseline("2.3.43.1")
 	sha = f.feature("feature/two", "feature-two.txt", "two\n", f.base)
 	b = f.merge(b, "feature/two", sha)
-	beforeCalls := f.g.calls
 	b = f.sync(b)
-	if f.g.calls <= beforeCalls {
-		t.Fatal("per-Tag runtime query was skipped")
-	}
+
 	for _, head := range []string{b.MainSHA, b.ReleaseSHA} {
 		ok, err := f.s.ancestor(context.Background(), b.Target, fix, head)
 		if err != nil || !ok {
@@ -407,7 +312,6 @@ func TestProductionConflictSurvivesRestartAndRequiresCommittedResolution(t *test
 	}
 	worktree := paused.Intent.Merge.Worktree
 	f.s = New(f.s.Paths, f.s.Config, f.git, process.NewRunner())
-	f.s.Genbu = f.g
 	f.write(worktree, "base.txt", "resolved\n")
 	f.run(worktree, "add", "base.txt")
 	if _, err := f.s.Resume(context.Background(), b.ID); err == nil {
@@ -437,7 +341,7 @@ func TestProductionPreparationRejectsProductionAndConfigChanges(t *testing.T) {
 	fix := f.feature("hotfix/new", "fix.txt", "fix\n", f.base)
 	f.run(f.seed, "tag", "2.3.43.1", fix)
 	f.run(f.seed, "push", "origin", "2.3.43.1")
-	f.g.versions = []string{"2.3.43.1"}
+	f.baseline("2.3.43.1")
 	if _, _, err := f.s.PrepareTag(context.Background(), b.ID, b.TagPlan.Preview); err == nil {
 		t.Fatal("new production deployment bypassed preparation")
 	}
@@ -445,7 +349,7 @@ func TestProductionPreparationRejectsProductionAndConfigChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.Services[0].GenbuServiceName = "another-service"
+	c.Services[0].ProductionMergeMode = "ff-only"
 	if err := f.s.Config.Save(c); err != nil {
 		t.Fatal(err)
 	}
@@ -564,7 +468,7 @@ func TestProductionResumeRechecksRuntimeBeforeSyncWrites(t *testing.T) {
 	fix := f.feature("hotfix/new", "fix.txt", "fix\n", f.base)
 	f.run(f.seed, "tag", "2.3.43.1", fix)
 	f.run(f.seed, "push", "origin", "2.3.43.1")
-	f.g.versions = []string{"2.3.43.1"}
+	f.baseline("2.3.43.1")
 	_, p, err := f.s.InspectBatch(context.Background(), b.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -576,7 +480,7 @@ func TestProductionResumeRechecksRuntimeBeforeSyncWrites(t *testing.T) {
 	}
 	oldWorktree := b.Intent.Merge.Worktree
 	f.s.Git = f.git
-	f.g.versions = []string{"2.3.43"}
+	f.baseline("2.3.43")
 	if _, err = f.s.Resume(context.Background(), b.ID); err == nil {
 		t.Fatal("resumed an outdated production observation")
 	}
@@ -652,7 +556,7 @@ func TestProductionEndedBatchReconcilesWithoutRemoteWrites(t *testing.T) {
 					t.Fatal("accepted Tag missing from ended history")
 				}
 				b, err = f.s.RefreshBuild(context.Background(), b.ID)
-				if err != nil || b.Tags[0].Status.Build != f.g.status {
+				if err != nil || b.Tags[0].Status.Build != domain.StageUnknown {
 					t.Fatalf("ended Tag status: %v", err)
 				}
 			} else {
@@ -777,13 +681,15 @@ func TestProductionInvalidRuntimeBlocksBaselineAndCreation(t *testing.T) {
 		versionErr error
 		wantError  string
 	}{
-		{name: "empty", wantError: "Genbu 未发现线上生产版本"},
-		{name: "mixed", versions: []string{"2.3.43", "2.3.42"}, wantError: "Genbu 发现多个线上生产版本"},
-		{name: "unavailable", versions: []string{"2.3.43"}, versionErr: errors.New("synthetic authentication failure"), wantError: "读取 Genbu 线上生产版本失败"},
-		{name: "missing remote Tag", versions: []string{"2.3.42"}, wantError: "线上生产 Tag 2.3.42 在远端不存在"},
+		{name: "empty", wantError: "请在服务 Git 设置填写生产基线 Tag"},
+		{name: "missing remote Tag", versions: []string{"2.3.42"}, wantError: "生产基线 Tag 2.3.42 在远端不存在"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f.g.versions, f.g.versionErr = tc.versions, tc.versionErr
+			if len(tc.versions) == 0 {
+				f.baseline("")
+			} else {
+				f.baseline(tc.versions[0])
+			}
 			p, err := f.s.Inspect(ctx, f.selection)
 			if !errors.Is(err, ErrProductionBaselineUnavailable) || !strings.Contains(err.Error(), tc.wantError) || p.ProductionSHA != "" || p.SuggestedVersion != "" {
 				t.Fatalf("invalid baseline accepted: %+v / %v", p, err)
@@ -827,7 +733,7 @@ func TestProductionMainConflictAndReleaseSyncConflictKeepTheirStages(t *testing.
 		fix := f.feature("hotfix/online", "base.txt", "online change\n", f.base)
 		f.run(f.seed, "tag", "2.3.43.1", fix)
 		f.run(f.seed, "push", "origin", "2.3.43.1")
-		f.g.versions = []string{"2.3.43.1"}
+		f.baseline("2.3.43.1")
 		p, err := f.s.Inspect(context.Background(), f.selection)
 		if err != nil {
 			t.Fatal(err)
@@ -859,7 +765,7 @@ func TestProductionMainConflictAndReleaseSyncConflictKeepTheirStages(t *testing.
 		fix := f.feature("hotfix/online", "base.txt", "online change\n", f.base)
 		f.run(f.seed, "tag", "2.3.43.1", fix)
 		f.run(f.seed, "push", "origin", "2.3.43.1")
-		f.g.versions = []string{"2.3.43.1"}
+		f.baseline("2.3.43.1")
 		_, p, err := f.s.InspectBatch(context.Background(), b.ID)
 		if err != nil {
 			t.Fatal(err)
@@ -876,8 +782,8 @@ func TestProductionMainConflictAndReleaseSyncConflictKeepTheirStages(t *testing.
 		if err == nil || b.Intent == nil || b.Intent.Step != "release-sync" {
 			t.Fatalf("release sync conflict: %v", err)
 		}
-		if f.run(f.remote, "rev-parse", "refs/heads/master") != fix {
-			t.Fatal("main success checkpoint was lost")
+		if f.run(f.remote, "rev-parse", "refs/heads/master") != p.MainSHA || f.run(f.remote, "show", "-s", "--format=%P", p.MainSHA) != f.base+" "+fix {
+			t.Fatal("main merge commit was lost or has unexpected parents")
 		}
 		wt := b.Intent.Merge.Worktree
 		f.write(wt, "base.txt", "resolved release and production\n")
@@ -952,7 +858,7 @@ func TestProductionInterruptedTagPushAndWriteFailureAreIdempotent(t *testing.T) 
 	}
 	git := &observedGit{Git: f.git}
 	f.s.Git = git
-	f.g.versionErr = errors.New("synthetic production query failure")
+	f.baseline("")
 	batchFile := filepath.Join(f.s.Store.Directory, b.ID+".json")
 	before, err := os.ReadFile(batchFile)
 	if err != nil {
@@ -968,7 +874,7 @@ func TestProductionInterruptedTagPushAndWriteFailureAreIdempotent(t *testing.T) 
 	if _, err := f.s.Resume(context.Background(), b.ID); !errors.Is(err, ErrProductionBaselineUnavailable) || git.pushes != 0 {
 		t.Fatalf("recovery retried an unpushed Tag without a live baseline: pushes=%d, err=%v", git.pushes, err)
 	}
-	f.g.versionErr = nil
+	f.baseline("2.3.43")
 	lostReceipt := &afterPushFailure{Git: f.git}
 	f.s.Git = &beforePushHook{Git: lostReceipt, hook: func([]string) error {
 		if created != 2 {
@@ -984,10 +890,9 @@ func TestProductionInterruptedTagPushAndWriteFailureAreIdempotent(t *testing.T) 
 		t.Fatal("unverified push generated a receipt")
 	}
 	f.s.Git = git
-	f.g.versionErr = errors.New("synthetic production query failure")
-	calls := f.g.calls
+	f.baseline("")
 	done, err := f.s.Resume(ctx, b.ID)
-	f.g.versionErr = nil
+	f.baseline("2.3.43")
 	if created != 2 {
 		t.Fatalf("receipt reconciliation reported a created Tag, total events = %d", created)
 	}
@@ -997,25 +902,20 @@ func TestProductionInterruptedTagPushAndWriteFailureAreIdempotent(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(done.Tags) != 1 || done.Intent != nil || f.g.calls != calls || git.pushes != 0 {
-		t.Fatalf("receipt reconciliation did not finish read-only: live queries=%d, pushes=%d", f.g.calls-calls, git.pushes)
+	if len(done.Tags) != 1 || done.Intent != nil || git.pushes != 0 {
+		t.Fatalf("receipt reconciliation did not finish read-only: pushes=%d", git.pushes)
 	}
 	if _, err = f.s.Publish(context.Background(), b.ID, b.TagPlan.Token); err == nil {
 		t.Fatal("stale Tag confirmation reused")
 	}
-	f.g.status = domain.GenbuFailed
+
 	done, err = f.s.RefreshBuild(context.Background(), b.ID)
-	if err != nil || done.Tags[0].Status.Build != domain.GenbuFailed {
+	if err != nil || done.Tags[0].Status.ObservationFailed() {
 		t.Fatalf("failed build status %v", err)
 	}
 	done = f.sync(done)
 	if done.TagPlan == nil || done.TagPlan.Tag != "2.3.44.1" || len(done.Tags) != 1 {
 		t.Fatal("explicit check should prepare, but not publish, the next unchanged Tag")
-	}
-	f.g.status = domain.GenbuSuccess
-	done, err = f.s.RefreshBuild(context.Background(), b.ID)
-	if err != nil || len(done.Tags) != 1 || done.Tags[0].Status.Build != domain.GenbuSuccess {
-		t.Fatal("platform rebuild did not refresh original Tag")
 	}
 }
 

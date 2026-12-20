@@ -4,8 +4,6 @@
 
 ## Install and upgrade
 
-Check [GitHub Releases](https://github.com/javatoai/silverwing/releases) for available packages. This guide covers `master`. If **Independent Supervision (独立监督)** is missing, check the version in **Settings → About (设置 → 关于)**. Version v0.0.32 predates this feature. [Build the portable app on Windows](RELEASE.md#build-on-windows) from `master` and follow the [supervision guide](codex-supervision.en.md).
-
 - **Windows x64** supports Setup EXE, MSI and portable ZIP. For the ZIP, extract the whole folder to a permanent location and keep `resources` beside `silverwing.exe`.
 - **Apple silicon** uses a DMG. Copy the entire application to Applications. The app has an ad-hoc signature without Developer ID signing or Apple notarization. If macOS blocks it, verify the source before using Privacy & Security to allow it.
 - **Manual upgrades** should use the same package type. Keep your task data, close Silverwing, install the new build and verify its version and task paths. If you move the executable, recheck the Silverwing hook paths in Codex.

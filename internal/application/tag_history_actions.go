@@ -11,17 +11,10 @@ import (
 )
 
 func tagHistoryAction(kind string) bool {
-	return kind == "tag.history" || kind == "tag.history.refresh" || kind == "tag.history.delete" || kind == "tag.history.clear" || kind == "tag.history.build-log"
+	return kind == "tag.history" || kind == "tag.history.refresh" || kind == "tag.history.delete" || kind == "tag.history.clear"
 }
 
 func (a *App) tagHistoryAction(ctx context.Context, action Action) (ActionResult, error) {
-	if action.Kind == "tag.history.build-log" {
-		client, err := a.genbuClient(ctx)
-		if err != nil {
-			return ActionResult{}, err
-		}
-		return a.tagHistoryBuildLogAction(ctx, action, client)
-	}
 	if err := ctx.Err(); err != nil {
 		return ActionResult{}, err
 	}
@@ -49,20 +42,7 @@ func (a *App) tagHistoryAction(ctx context.Context, action Action) (ActionResult
 		if err != nil {
 			return ActionResult{}, err
 		}
-		if !a.platformReadyFor(config, "genbu") {
-			return ActionResult{Message: "Tag 历史已刷新", Data: TagHistoryRefreshResult{Records: items}}, nil
-		}
-		_, probeErr := service.Probe(ctx, config, scope, true)
-		refreshed, readErr := a.readTagHistoryRecords(ctx, config, scope)
-		if readErr == nil {
-			items = refreshed
-		}
-		statusErr := errors.Join(probeErr, readErr)
-		refresh := TagHistoryRefreshResult{Records: items}
-		if statusErr != nil {
-			refresh.StatusError = statusErr.Error()
-		}
-		return ActionResult{Message: "Tag 历史及 Genbu 状态已刷新", Data: refresh}, nil
+		return ActionResult{Message: "Tag 历史已刷新", Data: TagHistoryRefreshResult{Records: items}}, nil
 	}
 	var deleted int
 	if action.Kind == "tag.history.clear" {
@@ -94,7 +74,7 @@ func (a *App) tagHistoryAction(ctx context.Context, action Action) (ActionResult
 }
 
 // TagHistoryRefreshResult keeps the local history available even when a
-// remote Genbu probe fails or only updates part of the task's records.
+// record refresh fails or only updates part of the task's records.
 type TagHistoryRefreshResult struct {
 	Records     []TagRecord `json:"records"`
 	StatusError string      `json:"statusError,omitempty"`

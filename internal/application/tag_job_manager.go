@@ -12,17 +12,14 @@ import (
 )
 
 type tagJobManager struct {
-	app          *App
-	mu           sync.Mutex
-	jobs         map[string]*tagJob // one current/last job per task, not per batch
-	resources    map[string]bool    // shared across every task and later batch
-	pending      []*tagJobWork
-	closed       bool
-	wg           sync.WaitGroup
-	openTask     func(domain.AppConfig, string) (tagTaskRunner, error)
-	probeFlights map[string]*tagProbeFlight
-	probe        tagJobProbeFunc
-	requireRetag func(context.Context) error
+	app       *App
+	mu        sync.Mutex
+	jobs      map[string]*tagJob // one current/last job per task, not per batch
+	resources map[string]bool    // shared across every task and later batch
+	pending   []*tagJobWork
+	closed    bool
+	wg        sync.WaitGroup
+	openTask  func(domain.AppConfig, string) (tagTaskRunner, error)
 }
 
 type tagJob struct {
@@ -414,15 +411,15 @@ func (m *tagJobManager) runWork(w *tagJobWork) {
 }
 
 func (m *tagJobManager) setRecordLocked(w *tagJobWork, operation domain.TagOperation) {
-	if current := w.view.Record; current != nil && current.ID == operation.OperationID && current.Tag != "" && current.Tag == value(operation.Tag) && current.GenbuStatus.CheckedAt != nil &&
-		!tagStatusNewer(operation.GenbuStatus, current.GenbuStatus) {
-		operation.GenbuStatus = current.GenbuStatus
+	if current := w.view.Record; current != nil && current.ID == operation.OperationID && current.Tag != "" && current.Tag == value(operation.Tag) && current.BuildStatus.CheckedAt != nil &&
+		!tagStatusNewer(operation.BuildStatus, current.BuildStatus) {
+		operation.BuildStatus = current.BuildStatus
 	}
 	record := tagRecord(w.job.state.Scope.TaskID, delivery.DescribeTagOperation(operation, w.job.state.Scope.TaskID))
 	w.view.Record, w.view.OperationID = &record, record.ID
 }
 
-func tagStatusNewer(incoming, current domain.GenbuTagProbeStatus) bool {
+func tagStatusNewer(incoming, current domain.BuildStatus) bool {
 	if incoming.CheckedAt == nil {
 		return false
 	}
@@ -553,9 +550,6 @@ func (a *App) CloseTagJobs(ctx context.Context) error {
 			j.cancel()
 			m.publishLocked(j)
 		}
-	}
-	for _, probe := range m.probeFlights {
-		probe.cancel()
 	}
 	m.scheduleLocked()
 	m.mu.Unlock()

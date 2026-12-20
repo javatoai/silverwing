@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"silverwing-go/internal/application"
 	"silverwing-go/internal/domain"
@@ -19,7 +18,7 @@ func productionEndedDeleteFixture(t *testing.T) (*app, *productionView, producti
 	t.Helper()
 	s, v, b := productionFixture(t)
 	b.Schema, b.Ended, b.Phase = 1, true, "ENDED"
-	b.Intent = &production.Intent{Kind: "feature", Preview: production.Preview{ProductionStatus: domain.GenbuTagProbeStatus{Build: domain.GenbuUnknown, UAT: domain.GenbuUnknown, Production: domain.GenbuUnknown}}, Merge: &production.Merge{Worktree: "C:/synthetic/retained workspace", Conflicts: []string{"unfinished.go"}}}
+	b.Intent = &production.Intent{Kind: "feature", Preview: production.Preview{ProductionStatus: domain.BuildStatus{Build: domain.StageUnknown, Production: domain.StageUnknown}}, Merge: &production.Merge{Worktree: "C:/synthetic/retained workspace", Conflicts: []string{"unfinished.go"}}}
 	s.releaseUnit.state.production.batches[0] = b
 	return s, v, b
 }
@@ -163,7 +162,6 @@ func TestProductionDeleteResultPreservesOtherStateAndRejectsOldReports(t *testin
 			oldList := append([]production.Batch(nil), s.releaseUnit.state.production.batches...)
 			s.taskUnit.state.tasks = []task{{id: "current-task", title: "kept"}}
 			s.taskUnit.state.notes[0] = "unsaved draft"
-			s.releaseUnit.state.production.timers[b.ID] = time.AfterFunc(time.Hour, func() {})
 			s.releaseUnit.state.production.diffDialog = &productionDiffDialog{Open: true, BatchID: b.ID}
 			token, _ := production.BatchRecordToken(b)
 			s.productionRequestFor(v, application.Action{Kind: "production.delete", Payload: map[string]any{"batchId": b.ID, "recordToken": token, "confirmed": true}}, "")
@@ -189,8 +187,8 @@ func TestProductionDeleteResultPreservesOtherStateAndRejectsOldReports(t *testin
 				}
 				return
 			}
-			if !s.releaseUnit.state.production.deletedBatches[b.ID] || s.releaseUnit.state.production.timers[b.ID] != nil || s.releaseUnit.state.production.diffDialog != nil {
-				t.Fatal("deletion left an old timer/diff or failed to mark the removed record")
+			if !s.releaseUnit.state.production.deletedBatches[b.ID] || s.releaseUnit.state.production.diffDialog != nil {
+				t.Fatal("deletion left an old diff or failed to mark the removed record")
 			}
 			if s.taskUnit.currentTask().id != "current-task" || s.taskUnit.state.notes[0] != "unsaved draft" || len(backend.calls) != 0 {
 				t.Fatal("local deletion changed task state or triggered an external follow-up")

@@ -47,21 +47,6 @@ func productionPhase(phase string) string {
 	}
 }
 
-func productionStage(stage domain.GenbuStageStatus) string {
-	switch stage {
-	case domain.GenbuSuccess:
-		return "成功"
-	case domain.GenbuFailed:
-		return "失败"
-	case domain.GenbuBuilding:
-		return "构建中"
-	case domain.GenbuInitial:
-		return "等待构建"
-	default:
-		return "待查询"
-	}
-}
-
 func shortProductionSHA(sha string) string {
 	if len(sha) > 10 {
 		return sha[:10]
@@ -103,7 +88,6 @@ func (s *app) renderProductionPage(p palette) {
 	}
 	state := s.ensureProduction()
 	presentation := s.productionPresentationState()
-	s.watchProductionTagRuntime(state)
 	s.watchProductionDelivery(state)
 	ui.Row().Style(style.Grow(1), style.MinWidth(0), style.MinHeight(0), style.Padding(20), style.Gap(16), style.Align(style.Stretch)).Children(func() {
 		s.renderProductionServiceNavigation(p, state)
@@ -133,7 +117,7 @@ func (s *app) renderProductionDetail(p palette) {
 			return route
 		}
 		b := s.productionBatch(v)
-		route.probeDisabled = s.productionGenbuProbeDisabled(v.Selection.ServiceID)
+		route.probeDisabled = s.productionServiceDisabled(v.Selection.ServiceID)
 		route.waiting = s.productionWaitingToStart(v, b)
 		if b != nil {
 			route.batchID = b.ID
@@ -149,7 +133,7 @@ func (s *app) renderProductionDetail(p palette) {
 	}, func(route productionDetailRoute) {
 		v := route.view
 		if v == nil || v.Selection.ServiceID == "" {
-			label("请在服务页添加仓库服务并开启 Genbu 探测。", 14, p.muted).Style(style.Wrap(true))
+			label("请在服务页添加仓库服务并设置生产基线 Tag。", 14, p.muted).Style(style.Wrap(true))
 			return
 		}
 		if route.historical && !route.probeDisabled {
@@ -166,7 +150,6 @@ func (s *app) renderProductionDetail(p palette) {
 			return
 		}
 		if !route.historical {
-			s.renderProductionPodOverview(p, state, v)
 		}
 		ui.Dynamic(func() {
 			presentation.changed.Get()
@@ -271,11 +254,8 @@ func (s *app) renderProductionBaselineSummary(p palette, v *productionView, comp
 			return
 		}
 		preview := v.Preview
-		productionInfoRow(p, "production-baseline-tag", "线上生产 Tag", firstNonEmpty(preview.ProductionTag, "未识别"), "")
+		productionInfoRow(p, "production-baseline-tag", "生产基线 Tag", firstNonEmpty(preview.ProductionTag, "未识别"), "")
 		productionInfoRow(p, "production-baseline-main", "主分支", v.mainBranchLabel(preview.Target), preview.MainSHA)
-		if len(preview.ProductionCandidates) > 1 {
-			label("线上存在多个版本："+strings.Join(preview.ProductionCandidates, "、"), 12, p.amber).Style(style.Wrap(true))
-		}
 		if preview.Warning != "" {
 			label(preview.Warning, 12, p.amber).Style(style.Wrap(true))
 		}

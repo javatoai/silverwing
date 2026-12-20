@@ -68,32 +68,32 @@ type Group struct {
 }
 type Skill struct{ Name, Description, Path, Source string }
 type TagRecord struct {
-	ID                string                     `json:"id"`
-	TaskID            string                     `json:"taskId"`
-	FolderName        string                     `json:"folderName"`
-	ServiceID         string                     `json:"serviceId"`
-	ServiceName       string                     `json:"serviceName"`
-	ModuleID          string                     `json:"moduleId"`
-	BatchID           string                     `json:"batchId"`
-	CreatedAt         string                     `json:"createdAt"`
-	SourceBranch      string                     `json:"sourceBranch"`
-	TargetBranch      string                     `json:"targetBranch"`
-	SourceSHA         string                     `json:"sourceSha,omitempty"`
-	TargetSHA         string                     `json:"targetSha,omitempty"`
-	Remote            string                     `json:"remote"`
-	Tag               string                     `json:"tag"`
-	State             string                     `json:"state"`
-	RetryKind         string                     `json:"retryKind"`
-	Updated           string                     `json:"updated"`
-	Detail            string                     `json:"detail"`
-	ConflictSummary   string                     `json:"conflictSummary"`
-	ConflictFiles     []string                   `json:"conflictFiles"`
-	Conflict          *domain.TagConflict        `json:"conflict,omitempty"`
-	BlockedBy         string                     `json:"blockedBy,omitempty"`
-	PreflightID       string                     `json:"preflightId,omitempty"`
-	PreflightWorktree string                     `json:"preflightWorktree,omitempty"`
-	Guidance          string                     `json:"guidance"`
-	GenbuStatus       domain.GenbuTagProbeStatus `json:"genbuStatus"`
+	ID                string              `json:"id"`
+	TaskID            string              `json:"taskId"`
+	FolderName        string              `json:"folderName"`
+	ServiceID         string              `json:"serviceId"`
+	ServiceName       string              `json:"serviceName"`
+	ModuleID          string              `json:"moduleId"`
+	BatchID           string              `json:"batchId"`
+	CreatedAt         string              `json:"createdAt"`
+	SourceBranch      string              `json:"sourceBranch"`
+	TargetBranch      string              `json:"targetBranch"`
+	SourceSHA         string              `json:"sourceSha,omitempty"`
+	TargetSHA         string              `json:"targetSha,omitempty"`
+	Remote            string              `json:"remote"`
+	Tag               string              `json:"tag"`
+	State             string              `json:"state"`
+	RetryKind         string              `json:"retryKind"`
+	Updated           string              `json:"updated"`
+	Detail            string              `json:"detail"`
+	ConflictSummary   string              `json:"conflictSummary"`
+	ConflictFiles     []string            `json:"conflictFiles"`
+	Conflict          *domain.TagConflict `json:"conflict,omitempty"`
+	BlockedBy         string              `json:"blockedBy,omitempty"`
+	PreflightID       string              `json:"preflightId,omitempty"`
+	PreflightWorktree string              `json:"preflightWorktree,omitempty"`
+	Guidance          string              `json:"guidance"`
+	BuildStatus       domain.BuildStatus  `json:"buildStatus"`
 }
 
 type TagHistoryMutationResult struct {
@@ -155,7 +155,7 @@ type ActionResult struct {
 // task.files.list/read/search/open/reveal (task-bound readonly task-directory browser),
 // instructions.read, instructions.save, requirements.refresh, requirements.list,
 // requirements.read, requirements.comments, requirements.comment,
-// tag.build, tag.status, tag.history, tag.genbu.refresh, tag.retry, tag.workspace-check,
+// tag.build, tag.status, tag.history, tag.retry, tag.workspace-check,
 // skills.refresh, skills.install, skills.remove, codex.run,
 // tool.json, tool.time, tool.diff, tool.ports, tool.port-stop,
 // system.open, system.reveal, system.logs, system.terminal, system.ide, diagnostics.export.

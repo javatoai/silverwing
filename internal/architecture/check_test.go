@@ -140,7 +140,7 @@ func TestDocumentsRejectsDirectRemoteCLI(t *testing.T) {
 		`runner.Command("meegle", "work-item", "get")`,
 		`runner.CommandContext(nil, "C:\\tools\\meegle.exe", "work-item", "get")`,
 		`runner.LookPath("lark")`,
-		`runner.CommandContext(nil, resolve("genbu"), "status")`,
+		`runner.CommandContext(nil, resolve("meegle"), "status")`,
 	} {
 		t.Run(invocation, func(t *testing.T) {
 			root := fixture(t, map[string]string{"documents/provider.go": "package documents\nimport runner \"os/exec\"\nfunc run() { _ = " + invocation + " }\n"})

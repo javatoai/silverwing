@@ -146,7 +146,7 @@ func TestProductionIncludedBranchAndFollowupCheckShowOneLocalResult(t *testing.T
 			s, v, b := productionFixture(t)
 			const message = "已包含，无需合并"
 			v.Message, b.Message = message, message
-			b.Tags = []production.Tag{{Name: "2.3.44", Commit: b.ReleaseSHA, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding}}}
+			b.Tags = []production.Tag{{Name: "2.3.44", Commit: b.ReleaseSHA, Status: domain.BuildStatus{Build: domain.StageBuilding}}}
 			s.releaseUnit.state.production.batches[0] = b
 			v.Preview.MainInRelease = true
 			v.Steps = map[int]productionStepView{4: {State: "skipped", Message: message}, 6: {State: "running"}}
@@ -330,7 +330,7 @@ func TestProductionLateFeaturePreviewCannotConfirmAnotherContext(t *testing.T) {
 	}
 }
 
-func TestProductionDirectBuildChecksFreshDataAndPublishesWithoutConfirmation(t *testing.T) {
+func TestProductionDirectBuildChecksFreshDataAndRequiresConfirmation(t *testing.T) {
 	for _, scenario := range []string{"ready", "first-tag", "needs-sync", "needs-sync-after-tag", "no-changes", "read-failure", "prepare-failure", "publish-failure", "page", "service", "config", "home", "batch", "generation", "preview", "branch", "ended", "pending", "replaced-plan"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, v, b, backend, window := productionRequestFixture(t)
@@ -340,7 +340,7 @@ func TestProductionDirectBuildChecksFreshDataAndPublishesWithoutConfirmation(t *
 				v.Preview.ReleaseSHA = b.ReleaseSHA
 			}
 			if scenario == "needs-sync-after-tag" || scenario == "no-changes" {
-				b.Tags = []production.Tag{{Name: "2.3.44", Commit: b.ReleaseSHA, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess}}}
+				b.Tags = []production.Tag{{Name: "2.3.44", Commit: b.ReleaseSHA, Status: domain.BuildStatus{Build: domain.StageSuccess}}}
 			}
 			s.releaseUnit.state.production.batches[0] = b
 			tester := productionIterationTester(s, 960, false)
@@ -407,10 +407,10 @@ func TestProductionDirectBuildChecksFreshDataAndPublishesWithoutConfirmation(t *
 			} else {
 				backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{Batch: &b, Preview: &p}}}
 			}
+			s.win = &mygo.Window{}
 			productionTestUpdate(t, window)
-			if s.confirmationDialog != nil {
-				t.Fatal("build opened a confirmation dialog")
-			}
+			s.win = nil
+
 			ready := scenario == "ready" || scenario == "first-tag" || scenario == "no-changes" || scenario == "publish-failure"
 			if !ready {
 				if len(backend.calls) != 0 {
@@ -424,6 +424,10 @@ func TestProductionDirectBuildChecksFreshDataAndPublishesWithoutConfirmation(t *
 				}
 				return
 			}
+			if s.confirmationDialog == nil || len(backend.calls) != 0 {
+				t.Fatal("must wait for explicit confirmation")
+			}
+			s.finishConfirmationDialog(s.confirmationDialog, 0)
 			call := productionTestCall(t, backend)
 			if call.Kind != "production.publish" || call.Payload["batchId"] != b.ID || call.Payload["token"] != b.TagPlan.Token || call.Payload["confirmed"] != true {
 				t.Fatalf("direct build lost its prepared token or batch identity: %+v", call)
@@ -434,7 +438,7 @@ func TestProductionDirectBuildChecksFreshDataAndPublishesWithoutConfirmation(t *
 			if scenario == "publish-failure" {
 				backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{Batch: &b}}, err: errors.New("synthetic push failed")}
 			} else {
-				b.Tags = append(append([]production.Tag(nil), b.Tags...), production.Tag{Name: b.TagPlan.Tag, Commit: b.TagPlan.Commit, PushedAt: time.Now().UTC().Format(time.RFC3339Nano), Status: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess}})
+				b.Tags = append(append([]production.Tag(nil), b.Tags...), production.Tag{Name: b.TagPlan.Tag, Commit: b.TagPlan.Commit, PushedAt: time.Now().UTC().Format(time.RFC3339Nano), Status: domain.BuildStatus{Build: domain.StageSuccess}})
 				b.TagPlan, b.Phase = nil, "READY"
 				backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{Batch: &b, Preview: &p}}}
 			}
@@ -476,38 +480,6 @@ func TestProductionAutomaticCheckProgressStaysInBuildRegion(t *testing.T) {
 	productionTestUpdate(t, window)
 }
 
-func TestProductionBuildProbeWaitsUntilOtherConfirmationCloses(t *testing.T) {
-	s, v, b, backend, window := productionRequestFixture(t)
-	v.Preview.MainInRelease = true
-	b.TagPlan = &production.TagPlan{Token: "prepared", Tag: "2.3.44.1", Commit: b.ReleaseSHA, MainSHA: v.Preview.MainSHA, Preview: *v.Preview}
-	b.Tags = []production.Tag{{Name: "2.3.44", PushedAt: time.Now().UTC().Format(time.RFC3339Nano), Status: domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding}}}
-	s.releaseUnit.state.production.batches[0] = b
-	s.win = &mygo.Window{}
-	s.confirmProductionEnd(v, b)
-	if s.confirmationDialog == nil {
-		t.Fatal("missing write confirmation")
-	}
-	s.scheduleProductionProbe(v, b, window)
-	wake := func() {
-		s.releaseUnit.state.production.mu.Lock()
-		s.releaseUnit.state.production.timers[b.ID].Reset(time.Millisecond)
-		s.releaseUnit.state.production.mu.Unlock()
-		productionTestUpdate(t, window)
-	}
-	wake()
-	if v.Busy || len(backend.calls) != 0 || s.confirmationDialog == nil {
-		t.Fatal("background probe stole the foreground confirmation's request gate")
-	}
-	s.cancelConfirmationDialog()
-	s.win = nil
-	wake()
-	if call := productionTestCall(t, backend); call.Kind != "production.refresh-build" {
-		t.Fatalf("build tracking did not resume: %+v", call)
-	}
-	backend.replies <- productionTestAnswer{result: application.ActionResult{Data: production.Report{Batch: &b}}}
-	productionTestUpdate(t, window)
-}
-
 func TestProductionHierarchyEvidenceStates(t *testing.T) {
 	for _, width := range []int{960, 1440} {
 		for _, dark := range []bool{false, true} {
@@ -525,7 +497,7 @@ func TestProductionHierarchyEvidenceStates(t *testing.T) {
 					case "sync-needed":
 						v.BuildChecked = true
 					case "history":
-						b.Tags = []production.Tag{{Name: "2.3.44", Commit: strings.Repeat("a", 40), Status: domain.GenbuTagProbeStatus{Build: domain.GenbuSuccess}}, {Name: "2.3.44.1", Commit: strings.Repeat("b", 40), Status: domain.GenbuTagProbeStatus{Build: domain.GenbuFailed}}, {Name: "2.3.44.2", Commit: b.ReleaseSHA, Status: domain.GenbuTagProbeStatus{Build: domain.GenbuBuilding}}}
+						b.Tags = []production.Tag{{Name: "2.3.44", Commit: strings.Repeat("a", 40), Status: domain.BuildStatus{Build: domain.StageSuccess}}, {Name: "2.3.44.1", Commit: strings.Repeat("b", 40), Status: domain.BuildStatus{Build: domain.StageFailed}}, {Name: "2.3.44.2", Commit: b.ReleaseSHA, Status: domain.BuildStatus{Build: domain.StageBuilding}}}
 					case "unknown":
 						v.Preview = nil
 					}
@@ -541,7 +513,7 @@ func TestProductionHierarchyEvidenceStates(t *testing.T) {
 							t.Fatal("Tag history is not flat and fully visible")
 						}
 						tester.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
-						for _, status := range []string{"构建成功", "构建失败", "构建中"} {
+						for _, status := range []string{"未确认推送"} {
 							if !tester.HasText(status) {
 								t.Fatalf("independent Tag result missing: %s", status)
 							}

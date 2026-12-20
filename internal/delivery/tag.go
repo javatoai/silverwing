@@ -15,7 +15,6 @@ import (
 
 	"silverwing-go/internal/domain"
 	"silverwing-go/internal/process"
-	"silverwing-go/internal/production"
 	"silverwing-go/internal/storage"
 	"silverwing-go/internal/workspace"
 )
@@ -30,7 +29,6 @@ type Service struct {
 	store       tagOperationStore
 	preparation PreparationAPI
 	tasks       *workspace.TaskApplicationService
-	genbuClient func(context.Context) (TagGenbu, error)
 	progress    func(TagProgress)
 	// OnTagPushed runs after the successful transition under the task lease.
 	OnTagPushed func(context.Context, string, domain.TaskManifest, domain.TagOperation, string)
@@ -39,12 +37,6 @@ type Service struct {
 
 type tagProcessRunner interface {
 	Run(context.Context, process.Spec) (process.Result, error)
-}
-
-type TagGenbu interface {
-	Status(context.Context, domain.AppConfig, string, string) (domain.GenbuTagProbeStatus, error)
-	Pods(context.Context, domain.AppConfig, string, string) (production.ServicePods, error)
-	CheckScope(context.Context) error
 }
 
 // NewService preserves the legacy concrete task-service defaults.
@@ -56,17 +48,9 @@ func NewService(paths storage.Paths, config *storage.ConfigStore, manifests *sto
 
 // NewServiceWithTasks is the production composition entry point. It uses the
 // supplied task facade without choosing a materials provider or task storage.
-func NewServiceWithTasks(paths storage.Paths, config *storage.ConfigStore, manifests *storage.ManifestStore, git *workspace.GitClient, runner *process.Runner, tasks *workspace.TaskApplicationService, genbuClient func(context.Context) (TagGenbu, error)) *Service {
+func NewServiceWithTasks(paths storage.Paths, config *storage.ConfigStore, manifests *storage.ManifestStore, git *workspace.GitClient, runner *process.Runner, tasks *workspace.TaskApplicationService) *Service {
 	service := newService(paths, config, manifests, git, runner, func(*storage.ManifestStore, *workspace.GitClient) *workspace.TaskApplicationService { return tasks })
-	service.genbuClient = genbuClient
 	return service
-}
-
-func (s *Service) requireGenbuClient(ctx context.Context) (TagGenbu, error) {
-	if s.genbuClient == nil {
-		return nil, errors.New("Genbu 平台连接尚未配置")
-	}
-	return s.genbuClient(ctx)
 }
 
 func newService(paths storage.Paths, config *storage.ConfigStore, manifests *storage.ManifestStore, git *workspace.GitClient, runner *process.Runner, taskFactory func(*storage.ManifestStore, *workspace.GitClient) *workspace.TaskApplicationService) *Service {
@@ -328,7 +312,7 @@ func (s *Service) buildOperationSafely(ctx context.Context, task resolvedTask, s
 		Remote: "", TagMode: domain.TagBuildMergeToTargetBranch, State: domain.TagOperationFailed,
 		CreatedAt: now, UpdatedAt: now, Message: stringPointer(err.Error()),
 		ConflictFiles: []string{}, GroupServiceID: workspaceRecord.GroupServiceID, ModuleID: workspaceRecord.ModuleID,
-		GenbuStatus: initialGenbuStatus(), BatchID: nonEmptyPointer(batchID),
+		BuildStatus: initialBuildStatus(), BatchID: nonEmptyPointer(batchID),
 	}
 	if targetErr == nil {
 		operation.TargetBranch = target.TargetBranch
@@ -389,14 +373,14 @@ func (s *Service) buildUnlocked(ctx context.Context, task resolvedTask, selectio
 		operation.ConflictFiles = []string{}
 		operation.Conflict, operation.BlockedBy = nil, ""
 		operation.GroupServiceID, operation.ModuleID = workspaceRecord.GroupServiceID, workspaceRecord.ModuleID
-		operation.GenbuStatus = initialGenbuStatus()
+		operation.BuildStatus = initialBuildStatus()
 	} else {
 		operation = domain.TagOperation{
 			OperationID: newUUID(), FolderName: task.manifest.FolderName, ServiceName: workspaceRecord.ServiceName,
 			RepositoryID: workspaceRecord.RepositoryID, SourceBranch: workspaceRecord.Branch, TargetBranch: target.TargetBranch,
 			Remote: target.Remote, TagMode: target.Mode, State: domain.TagOperationCreated,
 			CreatedAt: now, UpdatedAt: now, ConflictFiles: []string{}, GroupServiceID: workspaceRecord.GroupServiceID,
-			ModuleID: workspaceRecord.ModuleID, GenbuStatus: initialGenbuStatus(), BatchID: nonEmptyPointer(batchID),
+			ModuleID: workspaceRecord.ModuleID, BuildStatus: initialBuildStatus(), BatchID: nonEmptyPointer(batchID),
 		}
 	}
 	if err := s.store.save(ctx, task.directory, operation); err != nil {
@@ -880,11 +864,6 @@ func (e *mergeConflictError) Error() string {
 }
 
 type mergePushResult struct{ targetSHA string }
-type genbuCandidate struct {
-	directory string
-	operation domain.TagOperation
-	service   string
-}
 
 func (s *Service) mergeAndPushTargetBranch(ctx context.Context, config domain.AppConfig, repository, sourceSHA string, target domain.EffectiveTagTarget, conflictPath string) (mergePushResult, error) {
 	branch := value(target.TargetBranch)
@@ -1365,7 +1344,7 @@ func (s *Service) Status(ctx context.Context, taskFolder, operationID string) (T
 	if !task.config.TagEnabled {
 		return TagOperationReport{}, errors.New("全局测试Tag已关闭")
 	}
-	operation, err := s.probeOperation(ctx, task, operationID, nil)
+	operation, err := s.store.load(task.directory, operationID)
 	if err != nil {
 		return TagOperationReport{}, err
 	}
@@ -1446,15 +1425,9 @@ func (s *Service) retryTask(ctx context.Context, task resolvedTask, operationID 
 		case TagRetryPartial:
 			updated, inner = s.resumePartial(ctx, task, operationID)
 		case TagRetryRetag:
-			if _, err := s.requireGenbuClient(ctx); err != nil {
-				return err
-			}
 			updated, inner = s.resumeExisting(ctx, task, operationID, func(current domain.TagOperation) error {
-				if current.State != domain.TagOperationSuccess || current.GenbuStatus.Build != domain.GenbuFailed {
-					return errors.New("只有 Genbu 构建失败的测试Tag可以重新打Tag")
-				}
-				if current.GenbuStatus.FailureReason != nil {
-					return errors.New("Genbu 实时状态查询失败，请刷新状态后再判断是否重新打Tag")
+				if current.State != domain.TagOperationSuccess || !domain.PublishedTag(current.State, value(current.Tag)) {
+					return errors.New("只有已推送的 Tag 可以重新打 Tag")
 				}
 				return nil
 			})
@@ -1490,7 +1463,7 @@ func (s *Service) resumeExisting(ctx context.Context, task resolvedTask, operati
 	failed := previous
 	failed.State, failed.UpdatedAt = domain.TagOperationFailed, formatSilverwingTime(time.Now())
 	failed.SourceSHA, failed.TargetSHA, failed.Tag = nil, nil, nil
-	failed.Message, failed.ConflictFiles, failed.GenbuStatus = stringPointer(err.Error()), []string{}, initialGenbuStatus()
+	failed.Message, failed.ConflictFiles, failed.BuildStatus = stringPointer(err.Error()), []string{}, initialBuildStatus()
 	if saveErr := s.store.save(ctx, task.directory, failed); saveErr != nil {
 		return domain.TagOperation{}, errors.Join(err, saveErr)
 	}
@@ -1629,7 +1602,7 @@ func retryKind(operation domain.TagOperation) TagRetryKind {
 		return TagRetryInterrupted
 	case operation.State == domain.TagOperationFailed:
 		return TagRetryBuild
-	case operation.PreflightID == "" && operation.State == domain.TagOperationSuccess && operation.GenbuStatus.Build == domain.GenbuFailed && operation.GenbuStatus.FailureReason == nil:
+	case operation.PreflightID == "" && operation.State == domain.TagOperationSuccess && domain.PublishedTag(operation.State, value(operation.Tag)):
 		return TagRetryRetag
 	default:
 		return TagRetryNone
@@ -1641,12 +1614,12 @@ func operationReport(operation domain.TagOperation, taskFolder string) TagOperat
 }
 
 func operationGuidance(operation domain.TagOperation, taskFolder string) *string {
-	if operation.PreflightID != "" && operation.GenbuStatus.FailureReason == nil {
+	if operation.PreflightID != "" {
 		if operation.State != domain.TagOperationSuccess && operation.BlockedBy == "" {
 			return stringPointer("使用原操作 ID 续接本次构建")
 		}
-		if operation.State == domain.TagOperationSuccess && operation.GenbuStatus.Build == domain.GenbuFailed {
-			return stringPointer("Genbu 编译失败。需要重新预检才能创建新 Tag")
+		if operation.State == domain.TagOperationSuccess && domain.PublishedTag(operation.State, value(operation.Tag)) {
+			return stringPointer("需要重新预检才能创建新 Tag")
 		}
 	}
 	retry := "在桌面端打开任务“" + taskFolder + "”的 Tag 历史，选择记录 " + operation.OperationID + " 并点击“重试”"
@@ -1674,11 +1647,8 @@ func operationGuidance(operation domain.TagOperation, taskFolder string) *string
 	case TagRetryPartial:
 		guidance = "测试Tag 的创建或推送尚未完成；解决记录中的错误后，" + retry + "。"
 	case TagRetryRetag:
-		guidance = "Genbu 构建失败；" + retry + "，版本号将在 " + value(operation.Tag) + " 基础上自动 +1。"
+		guidance = "已推送；" + retry + "，版本号将在 " + value(operation.Tag) + " 基础上自动 +1。"
 	case TagRetryNone:
-		if operation.GenbuStatus.FailureReason != nil {
-			guidance = "Genbu 实时状态查询失败，暂不能确认是否需要重新打Tag；请重新查询状态后再重试"
-		}
 	}
 	if guidance == "" {
 		return nil
@@ -1717,44 +1687,8 @@ func stateLabel(state domain.TagOperationState) string {
 	}
 }
 
-func initialGenbuStatus() domain.GenbuTagProbeStatus {
-	return domain.GenbuTagProbeStatus{Build: domain.GenbuUnknown, UAT: domain.GenbuUnknown, Production: domain.GenbuUnknown}
-}
-
-func (s *Service) probeOperation(ctx context.Context, task resolvedTask, operationID string, observed *domain.GenbuTagProbeStatus) (domain.TagOperation, error) {
-	operation, err := s.store.load(task.directory, operationID)
-	if err != nil {
-		return domain.TagOperation{}, err
-	}
-	service, err := task.config.Service(operation.GroupServiceID)
-	if err != nil || !service.GenbuProbeEnabled || !domain.TagGenbuProbeEligible(operation.State, value(operation.Tag)) {
-		return operation, nil
-	}
-	client, err := s.requireGenbuClient(ctx)
-	if err != nil {
-		return operation, err
-	}
-	probeService := strings.TrimSpace(service.GenbuServiceName)
-	queried, queryErr := client.Status(ctx, task.config, probeService, value(operation.Tag))
-	if err := client.CheckScope(ctx); err != nil {
-		return operation, err
-	}
-	if err := ctx.Err(); err != nil {
-		return operation, err
-	}
-	updated := operation
-	updated.GenbuStatus = refreshedGenbuStatus(operation.GenbuStatus, queried, probeService, queryErr)
-	if observed != nil {
-		*observed = updated.GenbuStatus
-	}
-	current, _, err := s.store.updateIfUnchanged(ctx, task.directory, operation, func(domain.TagOperation) domain.TagOperation { return updated })
-	if err != nil {
-		return domain.TagOperation{}, err
-	}
-	if current.OperationID == "" {
-		return domain.TagOperation{}, fmt.Errorf("找不到Tag构建记录：%s", operationID)
-	}
-	return current, nil
+func initialBuildStatus() domain.BuildStatus {
+	return domain.BuildStatus{Build: domain.StageUnknown, Production: domain.StageUnknown}
 }
 
 func nonEmptyPointer(value string) *string {
@@ -1762,31 +1696,6 @@ func nonEmptyPointer(value string) *string {
 		return nil
 	}
 	return &value
-}
-
-// Probe refreshes persisted status for all configured Tag operations. Terminal
-// records stop background polling unless force is true; explicit Status always
-// queries the selected operation regardless of its previous terminal state.
-func (s *Service) Probe(ctx context.Context, config domain.AppConfig, tasks []domain.TaskManifest, force bool) (bool, error) {
-	return s.ProbeWithProgress(ctx, config, tasks, force, nil, nil)
-}
-
-func refreshedGenbuStatus(status domain.GenbuTagProbeStatus, result domain.GenbuTagProbeStatus, probeService string, err error) domain.GenbuTagProbeStatus {
-	status.CheckedAt = stringPointer(formatSilverwingTime(time.Now()))
-	if err != nil {
-		status.NotFound = false
-		status.FailureReason = stringPointer(err.Error())
-		return status
-	}
-	if status.ProbeService != probeService {
-		status.StoppedByNewerRelease = false
-	}
-	status.ProbeService = probeService
-	status.Build, status.UAT, status.Production = result.Build, result.UAT, result.Production
-	status.NotFound, status.BuiltCompletedAt = result.NotFound, result.BuiltCompletedAt
-	status.ReleasedCompletedAt, status.ProductionReleasedCompletedAt = result.ReleasedCompletedAt, result.ProductionReleasedCompletedAt
-	status.FailureReason = nil
-	return status
 }
 
 func handoffTemplate() string {

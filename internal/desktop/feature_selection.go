@@ -32,8 +32,6 @@ func (t TaskTransition) changed() bool { return t.previous != t.next }
 func (s *app) resetTaskDirectoryViews() {
 	s.leaveTaskFiles()
 	s.taskFilesUnit.current, s.taskFilesUnit.views = nil, nil
-	s.leaveTaskServices()
-	s.taskServicesUnit.current, s.taskServicesUnit.views = nil, nil
 	s.taskTerminalUnit.current = nil
 }
 
@@ -51,7 +49,6 @@ func (s *app) prepareFeatureTaskSelection(transition TaskTransition) error {
 	if transition.changed() {
 		s.cancelPendingTaskCodexOpen()
 		s.leaveTaskFiles()
-		s.leaveTaskServices()
 	}
 	if transition.origin == taskTransitionSnapshot {
 		s.beforeReadingTaskSelection()

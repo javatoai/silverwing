@@ -28,7 +28,7 @@ func TestRequirementGroupsFixedOrderAndStableProjection(t *testing.T) {
 		withStatus("userstory", "end-s", " closed "),
 		withStatus("custom", "x", "未知状态"), withStatus("userstory", "s1", "开发中"),
 		withStatus("bug", "end-b", "DONE"), withStatus("othertask", "end-t", "已终止"),
-		withStatus(" BUG ", "b1", "待提测"), requirementGroupItem("", "empty"),
+		withStatus(" BUG ", "b1", "待测试"), requirementGroupItem("", "empty"),
 		withStatus("custom", "end-x", "已验收"), withStatus("othertask", "end-completed", " 已完成 "),
 	}
 	items[0].Title = "Story title must not change status group"
@@ -124,7 +124,7 @@ func TestRequirementGroupsUISelectionHeadersAndMenus(t *testing.T) {
 					s.requirementUnit.state.selectedRequirementKey = requirementKey(s.requirementUnit.state.requirements[0])
 					const titlePrefix = "【项目-新增-M】"
 					s.requirementUnit.state.requirements[4].Title = titlePrefix + "Card s1"
-					for i, status := range []string{"进行中", "测试中", "待提测", "待验收", "技术设计中", "", "已验收"} {
+					for i, status := range []string{"进行中", "测试中", "待测试", "待验收", "技术设计中", "", "已验收"} {
 						s.requirementUnit.state.requirements[i].Status = status
 					}
 					s.requirementUnit.state.requirements[4].WorkItem.MySprintEstimateDays = refreshTestString("2.5")
@@ -189,7 +189,7 @@ func TestRequirementGroupCountsFollowSearchAcrossWorkItemTypes(t *testing.T) {
 	for i, row := range []struct{ kind, title, status, estimate string }{
 		{"userstory", "【P1】退卡异步通知新增卡片前端余额", "待验收", "1.5"},
 		{"userstory", "【P1】随用随充业务上线", "待验收", "1"},
-		{"userstory", "【P2】新增开卡服务费查询接口及开卡费用传递适配", "待提测", "1"},
+		{"userstory", "【P2】新增开卡服务费查询接口及开卡费用传递适配", "待测试", "1"},
 		{"userstory", "【P2】支付成功后直达加卡流程优化", "测试中", "1"},
 		{"userstory", "【P3】银行卡随用随充接入", "待验收", "1"},
 		{"technical", "【P3】验证开卡白名单与业务配置", "测试中", "2"},

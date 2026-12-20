@@ -29,7 +29,7 @@ func (t *TagTask) ObserveGit(ctx context.Context, operationID string) (TagObserv
 	if err != nil {
 		return TagObservation{}, err
 	}
-	operation.GenbuStatus = initialGenbuStatus()
+	operation.BuildStatus = initialBuildStatus()
 	return TagObservation{
 		TagOperationReport: operationReport(operation, t.task.manifest.TaskDirectoryName),
 		Git:                t.PushStatus(ctx, operation),
@@ -43,17 +43,16 @@ func (s *Service) CheckLiveTagBuild(ctx context.Context, taskFolder string, expe
 	if err != nil {
 		return err
 	}
-	var observed domain.GenbuTagProbeStatus
-	current, err := s.probeOperation(ctx, task, expected.OperationID, &observed)
+	current, err := s.store.load(task.directory, expected.OperationID)
 	if err != nil {
 		return err
 	}
 	if current.State != domain.TagOperationSuccess || current.GroupServiceID != expected.GroupServiceID ||
 		value(current.Tag) != value(expected.Tag) {
-		return errors.New("核对编译期间 Tag 记录已变化，请重试通知")
+		return errors.New("核对推送期间 Tag 记录已变化，请重试通知")
 	}
-	if observed.Build != domain.GenbuSuccess || observed.NotFound || observed.FailureReason != nil {
-		return errors.New("本批次的 Genbu 编译尚未全部成功，请刷新构建状态")
+	if (&TagTask{service: s, task: task}).PushStatus(ctx, current).State != "PUSHED" {
+		return errors.New("远端 Tag 与记录不一致")
 	}
 	return nil
 }

@@ -21,13 +21,11 @@ const tagOperationDirectory = "tag-operations"
 
 type tagOperationStore struct{}
 
-// Local phase transitions own the Git fields. A concurrent accepted probe owns
-// GenbuStatus; retain it when advancing the same tag instead of writing an old
-// in-memory status over the freshly persisted query.
+// Preserve historical status when advancing the same Git Tag.
 func (s tagOperationStore) saveTransition(ctx context.Context, directory string, operation domain.TagOperation) (domain.TagOperation, error) {
 	err := withTagRecordLock(ctx, directory, operation.OperationID, func() error {
 		if current, err := s.load(directory, operation.OperationID); err == nil && value(operation.Tag) != "" && value(current.Tag) == value(operation.Tag) {
-			operation.GenbuStatus = current.GenbuStatus
+			operation.BuildStatus = current.BuildStatus
 		}
 		return writeAtomicJSON(filepath.Join(directory, tagOperationDirectory, operation.OperationID+".json"), operation)
 	})
@@ -174,35 +172,6 @@ func (s tagOperationStore) appendHistory(ctx context.Context, taskDirectory stri
 	})
 }
 
-func (s tagOperationStore) updateIfUnchanged(ctx context.Context, taskDirectory string, expected domain.TagOperation, update func(domain.TagOperation) domain.TagOperation) (domain.TagOperation, bool, error) {
-	path := filepath.Join(taskDirectory, tagOperationDirectory, expected.OperationID+".json")
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-		return domain.TagOperation{}, false, nil
-	}
-	var result domain.TagOperation
-	changed := false
-	err := withTagRecordLock(ctx, taskDirectory, expected.OperationID, func() error {
-		current, err := s.load(taskDirectory, expected.OperationID)
-		if err != nil {
-			return nil // A probe never recreates a deleted or corrupt operation.
-		}
-		if !sameTagOperation(current, expected) {
-			result = current
-			return nil
-		}
-		result = update(current)
-		if sameTagOperation(current, result) {
-			return nil
-		}
-		if err := writeAtomicJSON(path, result); err != nil {
-			return err
-		}
-		changed = true
-		return nil
-	})
-	return result, changed, err
-}
-
 func withTagRecordLock(ctx context.Context, taskDirectory, operationID string, operation func() error) error {
 	directory := filepath.Join(taskDirectory, tagOperationDirectory)
 	if err := os.MkdirAll(directory, 0o755); err != nil {
@@ -300,14 +269,11 @@ func normalizeTagOperation(operation domain.TagOperation) domain.TagOperation {
 	if operation.ModuleID == "" {
 		operation.ModuleID = "default"
 	}
-	if operation.GenbuStatus.Build == "" {
-		operation.GenbuStatus.Build = domain.GenbuUnknown
+	if operation.BuildStatus.Build == "" {
+		operation.BuildStatus.Build = domain.StageUnknown
 	}
-	if operation.GenbuStatus.UAT == "" {
-		operation.GenbuStatus.UAT = domain.GenbuUnknown
-	}
-	if operation.GenbuStatus.Production == "" {
-		operation.GenbuStatus.Production = domain.GenbuUnknown
+	if operation.BuildStatus.Production == "" {
+		operation.BuildStatus.Production = domain.StageUnknown
 	}
 	if operation.ConflictFiles == nil {
 		operation.ConflictFiles = []string{}
@@ -356,18 +322,18 @@ func decodeTagOperation(data []byte) (domain.TagOperation, error) {
 			return domain.TagOperation{}, fmt.Errorf("Tag 操作字段 %s 不能为空", field)
 		}
 	}
-	if raw, found := fields["genbuStatus"]; found {
+	if raw, found := fields["buildStatus"]; found {
 		if strings.TrimSpace(string(raw)) == "null" {
-			return domain.TagOperation{}, errors.New("Tag 操作字段 genbuStatus 不能为空")
+			return domain.TagOperation{}, errors.New("Tag 操作字段 buildStatus 不能为空")
 		}
-		if err := validateGenbuStatus(raw); err != nil {
+		if err := validateBuildStatus(raw); err != nil {
 			return domain.TagOperation{}, err
 		}
 	}
 	return normalizeTagOperation(operation), nil
 }
 
-func validateGenbuStatus(data []byte) error {
+func validateBuildStatus(data []byte) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
@@ -378,21 +344,21 @@ func validateGenbuStatus(data []byte) error {
 			continue
 		}
 		if strings.TrimSpace(string(raw)) == "null" {
-			return fmt.Errorf("Genbu 状态字段 %s 不能为空", field)
+			return fmt.Errorf("构建 状态字段 %s 不能为空", field)
 		}
 		var value string
 		if err := json.Unmarshal(raw, &value); err != nil {
-			return fmt.Errorf("读取 Genbu 状态字段 %s：%w", field, err)
+			return fmt.Errorf("读取 构建 状态字段 %s：%w", field, err)
 		}
-		switch domain.GenbuStageStatus(value) {
-		case domain.GenbuInitial, domain.GenbuBuilding, domain.GenbuSuccess, domain.GenbuFailed, domain.GenbuUnknown:
+		switch domain.StageStatus(value) {
+		case domain.StageInitial, domain.StageBuilding, domain.StageSuccess, domain.StageFailed, domain.StageUnknown:
 		default:
-			return fmt.Errorf("不支持的 Genbu 状态：%s", value)
+			return fmt.Errorf("不支持的 构建 状态：%s", value)
 		}
 	}
 	for _, field := range []string{"notFound", "stoppedByNewerRelease"} {
 		if raw, found := fields[field]; found && strings.TrimSpace(string(raw)) == "null" {
-			return fmt.Errorf("Genbu 状态字段 %s 不能为空", field)
+			return fmt.Errorf("构建 状态字段 %s 不能为空", field)
 		}
 	}
 	return nil

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -25,27 +26,9 @@ func (a *App) githubRepositories(ctx context.Context, action Action) (ActionResu
 	if err := decodePayload(action.Payload, &req); err != nil {
 		return ActionResult{}, err
 	}
-	cmd, env, err := executable.NewResolver(a.Runner).PrepareCommand(ctx, "gh")
+	cmd, env, err := a.repositoryCLI(ctx, "gh", "GitHub CLI")
 	if err != nil {
 		return ActionResult{}, err
-	}
-	if !filepath.IsAbs(cmd) {
-		candidates := []string{"/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"}
-		if runtime.GOOS == "windows" {
-			candidates = []string{filepath.Join(os.Getenv("ProgramFiles"), "GitHub CLI", "gh.exe")}
-		}
-		for _, path := range candidates {
-			if st, e := os.Stat(path); filepath.IsAbs(path) && e == nil && st.Mode().IsRegular() {
-				cmd = path
-				break
-			}
-		}
-	}
-	if !filepath.IsAbs(cmd) {
-		return ActionResult{}, errors.New("未找到 gh，请安装 GitHub CLI，将 gh 加入桌面应用 PATH 并重启，或切换到 Git URL")
-	}
-	if env == nil {
-		env = map[string]string{}
 	}
 	env["GH_PROMPT_DISABLED"] = "1"
 	endpoint := fmt.Sprintf("user/repos?affiliation=owner,collaborator,organization_member&sort=full_name&per_page=50&page=%d", max(1, req.Page))
@@ -68,4 +51,34 @@ func (a *App) githubRepositories(ctx context.Context, action Action) (ActionResu
 		items[i].URL = src.URL
 	}
 	return ActionResult{Data: items}, nil
+}
+
+func (a *App) repositoryCLI(ctx context.Context, name, product string) (string, map[string]string, error) {
+	cmd, env, err := executable.NewResolver(a.Runner).PrepareCommand(ctx, name)
+	if err != nil {
+		return "", nil, err
+	}
+	if !filepath.IsAbs(cmd) {
+		dirs := []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"}
+		if runtime.GOOS == "windows" {
+			dirs = []string{filepath.Join(os.Getenv("ProgramFiles"), product), filepath.Join(os.Getenv("ProgramFiles"), name)}
+		} else if home, e := os.UserHomeDir(); e == nil {
+			dirs = append(dirs, filepath.Join(home, ".local", "bin"), filepath.Join(home, "go", "bin"))
+		}
+		for _, dir := range dirs {
+			if filepath.IsAbs(dir) {
+				if path, e := exec.LookPath(filepath.Join(dir, name)); e == nil {
+					cmd = path
+					break
+				}
+			}
+		}
+	}
+	if !filepath.IsAbs(cmd) {
+		return "", nil, fmt.Errorf("未找到 %s，请安装 %s，将 %s 加入桌面应用 PATH 并重启，或切换到 Git URL", name, product, name)
+	}
+	if env == nil {
+		env = map[string]string{}
+	}
+	return cmd, env, nil
 }

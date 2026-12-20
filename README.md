@@ -29,7 +29,7 @@
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-banner-dark.png">
     <img src="docs/assets/readme-banner-light.png" width="1280" alt="统一登录任务的多个仓库，以及独立监督回送的会话续期测试建议">
   </picture>
-  <br><sub>示例任务「统一登录体验」 · <a href="docs/assets/readme-supervision-review-light.png">放大查看审查建议</a></sub>
+  <br><sub>示例任务「统一登录体验」 · <a href="docs/assets/readme-hero-dark.png">查看完整工作区</a> · <a href="docs/assets/readme-supervision-review-dark.png">放大查看审查建议</a></sub>
 </p>
 
 ## 核心功能
@@ -89,18 +89,24 @@ flowchart TD
   <tr>
     <td width="50%" valign="top"><strong>监督设置</strong><br>
       选择审查模型，检查 Windows 即时唤醒连接。<br><br>
-      <a href="docs/assets/readme-supervision-settings-light.png"><img src="docs/assets/readme-supervision-settings-light.png" alt="独立监督设置，含审查模型、代理和启动 Codex 按钮"></a></td>
+      <a href="docs/assets/readme-supervision-settings-dark.png"><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-supervision-settings-dark.png">
+        <img src="docs/assets/readme-supervision-settings-light.png" alt="独立监督设置，含审查模型、代理和启动 Codex 按钮">
+      </picture></a></td>
     <td width="50%" valign="top"><strong>审查结果</strong><br>
       查看证据缺口和验证建议，返回原聊天。<br><br>
-      <a href="docs/assets/readme-supervision-review-light.png"><img src="docs/assets/readme-supervision-review-light.png" alt="建议已返回，待核实执行，附会话续期测试和停止条件"></a></td>
+      <a href="docs/assets/readme-supervision-review-dark.png"><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-supervision-review-dark.png">
+        <img src="docs/assets/readme-supervision-review-light.png" alt="建议已返回，待核实执行，附会话续期测试和停止条件">
+      </picture></a></td>
   </tr>
   <tr>
     <td valign="top"><strong>仓库与服务</strong><br>
-      按项目组组织本机仓库与服务模块。<br><br>
-      <a href="docs/assets/readme-repositories.png"><img src="docs/assets/readme-repositories.png" alt="Silverwing 本机仓库、服务和项目组管理界面"></a></td>
+      按名称或路径筛选仓库，查看托管目录和模块数量。<br><br>
+      <a href="docs/assets/readme-repositories.png"><img src="docs/assets/readme-repositories.png" alt="仓库列表中的托管克隆路径、模块数量与配置入口"></a></td>
     <td valign="top"><strong>Git 审阅</strong><br>
       从变更文件树定位代码，左右对比修改前后的内容。<br><br>
-      <a href="docs/assets/readme-git-review.png"><img src="docs/assets/readme-git-review.png" alt="带变更文件树、增删行和行内高亮的左右 Git 差异界面"></a></td>
+      <a href="docs/assets/readme-git-review.png"><img src="docs/assets/readme-git-review.png" alt="Git 差异窗口左右对比会话代码，突出显示修改的行"></a></td>
   </tr>
   <tr>
     <td valign="top"><strong>任务资料</strong><br>
@@ -112,9 +118,13 @@ flowchart TD
   </tr>
 </table>
 
-<sub>界面截图来自 Windows，使用示例数据和模拟审查答复。应用界面目前为中文。</sub>
+<sub>界面截图由应用无头渲染，使用示例数据和模拟审查答复。监督设置展示 Windows 的即时唤醒控件。应用界面目前为中文。</sub>
 
 ## 快速开始
+
+### 下载
+
+从 [GitHub Releases](https://github.com/javatoai/silverwing/releases/latest) 下载最新版：Windows x64 提供 Setup EXE、MSI 和便携 ZIP，macOS Apple silicon 提供 DMG（ad-hoc 签名，未公证，首次打开需在系统设置中放行）。界面目前为中文。
 
 ### 从源码构建
 
@@ -129,9 +139,14 @@ go build -o bin/ ./cmd/silverwing ./cmd/sw
 
 打开仓库列表，点击 **添加仓库**。
 
+<p align="center">
+  <img src="docs/assets/readme-repository-add.png" width="900" alt="添加仓库对话框中的本地项目、Git URL、GitHub 我的项目和 GitLab 我的项目，当前展示 GitLab 项目列表">
+</p>
+
 - **本地项目**支持多选。检查分支、改动文件数、相对上游的提交数、远端、子模块和 LFS 状态。默认从所选目录完整隔离克隆，保留本地提交、分支和 Tag，排除未提交改动，再将 origin 指向真实远端。
 - **Git URL** 接受 HTTPS、SSH 和 `git@host:owner/repo.git`。请使用系统 Git 凭据助手或 SSH 密钥。粘贴的 HTTPS 凭据会被移除。
 - **GitHub 我的项目**通过已登录的 `gh` 分页读取个人与组织仓库。可搜索已加载的列表，点击仓库开始克隆。若找不到 `gh`，可直接使用 Git URL。Git 克隆需要单独的访问权限。
+- **GitLab 我的项目**使用 GitLab CLI（`glab`）。先在终端运行 `glab auth login --hostname gitlab.com`，自建实例请替换主机名。选择已配置的实例或输入主机名（可带端口），点击**搜索项目**。留空列出你参与的项目，输入关键词可在服务端搜索，每页 50 项。点击项目进行克隆，默认优先 HTTPS，也可勾选**优先 SSH**。托管目录保留完整子组层级，如 `repositories/host/group/subgroup/project`。Silverwing 不读取或保存登录令牌，克隆使用系统 Git 凭据或 SSH 密钥。若桌面应用找不到 `glab`，请将其加入应用的 PATH 并重启，或使用 **Git URL**。
 
 无远端的仓库默认直接使用，标为**仅本地**。高级选项**直接使用原目录**会共享 Git 引用与工作树登记。应用不会在原目录检出、重置、清理、打 Tag 或构建，清理仅针对应用创建的工作树。依赖远端分支的任务仍需可用的远端和分支。
 

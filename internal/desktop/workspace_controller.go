@@ -32,6 +32,9 @@ type workspaceState struct {
 	githubRepos                []application.GitHubRepository
 	githubPage                 int
 	githubMore                 bool
+	gitlabHosts                []string
+	gitlabPage                 application.GitLabPage
+	gitlabMore                 bool
 	repositoryBatchHome        string
 	repositoryBatchPaths       []string
 	repositoryBatchPickerBusy  bool

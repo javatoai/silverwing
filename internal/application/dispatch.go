@@ -57,6 +57,8 @@ func (a *App) Dispatch(ctx context.Context, action Action) (ActionResult, error)
 			}
 			return ActionResult{Message: "配置已恢复", Data: config}, err
 		})
+	case "repository.gitlab", "repository.gitlab-hosts":
+		return a.gitlabRepositories(ctx, action)
 	case "repository.github":
 		return a.githubRepositories(ctx, action)
 	case "repository.inspect":

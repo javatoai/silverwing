@@ -259,3 +259,41 @@ func TestManagedURLCloneUsesGitConfiguration(t *testing.T) {
 		t.Fatal("invalid managed Git config")
 	}
 }
+
+func TestGitLabSubgroupDestination(t *testing.T) {
+	root := t.TempDir()
+	raw := "https://Lab.test/Team/CON/Tools/Proj.git"
+	key := RepositoryKey(domain.RepositoryConfig{OriginURL: &raw})
+	if key != "lab.test/team/con/tools/proj" {
+		t.Fatal(key)
+	}
+	src, err := ParseRepositorySource("git@lab.test:team/con/tools/proj")
+	if err != nil || src.Key != key {
+		t.Fatal(src, err)
+	}
+	dest, err := cloneDestination(root, src)
+	resolved, _ := filepath.EvalSymlinks(root)
+	if err != nil || dest != filepath.Join(resolved, "lab.test", "team", "_con", "tools", "proj") {
+		t.Fatal(dest, err)
+	}
+	if err = os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias, err := ParseRepositorySource("git@lab.test:team/_con/tools/proj")
+	if err != nil || alias.Key == key {
+		t.Fatal(alias, err)
+	}
+	if _, err = cloneDestination(root, alias); err == nil {
+		t.Fatal("sanitized path collision accepted")
+	}
+	other, err := ParseRepositorySource("git@lab.test:team/con/other/proj")
+	if err != nil || other.Key == key {
+		t.Fatal(other, err)
+	}
+	if d, e := cloneDestination(root, other); e != nil || d == dest {
+		t.Fatal(d, e)
+	}
+	if _, err = ParseRepositorySource("https://lab.test/team/sub/%2e%2e/proj"); err == nil {
+		t.Fatal("subgroup traversal accepted")
+	}
+}

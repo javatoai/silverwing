@@ -30,6 +30,23 @@ func (s *app) applyServiceActionResult(action application.Action, result applica
 		state.githubRepos = append(state.githubRepos, page...)
 		state.githubPage++
 		state.githubMore = len(page) == 50
+	case "repository.gitlab-hosts":
+		s.workspaceUnit.state.gitlabHosts, _ = result.Data.([]string)
+	case "repository.gitlab":
+		state := &s.workspaceUnit.state
+		page, ok := result.Data.(application.GitLabPage)
+		if !ok {
+			return false
+		}
+		prev := state.gitlabPage
+		if page.Page > 1 && (prev.Host != page.Host || prev.Search != page.Search || prev.Page+1 != page.Page) {
+			return true
+		}
+		state.gitlabMore = len(page.Projects) == 50
+		if page.Page > 1 {
+			page.Projects = append(prev.Projects, page.Projects...)
+		}
+		state.gitlabPage = page
 	case "service.add-repositories":
 		s.applyRepositoryBatchResult(result.Data)
 	default:

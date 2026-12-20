@@ -29,7 +29,7 @@
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-banner-dark.png">
     <img src="docs/assets/readme-banner-light.png" width="1280" alt="A sign-in task across multiple repositories with a review asking for a session renewal test">
   </picture>
-  <br><sub>Sample task · Unified sign-in · <a href="docs/assets/readme-supervision-review-light.png">View the review at full size</a></sub>
+  <br><sub>Sample task · Unified sign-in · <a href="docs/assets/readme-hero-dark.png">View the full workspace</a> · <a href="docs/assets/readme-supervision-review-dark.png">View the review at full size</a></sub>
 </p>
 
 ## Features
@@ -89,18 +89,24 @@ One sign-in change can span an API, a gateway and a web app. Group them in one t
   <tr>
     <td width="50%" valign="top"><strong>Supervision settings</strong><br>
       Choose a reviewer and check Instant Wake on Windows.<br><br>
-      <a href="docs/assets/readme-supervision-settings-light.png"><img src="docs/assets/readme-supervision-settings-light.png" alt="Reviewer, proxy and Start Codex controls"></a></td>
+      <a href="docs/assets/readme-supervision-settings-dark.png"><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-supervision-settings-dark.png">
+        <img src="docs/assets/readme-supervision-settings-light.png" alt="Reviewer, proxy and Start Codex controls">
+      </picture></a></td>
     <td width="50%" valign="top"><strong>Review results</strong><br>
       See the missing evidence and return to the original chat.<br><br>
-      <a href="docs/assets/readme-supervision-review-light.png"><img src="docs/assets/readme-supervision-review-light.png" alt="A suggestion to test session renewal, with verification still pending"></a></td>
+      <a href="docs/assets/readme-supervision-review-dark.png"><picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-supervision-review-dark.png">
+        <img src="docs/assets/readme-supervision-review-light.png" alt="A suggestion to test session renewal, with verification still pending">
+      </picture></a></td>
   </tr>
   <tr>
     <td valign="top"><strong>Repositories and services</strong><br>
-      Organize local repositories and service modules by project group.<br><br>
-      <a href="docs/assets/readme-repositories.png"><img src="docs/assets/readme-repositories.png" alt="Local repositories and service groups in Silverwing"></a></td>
+      Filter repositories by name or path and check their locations and module counts.<br><br>
+      <a href="docs/assets/readme-repositories.png"><img src="docs/assets/readme-repositories.png" alt="Managed clone paths, module counts and repository settings"></a></td>
     <td valign="top"><strong>Git review</strong><br>
       Explore changed files and read old and new code side by side.<br><br>
-      <a href="docs/assets/readme-git-review.png"><img src="docs/assets/readme-git-review.png" alt="A changed-file tree and side-by-side Git diff with highlighted edits"></a></td>
+      <a href="docs/assets/readme-git-review.png"><img src="docs/assets/readme-git-review.png" alt="Side-by-side Git diff highlighting changes to session code"></a></td>
   </tr>
   <tr>
     <td valign="top"><strong>Task materials</strong><br>
@@ -112,9 +118,13 @@ One sign-in change can span an API, a gateway and a web app. Group them in one t
   </tr>
 </table>
 
-<sub>Windows screenshots use sample tasks and a simulated reviewer response. The application interface is currently in Chinese.</sub>
+<sub>These screenshots were rendered headlessly with sample data and a simulated review. The settings panel shows the Windows Instant Wake controls. The application interface is currently in Chinese.</sub>
 
 ## Get started
+
+### Download
+
+Get the latest build from [GitHub Releases](https://github.com/javatoai/silverwing/releases/latest): Windows x64 (Setup EXE, MSI, portable ZIP) and macOS Apple silicon (DMG, ad-hoc signed and not notarized; allow it in System Settings on first launch). The interface is currently in Chinese.
 
 ### Build from source
 
@@ -129,9 +139,14 @@ go build -o bin/ ./cmd/silverwing ./cmd/sw
 
 Open the repository list and select **Add repository (添加仓库)**.
 
+<p align="center">
+  <img src="docs/assets/readme-repository-add.png" width="900" alt="Add a local project, Git URL, GitHub or GitLab repository. The GitLab tab shows sample projects.">
+</p>
+
 - **Local projects** supports multiple folders. Review the branch, changed file count, ahead/behind counts, remote, submodules and LFS status. By default, Silverwing makes a full isolated clone from the selected folder, keeps local commits, branches and tags, excludes uncommitted changes and restores the upstream URL as origin.
 - **Git URL** accepts HTTPS, SSH and `git@host:owner/repo.git`. Use a system Git credential helper or SSH key. Silverwing strips embedded HTTPS credentials.
 - **My GitHub projects** uses a signed-in `gh` to list personal and organization repositories in pages. Search loaded entries and select one to clone. If the app cannot find `gh`, use Git URL. Git needs its own access credentials.
+- **My GitLab projects (GitLab 我的项目)** uses the GitLab CLI (`glab`). Run `glab auth login --hostname gitlab.com` in a terminal, substituting your host for a self-managed instance. Select a configured instance or enter a hostname with an optional port. Click **Search projects** with an empty query to list projects you belong to, or enter keywords for server-side search. Results load 50 at a time. Click a project to clone over HTTPS by default, or choose **Prefer SSH**. Managed paths preserve subgroups, such as `repositories/host/group/subgroup/project`. Silverwing never reads or stores login tokens. Cloning uses system Git credentials or SSH keys. If the desktop app cannot find `glab`, add it to the app’s PATH and restart, or use **Git URL**.
 
 Repositories without a remote default to **Local only**. The advanced **Use original directory** option shares Git refs and worktree registrations. Silverwing never checks out, resets, cleans, tags or builds in that directory. Cleanup targets only worktrees created by the app. Tasks based on remote branches still require a usable remote and branch.
 

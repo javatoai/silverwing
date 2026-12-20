@@ -53,7 +53,10 @@ type Workspace struct {
 	Warnings                                                                          []string
 	Record                                                                            domain.ServiceWorkspace
 }
-type Repository struct{ ID, Name, RootPath, OriginURL, CurrentBranch, DefaultBranch string }
+type Repository struct {
+	Direct, Managed                                             bool
+	ID, Name, RootPath, OriginURL, CurrentBranch, DefaultBranch string
+}
 type Service struct {
 	ID, Name, RepositoryID, MasterBranch, Strategy, GroupID string
 	Modules                                                 []Module

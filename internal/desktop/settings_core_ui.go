@@ -41,6 +41,11 @@ func (s *app) settingsToolVisibility(p palette) {
 }
 
 func (s *app) settingsTaskPaths(p palette) {
+	settingsHelpCard(p, "托管仓库", "新克隆按主机、所有者和仓库名分层保存。修改不会移动已有克隆。", func() {
+		s.settingsTextRow(p, "managedRepositoryRoot", "托管仓库根目录", "绝对路径，留空使用应用数据目录下的 repositories", false, func(value string) {
+			s.saveConfigField("managedRepositoryRoot", strings.TrimSpace(value))
+		})
+	})
 	if s.snapshot.ProfileID != "" {
 		settingsHelpCard(p, "", "", func() {
 			taskRoot := func() string { s.observeSettingsView(); return s.snapshotTaskRoot() }

@@ -67,6 +67,13 @@ func (s *app) reconcileActionSnapshot(action application.Action, result applicat
 		return
 	}
 	s.applySnapshot(snapshot.value)
+	if action.Kind == "service.add-repositories" {
+		batch := s.workspaceUnit.state.repositoryBatchResult
+		if batch.ExistingService != "" && len(batch.Skipped) == 1 && len(batch.Added) == 0 {
+			s.workspaceUnit.state.repositoryBatchResultOpen = false
+			s.openServiceEditor(batch.ExistingService, "basic")
+		}
+	}
 	if action.Kind == "workspace.merge-batch" {
 		s.reconcileWorkspaceMergeBatchAfterSnapshot()
 	}

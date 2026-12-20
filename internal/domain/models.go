@@ -4,7 +4,7 @@ import "strings"
 
 // Persisted schema versions are deliberately independent of the product version.
 const (
-	CurrentProductVersion            = "0.0.32"
+	CurrentProductVersion            = "0.1.0"
 	CurrentAppConfigSchemaVersion    = "7.0.0"
 	CurrentTaskManifestSchemaVersion = "3.0.0"
 	DefaultGroupID                   = "default"
@@ -165,6 +165,8 @@ type WorkspaceCommandConfig struct {
 	Enabled          bool     `json:"enabled"`
 }
 type RepositoryConfig struct {
+	Direct              bool    `json:"direct,omitempty"`
+	ManagedFingerprint  string  `json:"managedFingerprint,omitempty"`
 	ID                  string  `json:"id"`
 	Name                string  `json:"name"`
 	RootPath            string  `json:"rootPath"`
@@ -235,6 +237,7 @@ func defaultSidebarVisibilitySettings() SidebarVisibilitySettings {
 }
 
 type AppConfig struct {
+	ManagedRepositoryRoot                  string                         `json:"managedRepositoryRoot"`
 	SchemaVersion                          string                         `json:"schemaVersion"`
 	TaskRoot                               *string                        `json:"taskRoot"`
 	DefaultBranchPrefix                    string                         `json:"defaultBranchPrefix"`
@@ -342,6 +345,9 @@ const (
 )
 
 type ServiceWorkspace struct {
+	// For directly registered sources, cleanup must match the original worktree.
+	DirectWorktreeIdentity string `json:"directWorktreeIdentity,omitempty"`
+
 	RepositoryID        string              `json:"repositoryId"`
 	ServiceName         string              `json:"serviceName"`
 	RepositoryPath      string              `json:"repositoryPath"`

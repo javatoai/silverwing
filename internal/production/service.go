@@ -116,6 +116,9 @@ func (s *Service) resolve(ctx context.Context, selection Selection) (Target, dom
 	if repository == nil {
 		return Target{}, c, errors.New("服务仓库配置不存在")
 	}
+	if repository.Direct {
+		return Target{}, c, errors.New("直接使用的仓库禁止生产发版与构建，请使用隔离克隆")
+	}
 	ref, err := domain.ParseRemoteBranchRef(service.MasterBranch)
 	if err != nil {
 		return Target{}, c, err

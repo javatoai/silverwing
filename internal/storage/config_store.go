@@ -617,6 +617,7 @@ func decodeShardsContext(ctx context.Context, files map[string][]byte) (decodedC
 	config := domain.DefaultAppConfig()
 	config.TaskRoot = workspace.TaskRoot
 	config.DefaultBranchPrefix = workspace.DefaultBranchPrefix
+	config.ManagedRepositoryRoot = workspace.ManagedRepositoryRoot
 	config.Repositories = workspace.Repositories
 	config.Services = services.Services
 	config.TagEnabled = tag.TagEnabled
@@ -727,7 +728,7 @@ func decodeConfigShard(data []byte, target any, defaults any, name string, requi
 func shardsFor(config domain.AppConfig) configShards {
 	return configShards{
 		Layout:    layoutShard{Schema: configShardSchema},
-		Workspace: workspaceShard{Schema: configShardSchema, TaskRoot: config.TaskRoot, DefaultBranchPrefix: config.DefaultBranchPrefix, Repositories: config.Repositories},
+		Workspace: workspaceShard{ManagedRepositoryRoot: config.ManagedRepositoryRoot, Schema: configShardSchema, TaskRoot: config.TaskRoot, DefaultBranchPrefix: config.DefaultBranchPrefix, Repositories: config.Repositories},
 		Services:  servicesShard{Schema: configShardSchema, Services: config.ServiceCatalog()},
 		Tag:       tagShard{Schema: configShardSchema, TagEnabled: config.TagEnabled, TagHistoryMaxGroups: config.TagHistoryMaxGroups, AllowTaskTagTargetEditing: config.AllowTaskTagTargetEditing},
 		Tools: toolsShard{
@@ -1140,10 +1141,11 @@ type layoutShard struct {
 	Schema int `json:"schema"`
 }
 type workspaceShard struct {
-	Schema              int                       "json:\"schema\""
-	TaskRoot            *string                   `json:"taskRoot,omitempty"`
-	DefaultBranchPrefix string                    "json:\"defaultBranchPrefix\""
-	Repositories        []domain.RepositoryConfig "json:\"repositories\""
+	ManagedRepositoryRoot string                    `json:"managedRepositoryRoot,omitempty"`
+	Schema                int                       "json:\"schema\""
+	TaskRoot              *string                   `json:"taskRoot,omitempty"`
+	DefaultBranchPrefix   string                    "json:\"defaultBranchPrefix\""
+	Repositories          []domain.RepositoryConfig "json:\"repositories\""
 }
 type servicesShard struct {
 	Schema   int                    `json:"schema"`

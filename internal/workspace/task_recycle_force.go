@@ -444,6 +444,14 @@ func workspaceStateFingerprint(ctx context.Context, git *GitClient, target strin
 }
 
 func (s *TaskApplicationService) validateLinkedWorktree(ctx context.Context, ws domain.ServiceWorkspace, target, root, expectedCommon, expectedOrigin string, proof *forcedWorkspaceProof) error {
+	if samePath(root, target) {
+		return errors.New("不能移除仓库原目录")
+	}
+	if ws.DirectWorktreeIdentity != "" {
+		if err := requireDirectWorktree(ws, target, root); err != nil {
+			return err
+		}
+	}
 	if strings.TrimSpace(root) == "" {
 		return fmt.Errorf("Linked Worktree 缺少仓库来源路径：%s", target)
 	}

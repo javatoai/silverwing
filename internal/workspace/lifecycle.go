@@ -878,3 +878,33 @@ func healthFromWarnings(warnings []string) (domain.WorkspaceHealth, []string) {
 	}
 	return domain.WorkspaceReadyWithWarnings, warnings
 }
+
+// Pin both the task checkout and Git's registration. A later worktree at
+// the same path with the same branch is not owned by the original task.
+func directWorktreeIdentity(target string) (string, error) {
+	id, err := documents.DirectoryFingerprint(target)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(filepath.Join(target, ".git"))
+	if err != nil {
+		return "", err
+	}
+	dir, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: ")
+	if !ok {
+		return "", errors.New("缺少工作树登记")
+	}
+	admin, err := documents.DirectoryFingerprint(resolveGitFilePath(target, dir))
+	if err != nil {
+		return "", err
+	}
+	return id + "/" + admin, nil
+}
+
+func requireDirectWorktree(ws domain.ServiceWorkspace, target, root string) error {
+	id, err := directWorktreeIdentity(target)
+	if err != nil || samePath(root, target) || id != ws.DirectWorktreeIdentity {
+		return errors.New("无法确认工作树由应用创建，已拒绝操作")
+	}
+	return nil
+}

@@ -475,6 +475,9 @@ func (g *GitClient) AddDetachedWorktree(repository, target, ref string) error {
 }
 
 func (g *GitClient) RemoveWorktree(repository, target string, force bool) error {
+	if samePath(repository, target) {
+		return errors.New("不能删除仓库原目录")
+	}
 	args := []string{"worktree", "remove"}
 	if force {
 		args = append(args, "--force")

@@ -99,7 +99,7 @@ func (s *app) renderServiceCatalog(p palette, shell *desktopShell) {
 				ui.Show(hasServices, func() {
 					emptyPanel(p, "没有匹配的仓库", "请调整仓库名称或本地路径筛选条件。")
 				}, func() {
-					emptyPanel(p, "还没有仓库", "添加一个或多个本地 Git 仓库。")
+					emptyPanel(p, "还没有仓库", "可添加本地项目、Git URL 或 GitHub 仓库。")
 				})
 			})
 		})
@@ -121,7 +121,17 @@ func (s *app) renderServiceCatalogRow(p palette, shell *desktopShell, id string)
 	}
 	repositoryTitle := func() string {
 		name, root := s.repositoryDetails(current().RepositoryID)
-		return firstNonEmpty(root, name, "仓库路径未配置")
+		repo := s.serviceCatalog().repositories[current().RepositoryID]
+		prefix := ""
+		switch {
+		case repo.Direct && repo.OriginURL == "":
+			prefix = "仅本地 · "
+		case repo.Direct:
+			prefix = "直接使用 · "
+		case repo.Managed:
+			prefix = "托管克隆 · "
+		}
+		return prefix + firstNonEmpty(root, name, "仓库路径未配置")
 	}
 	ui.Row().Key("service-row-"+id).Style(style.Width(style.Fill), style.Padding(12, 9), style.Gap(11), style.Align(style.Center)).Children(func() {
 		icon("repo", 18, p.blue)

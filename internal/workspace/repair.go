@@ -343,6 +343,16 @@ func (s *WorkspaceRepairService) executeRepair(ctx context.Context, config domai
 		return WorkspaceRepairResult{}, err
 	}
 	if ws.Strategy == domain.WorkspaceStandardWorktree {
+		if repo.Direct {
+			if samePath(target, repo.RootPath) {
+				return WorkspaceRepairResult{}, errors.New("不能修复仓库原目录")
+			}
+			if _, e := os.Lstat(target); !os.IsNotExist(e) {
+				if e := requireDirectWorktree(ws, target, repo.RootPath); e != nil {
+					return WorkspaceRepairResult{}, e
+				}
+			}
+		}
 		if err := s.Git.requireWorktreeBranchAvailable(repo.RootPath, target, ws.Branch); err != nil {
 			return WorkspaceRepairResult{}, err
 		}
@@ -463,6 +473,12 @@ func (s *WorkspaceRepairService) executeRepair(ctx context.Context, config domai
 				return WorkspaceRepairResult{}, rollback(err)
 			}
 			created = true
+			if repo.Direct {
+				ws.DirectWorktreeIdentity, err = directWorktreeIdentity(target)
+				if err != nil {
+					return WorkspaceRepairResult{}, rollback(err)
+				}
+			}
 			warnings, err = s.initialize(config, manifest, ws, repository, target, ctx)
 			if err != nil {
 				return WorkspaceRepairResult{}, rollback(err)
@@ -508,6 +524,7 @@ func (s *WorkspaceRepairService) executeRepair(ctx context.Context, config domai
 	updated.UpdatedAt = s.now().UTC().Format(time.RFC3339Nano)
 	for i := range updated.Services {
 		if samePath(updated.Services[i].WorktreePath, ws.WorktreePath) {
+			updated.Services[i].DirectWorktreeIdentity = ws.DirectWorktreeIdentity
 			updated.Services[i].Health = domain.WorkspaceReady
 			updated.Services[i].Warnings = warnings
 			if len(warnings) > 0 {

@@ -57,18 +57,43 @@ func (a *App) Dispatch(ctx context.Context, action Action) (ActionResult, error)
 			}
 			return ActionResult{Message: "配置已恢复", Data: config}, err
 		})
+	case "repository.github":
+		return a.githubRepositories(ctx, action)
+	case "repository.inspect":
+		config, err := a.Config.Load()
+		if err != nil {
+			return ActionResult{}, err
+		}
+		var req RepositoryBatchRequest
+		if err := decodePayload(action.Payload, &req); err != nil {
+			return ActionResult{}, err
+		}
+		git := a.git(config)
+		items := make(map[string]workspace.LocalRepository)
+		for _, path := range req.Paths {
+			info, err := git.InspectLocal(ctx, path)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ActionResult{}, ctx.Err()
+				}
+				info.Problem = err.Error()
+			}
+			items[path] = info
+		}
+		return ActionResult{Data: items}, nil
 	case "repository.add":
 		config, err := a.Config.Load()
 		if err != nil {
 			return ActionResult{}, err
 		}
-		repository, err := workspace.NewRepositoryInspector(a.git(config)).InspectContext(ctx, actionPath(action))
+		info, err := a.git(config).InspectLocal(ctx, actionPath(action))
+		repository := info.Repository
 		if err != nil {
 			return ActionResult{}, err
 		}
 		_, err = a.Config.Update(func(c domain.AppConfig) (domain.AppConfig, error) {
 			for _, r := range c.Repositories {
-				if r.ID == repository.ID || strings.EqualFold(filepath.Clean(r.GitCommonDirectory), filepath.Clean(repository.GitCommonDirectory)) {
+				if sameRepository(r, repository) || strings.EqualFold(filepath.Clean(r.GitCommonDirectory), filepath.Clean(repository.GitCommonDirectory)) {
 					return c, errors.New("该仓库已添加")
 				}
 			}
@@ -112,7 +137,7 @@ func (a *App) Dispatch(ctx context.Context, action Action) (ActionResult, error)
 	case "service.save":
 		return a.serviceConfig(action)
 	case "service.remove":
-		return a.removeConfiguredService(action)
+		return a.removeConfiguredService(ctx, action)
 	case "service.module-save", "service.module-remove":
 		return a.moduleConfig(action)
 	case "tool.json", "tool.time", "tool.diff", "tool.ports", "tool.port-stop":

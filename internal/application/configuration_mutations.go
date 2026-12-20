@@ -1,6 +1,7 @@
 package application
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"silverwing-go/internal/documents"
 	"silverwing-go/internal/domain"
 )
 
@@ -91,7 +93,10 @@ func (a *App) ensureServicesNotUsedByTasks(config domain.AppConfig, removed map[
 	return nil
 }
 
-func (a *App) removeConfiguredService(action Action) (ActionResult, error) {
+func (a *App) removeConfiguredService(ctx context.Context, action Action) (ActionResult, error) {
+	var deleting domain.RepositoryConfig
+	var staged string
+	deleteManaged := boolPayload(action, "deleteManaged")
 	id := action.ServiceID
 	if id == "" {
 		id = textPayload(action, "serviceId")
@@ -114,16 +119,45 @@ func (a *App) removeConfiguredService(action Action) (ActionResult, error) {
 			keepRepository = keepRepository || service.RepositoryID == removed.RepositoryID
 		}
 		config.Services, config.Groups = services, nil
+		if keepRepository && deleteManaged {
+			return config, errors.New("其他服务仍在使用该仓库")
+		}
 		if !keepRepository {
 			repositories := make([]domain.RepositoryConfig, 0, len(config.Repositories))
 			for _, repository := range config.Repositories {
 				if repository.ID != removed.RepositoryID {
 					repositories = append(repositories, repository)
+				} else if deleteManaged {
+					deleting = repository
+				}
+			}
+			if deleteManaged {
+				if err := a.git(config).CheckManaged(ctx, deleting); err != nil {
+					return config, err
+				}
+				for _, r := range repositories {
+					rel, e := filepath.Rel(deleting.RootPath, r.RootPath)
+					if e == nil && filepath.IsLocal(rel) {
+						return config, errors.New("目录内还有已注册仓库，拒绝删除")
+					}
+				}
+				staged = deleting.RootPath + ".removing-" + deleting.ID
+				if err := documents.MoveDirectoryNoReplace(deleting.RootPath, staged); err != nil {
+					staged = ""
+					return config, err
 				}
 			}
 			config.Repositories = repositories
 		}
 		return config, nil
 	})
+	if staged != "" {
+		if err != nil {
+			return ActionResult{}, errors.Join(err, documents.MoveDirectoryNoReplace(staged, deleting.RootPath))
+		}
+		if e := os.RemoveAll(staged); e != nil {
+			return ActionResult{Message: "已取消注册，清理失败，请检查 " + staged}, nil
+		}
+	}
 	return ActionResult{Message: "服务配置已移除"}, err
 }

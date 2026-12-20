@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"silverwing-go/internal/application"
+	"silverwing-go/internal/workspace"
 	"time"
 )
 
@@ -27,6 +28,10 @@ type workspaceState struct {
 	workspaceCommandJobs       *workspaceCommandJobsState
 	serviceReorderMode         bool
 	repositoryBatchOpen        bool
+	localPreviews              map[string]workspace.LocalRepository
+	githubRepos                []application.GitHubRepository
+	githubPage                 int
+	githubMore                 bool
 	repositoryBatchHome        string
 	repositoryBatchPaths       []string
 	repositoryBatchPickerBusy  bool

@@ -125,6 +125,18 @@ go build ./...
 go build -o bin/ ./cmd/silverwing ./cmd/sw
 ```
 
+### Add a repository
+
+Open the repository list and select **Add repository (添加仓库)**.
+
+- **Local projects** supports multiple folders. Review the branch, changed file count, ahead/behind counts, remote, submodules and LFS status. By default, Silverwing makes a full isolated clone from the selected folder, keeps local commits, branches and tags, excludes uncommitted changes and restores the upstream URL as origin.
+- **Git URL** accepts HTTPS, SSH and `git@host:owner/repo.git`. Use a system Git credential helper or SSH key. Silverwing strips embedded HTTPS credentials.
+- **My GitHub projects** uses a signed-in `gh` to list personal and organization repositories in pages. Search loaded entries and select one to clone. If the app cannot find `gh`, use Git URL. Git needs its own access credentials.
+
+Repositories without a remote default to **Local only**. The advanced **Use original directory** option shares Git refs and worktree registrations. Silverwing never checks out, resets, cleans, tags or builds in that directory. Cleanup targets only worktrees created by the app. Tasks based on remote branches still require a usable remote and branch.
+
+Change the **Managed repository root** in Settings for future clones. The default is `repositories/host/owner/repo` under the app data directory. You can cancel a clone or skip LFS downloads to keep pointer files. Silverwing installs no dependencies. **Unregister** keeps files. **Delete managed clone** permanently removes the entire managed directory, including unpushed work.
+
 ### Create your first task
 
 Start with a local task. No linked requirement or Meegle account is needed.

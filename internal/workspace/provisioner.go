@@ -859,6 +859,13 @@ func (p *StandardWorktreeProvisioner) provisionLocked(ctx context.Context, reque
 		if addErr != nil {
 			return failPreparation(addErr)
 		}
+		if request.Repository.Direct {
+			identity, e := directWorktreeIdentity(target)
+			if e != nil {
+				return failPreparation(e)
+			}
+			created[len(created)-1].DirectWorktreeIdentity = identity
+		}
 		if trackAfterRegistration {
 			if err := ctx.Err(); err != nil {
 				return failPreparation(err)

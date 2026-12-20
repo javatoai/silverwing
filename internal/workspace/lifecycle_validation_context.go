@@ -67,6 +67,11 @@ func (l *WorkspaceLifecycle) configuredRepositoryContext(ctx context.Context, co
 }
 
 func (l *WorkspaceLifecycle) validateExistingIdentityContext(ctx context.Context, config domain.AppConfig, ws domain.ServiceWorkspace, target string) error {
+	if repo, ok := repositoryByID(config, ws.RepositoryID); ok && repo.Direct && ws.Strategy == domain.WorkspaceStandardWorktree {
+		if err := requireDirectWorktree(ws, target, repo.RootPath); err != nil {
+			return err
+		}
+	}
 	topResult, err := l.Git.RunContext(ctx, target, 10*time.Minute, true, false, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return err

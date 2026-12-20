@@ -55,6 +55,16 @@ func (s *WorkspaceCommandService) Execute(ctx context.Context, config domain.App
 	if err != nil {
 		return domain.CommandResult{}, err
 	}
+	for _, repo := range config.Repositories {
+		if !repo.Direct {
+			continue
+		}
+		original, _ := canonicalPath(repo.RootPath)
+		actual, _ := canonicalPath(working)
+		if rel, e := filepath.Rel(original, actual); e == nil && filepath.IsLocal(rel) {
+			return domain.CommandResult{}, fmt.Errorf("禁止在直接使用的仓库原目录执行构建命令")
+		}
+	}
 	executable, err := s.resolveWorkspaceExecutableContext(ctx, root, command.Executable)
 	if err != nil {
 		return domain.CommandResult{}, err

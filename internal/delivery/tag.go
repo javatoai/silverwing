@@ -486,6 +486,9 @@ func (s *Service) validateTagWorkspaceIdentity(ctx context.Context, task resolve
 	if !ok {
 		return mutationTarget{}, fmt.Errorf("仓库配置不存在：%s", service.RepositoryID)
 	}
+	if configured.Direct {
+		return mutationTarget{}, errors.New("直接使用的仓库禁止打 Tag，请使用隔离克隆")
+	}
 	repository, err := filepath.Abs(configured.RootPath)
 	if err != nil {
 		return mutationTarget{}, err

@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"silverwing-go/internal/application"
+	"silverwing-go/internal/workspace"
 )
 
 // applyServiceActionResult applies only service feature results on the UI thread.
@@ -21,6 +22,14 @@ func (s *app) applyServiceActionResult(action application.Action, result applica
 		}
 	case "repository.addresses":
 		s.applyServiceRepositoryAddresses(action, result)
+	case "repository.inspect":
+		s.workspaceUnit.state.localPreviews, _ = result.Data.(map[string]workspace.LocalRepository)
+	case "repository.github":
+		state := &s.workspaceUnit.state
+		page, _ := result.Data.([]application.GitHubRepository)
+		state.githubRepos = append(state.githubRepos, page...)
+		state.githubPage++
+		state.githubMore = len(page) == 50
 	case "service.add-repositories":
 		s.applyRepositoryBatchResult(result.Data)
 	default:

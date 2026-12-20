@@ -76,6 +76,17 @@ func (s *app) startForegroundOperation(action application.Action, target *taskMe
 		op.scheduleCodex = s.taskCodexFirstMessageScheduler()
 	}
 	window := s.win
+	if action.Kind == "service.add-repositories" && window != nil {
+		ctx = application.WithRepositoryProgress(ctx, func(message string) {
+			if !window.IsDestroyed() {
+				s.postDesktop(window, func() {
+					if ctx.Err() == nil && s.operationKind == action.Kind && !s.operationCancelling {
+						s.operation = message
+					}
+				})
+			}
+		})
+	}
 	go func() {
 		defer lease.Complete(nil)
 		defer lease.Cancel()

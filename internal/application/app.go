@@ -174,7 +174,7 @@ func (a *App) SnapshotFor(ctx context.Context, request SnapshotRequest) (Snapsho
 		return Snapshot{}, err
 	}
 	for _, repository := range config.Repositories {
-		s.Repositories = append(s.Repositories, Repository{ID: repository.ID, Name: repository.Name, RootPath: repository.RootPath, OriginURL: value(repository.OriginURL), CurrentBranch: value(repository.CurrentBranch), DefaultBranch: value(repository.DefaultRemoteBranch)})
+		s.Repositories = append(s.Repositories, Repository{Direct: repository.Direct, Managed: !repository.Direct && repository.ManagedFingerprint != "", ID: repository.ID, Name: repository.Name, RootPath: repository.RootPath, OriginURL: value(repository.OriginURL), CurrentBranch: value(repository.CurrentBranch), DefaultBranch: value(repository.DefaultRemoteBranch)})
 	}
 	for _, service := range config.ServiceCatalog() {
 		v := Service{ID: service.ID, Name: service.DisplayName, RepositoryID: service.RepositoryID, MasterBranch: service.MasterBranch, Modules: []Module{}}

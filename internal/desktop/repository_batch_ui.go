@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"silverwing-go/internal/application"
+	"silverwing-go/internal/workspace"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -19,6 +20,10 @@ func (s *app) openRepositoryBatchDialog() {
 	s.workspaceUnit.state.repositoryBatchGeneration++
 	s.workspaceUnit.state.repositoryBatchHome = s.snapshot.Home
 	s.workspaceUnit.state.repositoryBatchPaths = nil
+	s.workspaceUnit.state.localPreviews = nil
+	s.workspaceUnit.state.githubPage = 0
+	s.workspaceUnit.state.githubMore = false
+	s.workspaceUnit.state.githubRepos = nil
 	s.lastError = ""
 	s.refreshDesktop()
 }
@@ -62,6 +67,9 @@ func (s *app) pickRepositoryBatchDirectories() {
 				seen[key] = true
 				s.workspaceUnit.state.repositoryBatchPaths = append(s.workspaceUnit.state.repositoryBatchPaths, path)
 			}
+			if len(paths) > 0 {
+				s.act("repository.inspect", "", "", "", "", "", map[string]any{"paths": slices.Clone(s.workspaceUnit.state.repositoryBatchPaths)})
+			}
 		})
 	}()
 }
@@ -70,25 +78,32 @@ func repositoryPathKey(path string) string {
 	return strings.ToLower(filepath.Clean(strings.TrimSpace(path)))
 }
 
-func (s *app) submitRepositoryBatch() {
+func (s *app) submitRepositoryBatch(address string, direct, skip bool) {
 	defer s.refreshDesktop()
-	if s.busy {
-		s.lastError = "当前有操作正在执行，请等待完成或取消后重试。"
-		return
-	}
-	if s.workspaceUnit.state.repositoryBatchHome != s.snapshot.Home {
+	state := &s.workspaceUnit.state
+	if state.repositoryBatchHome != s.snapshot.Home {
 		s.lastError = "应用数据目录已切换，请重新打开添加仓库窗口。"
 		return
 	}
-	if len(s.workspaceUnit.state.repositoryBatchPaths) == 0 {
-		s.lastError = "请选择至少一个仓库目录。"
+	if s.busy {
 		return
 	}
-	paths := append([]string(nil), s.workspaceUnit.state.repositoryBatchPaths...)
-	s.lastError = ""
-	s.act("service.add-repositories", "", "", "", "", "", map[string]any{
-		"paths": paths,
-	})
+	payload := map[string]any{"direct": direct, "skipLFS": skip}
+	if address != "" {
+		src, err := workspace.ParseRepositorySource(address)
+		if err != nil {
+			s.lastError = err.Error()
+			return
+		}
+		payload["url"] = src.URL
+	} else {
+		if len(state.repositoryBatchPaths) == 0 {
+			s.lastError = "请选择本地仓库"
+			return
+		}
+		payload["paths"] = slices.Clone(state.repositoryBatchPaths)
+	}
+	s.act("service.add-repositories", "", "", "", "", "", payload)
 }
 
 func (s *app) repositoryBatchDialog(p palette) {
@@ -100,60 +115,138 @@ func (s *app) repositoryBatchDialog(p palette) {
 	changed := s.desktopState().changes
 	ui.DynamicOn(func() uint64 { changed.Get(); return state.repositoryBatchGeneration }, func(generation uint64) {
 		open := ui.NewSignal(true)
-		paths := ui.NewMemoFunc(func() []string {
-			changed.Get()
-			return slices.Clone(state.repositoryBatchPaths)
-		}, slices.Equal)
+		mode := ui.NewSignal("本地项目")
+		address, query := ui.NewSignal(""), ui.NewSignal("")
+		direct, skip := ui.NewSignal(false), ui.NewSignal(false)
+		busy := func() bool { changed.Get(); return s.busy || state.repositoryBatchPickerBusy }
+		load := func() {
+			if !busy() {
+				s.act("repository.github", "", "", "", "", "", map[string]any{"page": state.githubPage + 1})
+			}
+		}
 		ui.DialogBase(open, func(backdrop, panel ui.Element) {
 			lifecyclePanel(p, backdrop, panel, "repository-batch-add-dialog",
 				func() style.Length { return style.Px(max(1, min(760, size.Get().Width-80))) },
-				func() style.Length { return style.Px(max(1, min(680, size.Get().Height-32))) },
-			)
-			ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				func() style.Length { return style.Px(max(1, min(680, size.Get().Height-32))) })
+			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 				icon("repo", 18, p.blue)
 				label("添加仓库", 17, p.text).Style(style.FontWeight(600), style.Grow(1))
-				action("repository-batch-close", "close", "关闭", p, false).OnClick(func() { open.Set(false) })
+				action("repository-batch-close", "close", "关闭", p, false).Disabled(busy).OnClick(func() { open.Set(false) })
 			})
-			label("选择一个或多个本地 Git 仓库根目录。重复仓库会跳过，已有配置不会被覆盖。", 12, p.muted).Style(style.Wrap(true))
-			ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-				pickerBusy := func() bool { changed.Get(); return state.repositoryBatchPickerBusy }
-				action("repository-batch-browse", "folder", "选择目录…", p, true).
-					Disabled(pickerBusy).OnClick(s.pickRepositoryBatchDirectories)
-				ui.Text(func() string {
-					if pickerBusy() {
-						return "正在等待系统文件夹选择器…"
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				for _, tab := range []string{"本地项目", "Git URL", "GitHub 我的项目"} {
+					s.settingsBoundChoice(p, "repository-mode-"+tab, tab, func() bool { return mode.Get() == tab }, func() {
+						if busy() {
+							return
+						}
+						mode.Set(tab)
+						s.lastError = ""
+						if tab == "GitHub 我的项目" && state.githubPage == 0 {
+							load()
+						}
+						s.refreshDesktop()
+					})
+				}
+			})
+			ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Gap(8)).Children(func() {
+				ui.DynamicOn(mode.Get, func(tab string) {
+					switch tab {
+					case "本地项目":
+						label("默认隔离克隆，保留本地提交、分支与 Tag，不包含未提交改动。无远端时直接使用并标为仅本地。", 12, p.muted).Style(style.Wrap(true))
+						action("repository-batch-browse", "folder", "选择目录…", p, true).Disabled(busy).OnClick(s.pickRepositoryBatchDirectories)
+						ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Gap(8)).Children(func() {
+							ui.For(func() []string { changed.Get(); return slices.Clone(state.repositoryBatchPaths) }, repositoryPathKey, func(path string) {
+								ui.Row().Style(style.Width(style.Fill), style.Padding(8), style.Background(p.soft), style.Gap(6)).Children(func() {
+									ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+										label(path, 12, p.text).Style(style.Wrap(true))
+										ui.Text(func() string {
+											changed.Get()
+											info, ok := state.localPreviews[path]
+											if !ok {
+												return "等待检查"
+											}
+											if info.Problem != "" {
+												return info.Problem
+											}
+											repo := info.Repository
+											branch, remote := "分离 HEAD", "仅本地"
+											if repo.CurrentBranch != nil {
+												branch = *repo.CurrentBranch
+											}
+											if repo.OriginURL != nil {
+												remote = info.RemoteName + " · " + *repo.OriginURL
+											}
+											if info.Empty {
+												branch += "（空仓库或未出生分支）"
+											}
+											return fmt.Sprintf("%s · %s · %d 个改动文件 · %s\n%s\n子模块 %s · LFS %s", info.Kind, branch, info.Dirty, info.Tracking, remote, info.Submodules, info.LFS)
+										}).Style(style.Wrap(true), style.FontSize(12), style.TextColor(p.muted))
+									})
+									iconButton("repository-batch-remove-"+repositoryPathKey(path), "delete", "移除选择", p).Disabled(busy).OnClick(s.serviceAction(func() {
+										state.repositoryBatchPaths = slices.DeleteFunc(state.repositoryBatchPaths, func(v string) bool { return v == path })
+									}))
+								})
+							})
+						})
+						ui.Checkbox(direct, "高级 · 直接使用原目录").Disabled(busy)
+						label("直接使用会共享 Git 引用与工作树登记。应用不会在原目录切换分支、重置、清理、打 Tag 或构建，只清理自己创建的工作树。", 11, p.amber).Style(style.Wrap(true))
+					case "Git URL":
+						label("使用系统 Git 凭据或 SSH 密钥。地址中的 HTTPS 凭据将被移除。", 12, p.muted).Style(style.Wrap(true))
+						ui.TextInput(address).Placeholder("https://host/owner/repo.git 或 git@host:owner/repo.git").Key("repository-url").Style(style.Width(style.Fill), style.Height(36))
+					default:
+						ui.TextInput(query).Placeholder("搜索已加载的个人与组织仓库").Key("repository-search").Style(style.Width(style.Fill), style.Height(36))
+						ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.Gap(4)).Children(func() {
+							ui.For(func() []application.GitHubRepository {
+								changed.Get()
+								q := strings.ToLower(strings.TrimSpace(query.Get()))
+								return slices.DeleteFunc(slices.Clone(state.githubRepos), func(r application.GitHubRepository) bool { return !strings.Contains(strings.ToLower(r.Name), q) })
+							}, func(r application.GitHubRepository) string { return r.URL }, func(r application.GitHubRepository) {
+								action("repository-gh-"+r.Name, "plus", r.Name, p, false).Disabled(busy).OnClick(func() { s.submitRepositoryBatch(r.URL, false, skip.Get()) })
+							})
+						})
+						ui.Show(func() bool { changed.Get(); return state.githubMore || state.githubPage == 0 }, func() {
+							action("repository-next", "plus", "加载更多 / 重试", p, false).Disabled(busy).OnClick(load)
+						})
 					}
-					return fmt.Sprintf("已选择 %d 个目录", len(paths.Get()))
-				}).Style(style.FontSize(11), style.TextColor(p.muted))
-			})
-			ui.ScrollView().Style(style.Grow(1), style.MinHeight(0), style.MaxHeight(310), style.Padding(8), style.Gap(4), style.Background(p.soft), style.BorderWidth(1), style.BorderColor(p.line), style.Radius(9)).Children(func() {
-				ui.Show(func() bool { return len(paths.Get()) == 0 }, func() {
-					label("所选目录会列在这里。", 12, p.muted).Style(style.Padding(8))
 				})
-				ui.For(paths.Get, repositoryPathKey, func(path string) {
-					key := repositoryPathKey(path)
-					ui.Row().Style(style.Width(style.Fill), style.Padding(7, 9), style.Gap(8), style.Align(style.Center), style.Background(p.surface), style.Radius(7)).Children(func() {
-						icon("folder", 15, p.muted)
-						label(path, 11, p.text).Style(style.Grow(1), style.SingleLine(true)).TruncateStart().Tooltip(path)
-						iconButton("repository-batch-remove-"+key, "delete", "从选择中移除", p).OnClick(func() {
-							if !state.repositoryBatchOpen || state.repositoryBatchGeneration != generation {
+			})
+			ui.Checkbox(skip, "跳过 LFS 下载（保留指针文件）").Disabled(busy)
+			ui.Text(func() string {
+				changed.Get()
+				if s.busy {
+					return s.operation
+				}
+				return s.lastError
+			}).Style(style.Wrap(true), style.TextColor(p.amber), style.FontSize(12))
+			ui.Row().Style(style.Gap(8), style.Justify(style.End)).Children(func() {
+				action("repository-batch-cancel", "close", "取消", p, false).OnClick(s.serviceAction(func() {
+					if s.busy {
+						s.cancelAction()
+					} else {
+						open.Set(false)
+					}
+				}))
+				ui.Show(func() bool { return mode.Get() != "GitHub 我的项目" }, func() {
+					action("repository-batch-submit", "plus", "添加所选仓库", p, true).Disabled(busy).OnClick(func() {
+						if mode.Get() == "Git URL" {
+							if strings.TrimSpace(address.Get()) == "" {
+								s.lastError = "请输入 Git URL"
+								s.refreshDesktop()
 								return
 							}
-							if index := slices.IndexFunc(state.repositoryBatchPaths, func(path string) bool { return repositoryPathKey(path) == key }); index >= 0 {
-								state.repositoryBatchPaths = slices.Delete(state.repositoryBatchPaths, index, index+1)
-								s.refreshDesktop()
-							}
-						})
+							s.submitRepositoryBatch(address.Get(), false, skip.Get())
+						} else {
+							s.submitRepositoryBatch("", direct.Get(), skip.Get())
+						}
 					})
 				})
-			})
-			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.NoShrink(true), style.Wrap(true), style.Justify(style.End)).Children(func() {
-				action("repository-batch-cancel", "close", "取消", p, false).AutoFocus().OnClick(func() { open.Set(false) })
-				action("repository-batch-submit", "plus", "添加所选仓库", p, true).OnClick(s.submitRepositoryBatch)
 			})
 		})
 		ui.Watch(open.Get, func(on, _ bool) {
 			if !on && state.repositoryBatchGeneration == generation {
+				if s.busy {
+					s.cancelAction()
+				}
 				state.repositoryBatchOpen = false
 				s.refreshDesktop()
 			}

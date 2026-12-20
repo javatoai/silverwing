@@ -34,7 +34,20 @@ func (s *app) renderServiceCatalogActions(p palette, id, name string, busy bool)
 		trigger := serviceCatalogButton(p, key).Style(style.Width(serviceCatalogActionHeight), style.Padding(0))
 		s.renderOverflowMenu(p, trigger, key, "查看更多 "+name, busy,
 			ui.Placement{Side: ui.SideBottom, Align: style.End, Offset: 4}, func(menu *overflowMenuBuilder) {
-				menu.Item("remove", "移除").Icon("delete").Dangerous().OnChoose(s.serviceAction(func() {
+				service, _ := s.serviceCatalog().service(id)
+				repo := s.serviceCatalog().repositories[service.RepositoryID]
+				if repo.Managed {
+					menu.Item("delete-managed", "删除托管克隆").Icon("delete").Dangerous().OnChoose(s.serviceAction(func() {
+						s.confirmNative("删除托管克隆？", "将取消注册并永久删除整个托管目录，包括未提交和未推送的内容。", repo.RootPath, func() {
+							s.act("service.remove", "", id, "", "", "", map[string]any{"deleteManaged": true})
+						})
+					}))
+				}
+				removeLabel := "取消注册"
+				if !repo.Direct && !repo.Managed {
+					removeLabel = "移除"
+				}
+				menu.Item("remove", removeLabel).Icon("delete").Dangerous().OnChoose(s.serviceAction(func() {
 					s.confirmNative("移除仓库？", "这不会删除本地 Git 仓库，也不会改动已有任务；如果仍被任务引用，后端会阻止移除。", name, func() {
 						s.act("service.remove", "", id, "", "", "", nil)
 					})

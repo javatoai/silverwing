@@ -83,6 +83,8 @@ var actionDescriptors = map[string]ActionDescriptor{
 	"meegle.projects":                  {Kind: "meegle.projects", Label: "meegle.projects", Known: true, DedicatedResult: true},
 	"migration.apply":                  {Kind: "migration.apply", Label: "migration.apply", Known: true, ReloadSnapshot: true},
 	"migration.recover":                {Kind: "migration.recover", Label: "migration.recover", Known: true, ReloadSnapshot: true},
+	"repository.github":                {Kind: "repository.github", Label: "读取 GitHub 仓库", DedicatedResult: true, Known: true, Cancellable: true},
+	"repository.inspect":               {Kind: "repository.inspect", Label: "检查本地仓库", DedicatedResult: true, Known: true, Cancellable: true},
 	"repository.add":                   {Kind: "repository.add", Label: "添加仓库", Known: true, ReloadSnapshot: true, Cancellable: true},
 	"repository.remove":                {Kind: "repository.remove", Label: "移除仓库", Known: true, ReloadSnapshot: true},
 	"requirements.attachment":          {Kind: "requirements.attachment", Label: "requirements.attachment", Known: true, DedicatedResult: true},

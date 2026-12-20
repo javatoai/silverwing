@@ -1,0 +1,215 @@
+//go:build linux && !android && (amd64 || arm64)
+
+package linux
+
+import (
+	"strings"
+	"unsafe"
+
+	"github.com/egoist/mygo/internal/bridge"
+	"github.com/egoist/mygo/internal/platform"
+)
+
+// A window with a hidden title bar has no decorations, as a frameless one,
+// and the outer pixels of its page resize it. GTK's own title buttons go
+// over the page, in an overlay: a header bar for each side of the desktop's
+// button layout (gtk-decoration-layout) that has buttons, with its
+// background cleared, holding GtkWindowControls as its title. They look and act as the buttons of the desktop's
+// header bars do, and only those the layout names show: GNOME, KDE and Xfce
+// keep it in step with their window managers, and users of tiling window
+// managers empty it to have none.
+//
+// A tiling Wayland compositor that decorates windows itself gets no buttons
+// at all. Hyprland and Sway say so with the default mode of
+// org_kde_kwin_server_decoration_manager, and GTK then asks them to decorate
+// a window without decorations too. A tiling compositor, which draws no
+// buttons, wants none, whatever the button layout says: GTK reads it from
+// GNOME's settings on Wayland, and their default shows close. KWin says so
+// too, but it draws title bars, and KDE keeps the layout in step with its
+// own: there the window decorates itself and has GTK's buttons, as on
+// GNOME, rather than KWin's title bar over its page. KWin is told by
+// org_kde_kwin_server_decoration_palette_manager, which only it offers.
+
+// controlsCSS clears the bars around the buttons. With TitleBarHeight, the
+// bars take that height instead of the theme's.
+const controlsCSS = `headerbar.mygo-window-controls { background: none; border: none; box-shadow: none; }
+headerbar.mygo-window-controls.mygo-sized { min-height: 0; }`
+
+// GtkOrientation, for gtk_widget_measure.
+const gtkOrientationHorizontal, gtkOrientationVertical = 0, 1
+
+// windowControls are the title buttons of a window with a hidden title bar.
+type windowControls struct {
+	overlay ptr    // GtkOverlay of the web view and the bars
+	bars    [2]ptr // the header bars at the start and the end, or 0
+	buttons [2]ptr // their GtkWindowControls
+	room    platform.TitleBar
+}
+
+// newControls puts an overlay, whose bars hold the title buttons, where the
+// content goes. It comes before the web view, whose first page is told the
+// room the buttons take.
+func (w *window) newControls() {
+	styleOnce(controlsCSS)
+	w.controls = &windowControls{overlay: gtkOverlayNew()}
+	gtkWidgetSetVexpand(w.controls.overlay, true)
+	gtkWidgetSetHexpand(w.controls.overlay, true)
+	// In the window before the bars: a header bar shows window buttons
+	// only inside one.
+	gtkBoxAppend(w.box, w.controls.overlay)
+	w.layoutControls()
+}
+
+// layoutControls gives the bars the buttons of the desktop's layout: GTK
+// shows each only when the window can do it (maximize when it is
+// resizable, close when it is deletable).
+func (w *window) layoutControls() {
+	c := w.controls
+	start, end := buttonLayout()
+	if w.b.compositorDecorates {
+		start, end = "", ""
+	}
+	for side, buttons := range [2]string{start, end} {
+		bar := c.bars[side]
+		if buttons == "" {
+			if bar != 0 {
+				gtkOverlayRemoveOverlay(c.overlay, bar)
+				c.bars[side], c.buttons[side] = 0, 0
+			}
+			continue
+		}
+		if bar == 0 {
+			bar, c.buttons[side] = w.newControlsBar(side)
+			c.bars[side] = bar
+		}
+		layout := buttons + ":"
+		if side == 1 {
+			layout = ":" + buttons
+		}
+		// Also rebuilds the buttons for the window's state.
+		gtkWindowControlsSetDecorationLayout(c.buttons[side], cs(layout))
+		gtkWidgetSetVisible(bar, w.state&stateFullscreen == 0)
+	}
+	w.measureControls()
+}
+
+// newControlsBar returns a header bar holding the window buttons of a side,
+// and its GtkWindowControls.
+func (w *window) newControlsBar(side int) (bar, controls ptr) {
+	bar = gtkHeaderBarNew()
+	// The buttons are the bar's title, not its own title buttons: its
+	// center box, which keeps a title centered, asks as much room on the
+	// side of the title it has nothing on as on the side of its buttons,
+	// and the window's title would take room nothing shows it in here —
+	// the page, told the bar's room, would keep clear of them, a gap
+	// before the buttons it cannot see, over a strip that took the title
+	// bar's clicks for its own. The window's controls look as the bar's
+	// own do: the theme styles them under the bar wherever they are.
+	gtkHeaderBarSetShowTitleButtons(bar, false)
+	controls = gtkWindowControlsNew(int32(side)) // GTK_PACK_START, GTK_PACK_END
+	gtkHeaderBarSetTitleWidget(bar, controls)
+	gtkWidgetAddCSSClass(bar, cs("mygo-window-controls"))
+	if h := w.opts.TitleBarHeight; h > 0 {
+		gtkWidgetAddCSSClass(bar, cs("mygo-sized"))
+		gtkWidgetSetSizeRequest(bar, -1, int32(h))
+	}
+	const alignStart, alignEnd = 1, 2
+	align := int32(alignEnd)
+	if side == 0 {
+		align = alignStart
+	}
+	gtkWidgetSetHalign(bar, align)
+	gtkWidgetSetValign(bar, alignStart)
+	gtkOverlayAddOverlay(w.controls.overlay, bar)
+	return bar, controls
+}
+
+// measureControls takes note of the room the bars take, their natural
+// sizes, which the overlay gives them as they align to its corners, and
+// tells the core when it changed.
+func (w *window) measureControls() {
+	c := w.controls
+	room := platform.TitleBar{Height: w.opts.TitleBarHeight}
+	for side, bar := range c.bars {
+		if bar == 0 {
+			continue
+		}
+		var minimum, width, height int32
+		gtkWidgetMeasure(bar, gtkOrientationHorizontal, -1, &minimum, &width, nil, nil)
+		gtkWidgetMeasure(bar, gtkOrientationVertical, width, &minimum, &height, nil, nil)
+		if side == 0 {
+			room.Left = int(width)
+		} else {
+			room.Right = int(width)
+		}
+		if w.opts.TitleBarHeight == 0 {
+			room.Height = max(room.Height, int(height))
+		}
+	}
+	// The bars, which hold the buttons, take the title bar's height.
+	if room.Left > 0 || room.Right > 0 {
+		room.Bottom = room.Height
+	}
+	if room != c.room {
+		c.room = room
+		w.h.TitleBarChanged()
+	}
+}
+
+// fullScreenChanged hides the buttons in full screen, and shows them after.
+func (w *window) fullScreenChanged() {
+	for _, bar := range w.controls.bars {
+		if bar != 0 {
+			gtkWidgetSetVisible(bar, w.state&stateFullscreen == 0)
+		}
+	}
+	w.h.TitleBarChanged()
+}
+
+func (w *window) TitleBar() platform.TitleBar {
+	if w.controls == nil || w.state&stateFullscreen != 0 {
+		return platform.TitleBar{}
+	}
+	return w.controls.room
+}
+
+// titleBarScript tells the first page the room of the title buttons, at
+// document start.
+func (w *window) titleBarScript() string { return bridge.TitleBarScript(w.TitleBar(), w.opts.Zoom) }
+
+// buttonLayout returns the window buttons that gtk-decoration-layout puts at
+// the start and at the end of a title bar, such as "close,minimize" and
+// "minimize,maximize,close", without the icon and menu it may name.
+func buttonLayout() (start, end string) {
+	var p ptr
+	gObjectGetPtr(gtkSettingsGetDefault(), cs("gtk-decoration-layout"), unsafe.Pointer(&p), 0)
+	before, after, _ := strings.Cut(takeStr(p), ":")
+	return windowButtons(before), windowButtons(after)
+}
+
+// WindowButtons returns the buttons of the desktop's layout, none where a
+// tiling compositor decorates windows itself (platform.WindowButtonsBackend).
+func (b *Backend) WindowButtons() (start, end []string) {
+	if b.compositorDecorates {
+		return nil, nil
+	}
+	s, e := buttonLayout()
+	split := func(side string) []string {
+		if side == "" {
+			return nil
+		}
+		return strings.Split(side, ",")
+	}
+	return split(s), split(e)
+}
+
+func windowButtons(side string) string {
+	var kept []string
+	for b := range strings.SplitSeq(side, ",") {
+		switch b = strings.TrimSpace(b); b {
+		case "minimize", "maximize", "close":
+			kept = append(kept, b)
+		}
+	}
+	return strings.Join(kept, ",")
+}

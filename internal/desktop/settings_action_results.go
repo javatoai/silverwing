@@ -1,0 +1,142 @@
+package desktop
+
+import (
+	"silverwing-go/internal/application"
+	"strings"
+)
+
+// applySettingsActionResult applies only settings feature results on the UI thread.
+func (s *app) applySettingsActionResult(action application.Action, result application.ActionResult) bool {
+	switch action.Kind {
+	case "cli.bundle.install":
+		s.applyCLIBundleInstall(action, result)
+	case "cli.bundle.uninstall":
+		s.applyCLIBundleUninstall(action, result)
+	case "cli.bundle.status":
+		s.applyCLIBundleStatus(action, result)
+	case "workspace.tools-options":
+		if !settingsExtensionRead(action) {
+			return false
+		}
+		s.applySettingsWorkspaceTools(action, result)
+	case "config.materials-root.save":
+		input := s.input("setting:requirementMaterialsRoot", "")
+		if !s.settingsAutosaveInputPending(input) {
+			*input = result.Path
+		}
+	case "config.task-root.save":
+		if s.snapshot.ProfileID == "" {
+			*s.input("setting:taskRootTarget", "") = result.Path
+			s.settingsUnit.state.migrationPlan, s.settingsUnit.state.migrationReady, s.settingsUnit.state.migrationPreview = nil, false, ""
+		}
+	case "migration.preview":
+		s.applyTaskRootMigrationPreview(action, result)
+	case "migration.apply":
+		s.settingsUnit.state.migrationPlan = nil
+		s.settingsUnit.state.migrationReady = false
+		s.settingsUnit.state.migrationPreview = firstNonEmpty(result.Message, "任务目录已迁移并切换。")
+		if result.Path != "" {
+			*s.input("setting:taskRootTarget", s.configString("taskRoot")) = result.Path
+		}
+		s.settingsUnit.state.settingsOutput = s.settingsUnit.state.migrationPreview
+	case "migration.recover":
+		s.settingsUnit.state.migrationPreview = firstNonEmpty(result.Message, "迁移恢复状态已读取。")
+		s.settingsUnit.state.settingsOutput = ""
+	case "config.save", "config.fields.save":
+		if s.page == "settings" && s.settingsUnit.state.settingsPage == "dev-tools" {
+			s.act("development-tools/snapshot", "", "", "", "", "", nil)
+		}
+	case "config.import-preview":
+		s.applySettingsConfigPreview(result.Data)
+	case "config.export":
+		s.settingsUnit.state.settingsOutput = "配置备份已保存。"
+	case "config.import":
+		s.settingsUnit.state.settingsOutput = "配置备份已恢复。"
+	case "git.environment", "git.environment/snapshot":
+		s.settingsUnit.state.settingsGitEnvironment = mapData(result.Data)
+		s.settingsUnit.state.settingsOutput = ""
+	case "development-tools/snapshot", "development-tools/detect":
+		s.settingsUnit.state.settingsDevelopmentToolsSnapshot = mapData(result.Data)
+		s.settingsUnit.state.settingsTerminalResolution = mapData(dataValue(result.Data, "terminalResolution"))
+		s.settingsUnit.state.settingsOutput = ""
+	case "development-tools/paths/existing":
+		s.settingsUnit.state.settingsOutput = strings.Join(mapsString(dataValue(result.Data, "existingTypes")), "\n")
+	case "terminal.resolve":
+		s.settingsUnit.state.settingsTerminalResolution = mapData(result.Data)
+		s.settingsUnit.state.settingsOutput = ""
+	case "cli.auth.start", "cli.auth.session", "cli.auth.poll", "cli.auth.cancel":
+		s.applyCLIAuthResult(action, result)
+	case "cli.auth.logout":
+		tool := strings.ToLower(payloadString(action.Payload, "tool"))
+		if tool == "meegle" {
+			s.clearMeegleSessionViews()
+		}
+		s.settingsUnit.stopCLIAuthPoll(tool)
+		if s.settingsUnit.state.settingsCLISessions != nil {
+			delete(s.settingsUnit.state.settingsCLISessions, tool)
+		}
+		if status := mapData(dataValue(result.Data, "status")); status != nil {
+			if s.settingsUnit.state.settingsCLIStatus == nil {
+				s.settingsUnit.state.settingsCLIStatus = make(map[string]map[string]any)
+			}
+			s.settingsUnit.state.settingsCLIStatus[tool] = status
+			s.refreshWorkspaceGitDisplayContext()
+		}
+		s.settingsUnit.state.settingsOutput = result.Message
+		s.act("cli.status", "", "", "", "", "", map[string]any{"tool": tool})
+	case "skills.sources/catalog":
+		if sourceID := payloadString(action.Payload, "sourceId"); sourceID != "" {
+			s.settingsUnit.state.settingsSkillSources = upsertSkillSourceStatus(s.settingsUnit.state.settingsSkillSources, sourceID, result.Data)
+		} else {
+			s.settingsUnit.state.settingsSkillSources = mapsFromData(dataValue(result.Data, "sources"))
+		}
+		s.settingsUnit.state.settingsOutput = ""
+	case "skills.sources/save", "skills.sources/remove":
+		s.settingsUnit.state.settingsOutput = result.Message
+		s.act("skills.sources/catalog", "", "", "", "", "", nil)
+	case "skills.catalog":
+		if !s.settingsExtensionActionRelevant(action) {
+			return true
+		}
+		s.settingsUnit.state.settingsLocalSkills = mapsFromData(dataValue(result.Data, "skills"))
+		s.settingsUnit.state.settingsSkillRoot = mapString(mapData(result.Data), "root")
+		s.settingsUnit.state.settingsSkillsCatalog = ""
+	case "skills.files/list":
+		if !s.settingsExtensionActionRelevant(action) {
+			return true
+		}
+		s.settingsUnit.state.settingsSkillFiles = mapsFromData(dataValue(result.Data, "files"))
+		s.settingsUnit.state.settingsSkillFilesDirectory = payloadString(action.Payload, "directoryName")
+		s.settingsUnit.state.settingsSkillFilesTruncated = dataBool(result.Data, "truncated")
+	case "skills.files/preview", "skills.preview":
+		s.applySettingsExtensionPreview(action, result)
+	case "skills.preview/path":
+		s.settingsUnit.state.settingsOutput = resultText(result)
+	case "skills.install", "skills.update", "skills.remove":
+		s.settingsUnit.state.settingsOutput = result.Message
+		s.invalidateLocalSkillsCatalog()
+		s.act("skills.sources/catalog", "", "", "", "", "", nil)
+	case "skills.sources/branches/list":
+		s.applySourceBranches(action, result)
+	case "cli.status", "proxy.test", "git.version", "diagnostics.export", "logs.list", "logs.read":
+		s.settingsUnit.state.settingsOutput = platformResultSummary(action.Kind, result)
+		if action.Kind == "cli.status" {
+			tool := strings.ToLower(payloadString(action.Payload, "tool"))
+			if s.settingsUnit.state.settingsCLIStatus == nil {
+				s.settingsUnit.state.settingsCLIStatus = make(map[string]map[string]any)
+			}
+			s.settingsUnit.state.settingsCLIStatus[tool] = mapData(result.Data)
+			s.refreshWorkspaceGitDisplayContext()
+		}
+		if action.Kind == "logs.list" {
+			s.settingsUnit.state.settingsLogEntries = mapsFromData(dataValue(result.Data, "entries"))
+			if s.settingsUnit.state.settingsLogEntries == nil {
+				s.settingsUnit.state.settingsLogEntries = mapsFromData(result.Data)
+			}
+			s.settingsUnit.state.settingsOutput = ""
+		}
+	default:
+		return false
+	}
+	return true
+}

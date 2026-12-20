@@ -1,0 +1,163 @@
+package desktop
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"silverwing-go/internal/application"
+	"silverwing-go/internal/documents"
+)
+
+func (s *app) flushMaterialTextAutosave() {
+	state := s.currentMaterialTextEditor()
+	if state == nil || s.materialsUnit.state.markdownAutosave == nil {
+		return
+	}
+	if err := s.captureMaterialTextInput(); err != nil {
+		s.lastError = err.Error()
+		return
+	}
+	engine, key, win := s.materialsUnit.state.markdownAutosave, state.key, s.win
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		failures := engine.Flush(ctx)
+		if win == nil || win.IsDestroyed() {
+			return
+		}
+		s.postDesktop(win, func() {
+			if state.key != key || !s.materialTextBindingCurrent(state) {
+				return
+			}
+			for _, failure := range failures {
+				if failure.Path == key {
+					s.lastError = failure.Message
+					break
+				}
+			}
+		})
+	}()
+}
+
+func (s *app) retryMaterialTextAutosave(state *materialTextEditorState, overwrite bool) {
+	if !s.materialTextBindingCurrent(state) || s.materialsUnit.state.markdownAutosave == nil {
+		return
+	}
+	if err := s.captureMaterialTextInput(); err != nil {
+		s.lastError = err.Error()
+		return
+	}
+	defer s.refreshDesktop()
+	if overwrite {
+		s.materialsUnit.state.documentSaveMu.Lock()
+		ref, ok := s.materialsUnit.state.documentSaveRefs[state.key]
+		if ok {
+			ref.overwrite = true
+			s.materialsUnit.state.documentSaveRefs[state.key] = ref
+		}
+		s.materialsUnit.state.documentSaveMu.Unlock()
+		if !ok {
+			return
+		}
+		s.materialsUnit.state.markdownAutosave.ResumeAfterConflict(state.key)
+	}
+	state.restored = false
+	if s.materialsUnit.state.markdownAutosave.Retry(state.key) {
+		s.lastError = ""
+	}
+}
+
+func (s *app) discardMaterialTextAndReload(state *materialTextEditorState) {
+	if !s.materialTextBindingCurrent(state) || s.materialsUnit.state.markdownAutosave == nil || state.discarding {
+		return
+	}
+	if err := s.captureMaterialTextInput(); err != nil {
+		s.lastError = err.Error()
+		return
+	}
+	ref, exists := s.materialsUnit.documentSaveRef(state.key)
+	if !exists {
+		return
+	}
+	engine, status, backend, win := s.materialsUnit.state.markdownAutosave, s.materialsUnit.state.markdownAutosave.Status(state.key), s.backend, s.win
+	if backend == nil || win == nil || win.IsDestroyed() {
+		return
+	}
+	key := state.key
+	state.discarding = true
+	s.refreshDesktop()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		lease, err := engine.Quiesce(ctx, []string{key})
+		if err == nil && engine.Status(key).Revision != status.Revision {
+			err = errors.New("草稿已经产生新的编辑，请再次确认丢弃")
+		}
+		var result application.ActionResult
+		if err == nil {
+			result, err = s.dispatchMaterialsBackend(ctx, backend, ref.taskPath, application.Action{Kind: "document.read", TaskID: ref.taskID, Path: ref.path, Payload: documentPayload(ref.document())})
+		}
+		if err == nil {
+			err = engine.DiscardDraft(ctx, key)
+		}
+		if win.IsDestroyed() {
+			if lease != nil {
+				lease.Release()
+			}
+			return
+		}
+		s.postDesktop(win, func() {
+			state.discarding = false
+			if lease != nil {
+				defer lease.Release()
+			}
+			if err == nil && engine.Status(key).Revision != status.Revision {
+				err = errors.New("草稿已经产生新的编辑，最新原文已保留")
+			}
+			if state.key != key || !s.materialTextBindingCurrent(state) {
+				return
+			}
+			if err != nil {
+				s.lastError = "未能丢弃草稿：" + err.Error()
+				return
+			}
+			engine.AcceptDisk(key, result.Text, true)
+			state.closed = true
+			delete(s.materialsUnit.state.materialTextEditors, key)
+			delete(s.materialsUnit.state.documentDrafts, state.path)
+			delete(s.materialsUnit.state.documentDirtyMap, state.path)
+			s.materialsUnit.state.documentDirty = false
+			if content, decodeErr := decodeSingleMaterialsData[documents.Content](result.Data); decodeErr == nil {
+				content.TextDraft = nil
+				result.Data = content
+			}
+			s.applyMaterialsActionResult(application.Action{Kind: "document.read", TaskID: ref.taskID, Path: ref.path}, result)
+		})
+	}()
+}
+
+func (s *app) removeMaterialTextEditors(paths []string) {
+	for key, state := range s.materialsUnit.state.materialTextEditors {
+		for _, removed := range paths {
+			if _, inside := pathRelativeToRoot(removed, state.path); !inside {
+				continue
+			}
+			state.closed = true
+			if s.materialsUnit.state.markdownAutosave != nil {
+				s.materialsUnit.state.markdownAutosave.SetComposing(key, false)
+				s.materialsUnit.state.markdownAutosave.AcceptDisk(key, "", true)
+			}
+			s.materialsUnit.state.documentSaveMu.Lock()
+			delete(s.materialsUnit.state.documentSaveRefs, key)
+			s.materialsUnit.state.documentSaveMu.Unlock()
+			delete(s.materialsUnit.state.materialTextEditors, key)
+			delete(s.materialsUnit.state.documentDrafts, state.path)
+			delete(s.materialsUnit.state.documentDirtyMap, state.path)
+			if s.materialsUnit.state.materialTextActive == state {
+				s.materialsUnit.state.materialTextActive = nil
+			}
+			break
+		}
+	}
+}
